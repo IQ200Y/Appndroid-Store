@@ -18,11 +18,9 @@
 
 ## Screenshots
 
-> Maintainer placeholders — place Phone and Tablet captures inside `docs/screenshots/` to showcase live builds.
-
 | Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.0.0`) | Tablet · Adaptive Layout |
 | :---: | :---: | :---: | :---: |
-| ![Phone Today](docs/screenshots/phone-today.png) | ![Phone App Detail](docs/screenshots/phone-detail.png) | ![Phone Settings](docs/screenshots/phone-settings.png) | ![Tablet Landscape](docs/screenshots/tablet-landscape.png) |
+| <img src="docs/screenshots/phone-today.jpg" alt="Phone Today" width="210" /> | <img src="docs/screenshots/phone-detail.jpg" alt="Phone App Detail" width="210" /> | <img src="docs/screenshots/phone-settings.jpg" alt="Phone Settings" width="210" /> | <img src="docs/screenshots/tablet-layout.jpg" alt="Tablet Layout" width="260" /> |
 
 ---
 
