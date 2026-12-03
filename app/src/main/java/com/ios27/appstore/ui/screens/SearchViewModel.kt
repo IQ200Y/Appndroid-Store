@@ -1,0 +1,848 @@
+package com.ios27.appstore.ui.screens
+
+import android.app.Application
+import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import coil.imageLoader
+import coil.memory.MemoryCache
+import coil.request.CachePolicy
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
+import com.ios27.appstore.data.model.AppInfo
+import com.ios27.appstore.data.model.ImmutableList
+import com.ios27.appstore.data.model.emptyImmutableList
+import com.ios27.appstore.data.model.toImmutableList
+import com.ios27.appstore.data.model.upgradePlayImageUrl
+import com.ios27.appstore.data.network.NetworkMonitor
+import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
+import com.ios27.appstore.data.repository.AppRepository
+import com.ios27.appstore.data.repository.SearchRepository
+import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.installer.root.InstallManager
+import com.ios27.appstore.installer.root.InstallPhase
+import com.ios27.appstore.installer.root.InstalledPackageMonitor
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToInt
+
+enum class SearchMode { IdleBrowse, ActiveTyping, Searching, Results, CategoryDrillDown }
+enum class SearchBrowseTileKind { ICON_3D, COLLECTION_DUAL_ICON }
+
+@Immutable
+data class SearchBrowseTile(
+    val id: String,
+    val title: String,
+    val feedKey: String,
+    val kind: SearchBrowseTileKind,
+    @DrawableRes val icon3dRes: Int? = null,
+    val collectionQuery: String = "",
+    val collectionSeedPackages: ImmutableList<String> = emptyImmutableList(),
+    val collectionIconUrls: ImmutableList<String> = emptyImmutableList(),
+    val gradientStartArgb: Long,
+    val gradientEndArgb: Long,
+    val isRankedChart: Boolean = false
+)
+
+@Immutable
+data class SearchResultItem(
+    val app: AppInfo,
+    val cleanTitle: String,
+    val subtitle: String,
+    val developerName: String,
+    val rating: Float,
+    val ratingCountText: String,
+    val metadataTags: ImmutableList<String>,
+    val screenshots: ImmutableList<String>,
+    val isLandscape: Boolean,
+    val inAppPurchases: Boolean,
+    val priceText: String
+)
+
+@Immutable
+data class SearchUiState(
+    val mode: SearchMode = SearchMode.IdleBrowse,
+    val query: String = "",
+    val submittedQuery: String = "",
+    val suggestedApps: ImmutableList<AppInfo> = emptyImmutableList(),
+    val isLoadingSuggested: Boolean = false,
+    val browseTiles: ImmutableList<SearchBrowseTile> = emptyImmutableList(),
+    val suggestions: ImmutableList<String> = emptyImmutableList(),
+    val isLoadingSuggestions: Boolean = false,
+    val recentSearches: ImmutableList<String> = emptyImmutableList(),
+    val results: ImmutableList<SearchResultItem> = emptyImmutableList(),
+    val isSearching: Boolean = false,
+    val drillDownTile: SearchBrowseTile? = null,
+    val drillDownApps: ImmutableList<AppInfo> = emptyImmutableList(),
+    val isLoadingDrillDown: Boolean = false
+)
+
+class SearchViewModel(
+    application: Application,
+    private val repository: AppRepository
+) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val density = application.resources.displayMetrics.density
+    private val icon60Px: Int = (60f * density).roundToInt().coerceAtLeast(1)
+    private val icon40Px: Int = (40f * density).roundToInt().coerceAtLeast(1)
+    private val icon64Px: Int = (64f * density).roundToInt().coerceAtLeast(1)
+    private val searchRepository = SearchRepository(appContext, repository)
+
+    private val baseTiles: List<SearchBrowseTile> = searchRepository.buildBaseBrowseTiles()
+    private val initialSuggested: List<AppInfo> = searchRepository.getCachedSuggestedApps().orEmpty()
+
+    private val _uiState = MutableStateFlow(
+        SearchUiState(
+            suggestedApps = initialSuggested.toImmutableList(),
+            isLoadingSuggested = initialSuggested.isEmpty() && NetworkMonitor.isOnline.value,
+            browseTiles = baseTiles.toImmutableList()
+        )
+    )
+    val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
+
+    private var autocompleteJob: Job? = null
+    private var searchJob: Job? = null
+    private var drillDownJob: Job? = null
+    private var drillDownRequestSeq: Long = 0L
+    private var recentTouchedByUser = false
+
+    init {
+        if (initialSuggested.isNotEmpty()) {
+            warmSuggestedIcons(initialSuggested)
+        }
+        warmBrowseTileIcons(baseTiles)
+        loadInitialData()
+        observeInstallStateChanges()
+        observeRegionChanges()
+        observeAccountChanges()
+        observeConnectivityRecovery()
+    }
+
+    private fun observeConnectivityRecovery() {
+        viewModelScope.launch {
+            NetworkMonitor.isOnline
+                .drop(1)
+                .distinctUntilChanged()
+                .collect { online ->
+                    if (online) {
+                        val state = _uiState.value
+                        if (state.suggestedApps.isEmpty()) {
+                            loadInitialData(forceRefresh = false)
+                        }
+                        when (state.mode) {
+                            SearchMode.Results,
+                            SearchMode.Searching -> {
+                                if (state.results.isEmpty() && state.submittedQuery.isNotBlank()) {
+                                    onSubmitQuery(state.submittedQuery)
+                                }
+                            }
+                            SearchMode.CategoryDrillDown -> {
+                                val tile = state.drillDownTile
+                                if (tile != null && state.drillDownApps.isEmpty()) {
+                                    if (tile.id == "search_suggested") onOpenSuggested()
+                                    else onOpenBrowseTile(tile)
+                                }
+                            }
+                            SearchMode.ActiveTyping -> {
+                                if (state.query.isNotBlank() && state.suggestions.isEmpty()) {
+                                    triggerAutocomplete(state.query, debounceMs = 0L)
+                                }
+                            }
+                            SearchMode.IdleBrowse -> Unit
+                        }
+                    } else {
+                        autocompleteJob?.cancel()
+                        searchJob?.cancel()
+                        drillDownJob?.cancel()
+                        _uiState.update {
+                            it.copy(
+                                isLoadingSuggested = false,
+                                isLoadingSuggestions = false,
+                                isSearching = false,
+                                isLoadingDrillDown = false
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    fun retryInitialLoad() {
+        loadInitialData(forceRefresh = true)
+    }
+
+    fun retryActiveRequest() {
+        val state = _uiState.value
+        when (state.mode) {
+            SearchMode.Results,
+            SearchMode.Searching -> {
+                val query = state.submittedQuery.ifBlank { state.query }
+                if (query.isNotBlank()) onSubmitQuery(query)
+            }
+            SearchMode.CategoryDrillDown -> {
+                val tile = state.drillDownTile
+                if (tile?.id == "search_suggested") onOpenSuggested()
+                else if (tile != null) onOpenBrowseTile(tile)
+            }
+            else -> loadInitialData(forceRefresh = true)
+        }
+    }
+
+    private fun observeAccountChanges() {
+        viewModelScope.launch {
+            GooglePlayAuthManager.accountChangeVersion
+                .drop(1)
+                .collect {
+                    handleStoreContextChanged()
+                }
+        }
+    }
+
+    private fun observeRegionChanges() {
+        viewModelScope.launch {
+            SettingsRepository.regionChangeCounter
+                .drop(1)
+                .collect {
+                    handleStoreContextChanged()
+                }
+        }
+    }
+
+    private fun handleStoreContextChanged() {
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        drillDownJob?.cancel()
+        searchRepository.invalidateCaches()
+        val refreshedTiles = searchRepository.buildBaseBrowseTiles()
+        _uiState.update { cur ->
+            cur.copy(
+                suggestedApps = emptyImmutableList(),
+                isLoadingSuggested = true,
+                browseTiles = refreshedTiles.toImmutableList(),
+                suggestions = emptyImmutableList(),
+                results = emptyImmutableList(),
+                drillDownApps = emptyImmutableList()
+            )
+        }
+        val state = _uiState.value
+        if (state.mode == SearchMode.CategoryDrillDown && state.drillDownTile != null) {
+            if (state.drillDownTile.id == "search_suggested") {
+                onOpenSuggested()
+            } else {
+                onOpenBrowseTile(state.drillDownTile)
+            }
+        } else if (state.mode == SearchMode.Results && state.submittedQuery.isNotBlank()) {
+            onSubmitQuery(state.submittedQuery)
+        }
+        loadInitialData(forceRefresh = true)
+    }
+
+    private fun loadInitialData(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { InstalledPackageMonitor.ensureStarted(appContext) }
+            }
+            val recents = withContext(Dispatchers.IO) {
+                searchRepository.getRecentSearches()
+            }
+            if (!recentTouchedByUser) {
+                _uiState.update { it.copy(recentSearches = recents.toImmutableList()) }
+            }
+
+            if (!NetworkMonitor.isOnline.value) {
+                _uiState.update { it.copy(isLoadingSuggested = false) }
+                return@launch
+            }
+
+            if (!forceRefresh) {
+                val diskSuggested = runCatching { searchRepository.loadSuggestedDiskSnapshot() }
+                    .getOrNull()
+                if (!diskSuggested.isNullOrEmpty()) {
+                    val resolvedDisk = applyInstalledSnapshot(diskSuggested)
+                    val diskTiles = searchRepository.buildBaseBrowseTiles()
+                    _uiState.update {
+                        it.copy(
+                            suggestedApps = resolvedDisk.toImmutableList(),
+                            isLoadingSuggested = false,
+                            browseTiles = diskTiles.toImmutableList()
+                        )
+                    }
+                    warmSuggestedIcons(resolvedDisk)
+                    warmBrowseTileIcons(diskTiles)
+                }
+            }
+
+            val currentTiles = _uiState.value.browseTiles
+            val needsTileIcons = forceRefresh || currentTiles.any {
+                it.kind == SearchBrowseTileKind.COLLECTION_DUAL_ICON && it.collectionIconUrls.size < 2
+            }
+
+            val suggestedDeferred = async {
+                try {
+                    searchRepository.loadSuggestedApps(forceRefresh = forceRefresh)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            val tilesDeferred = if (needsTileIcons) {
+                async {
+                    try {
+                        searchRepository.resolveBrowseTileIcons(currentTiles)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        currentTiles
+                    }
+                }
+            } else {
+                null
+            }
+
+            val suggested = suggestedDeferred.await()
+            if (suggested.isNotEmpty() || _uiState.value.suggestedApps.isEmpty()) {
+                val resolved = applyInstalledSnapshot(suggested)
+                _uiState.update {
+                    it.copy(
+                        suggestedApps = resolved.toImmutableList(),
+                        isLoadingSuggested = false
+                    )
+                }
+                warmSuggestedIcons(resolved)
+            } else {
+                _uiState.update { it.copy(isLoadingSuggested = false) }
+            }
+
+            if (tilesDeferred != null) {
+                val hydratedTiles = tilesDeferred.await()
+                _uiState.update { it.copy(browseTiles = hydratedTiles.toImmutableList()) }
+                warmBrowseTileIcons(hydratedTiles)
+            }
+        }
+    }
+
+    private fun observeInstallStateChanges() {
+        viewModelScope.launch {
+            @Suppress("OPT_IN_USAGE")
+            InstalledPackageMonitor.installedVersions
+                .drop(1)
+                .distinctUntilChanged()
+                .debounce(120L)
+                .collect { versions ->
+                    refreshInstallStates(versions)
+                }
+        }
+        viewModelScope.launch {
+            InstallManager.progress
+                .filter { it.phase == InstallPhase.SUCCESS }
+                .collect {
+                    withContext(Dispatchers.IO) {
+                        runCatching { InstalledPackageMonitor.refreshPackageSync(appContext, it.packageName) }
+                    }
+                    refreshInstallStates(InstalledPackageMonitor.currentInstalledVersions())
+                }
+        }
+    }
+
+    private fun refreshInstallStates(versions: Map<String, Long>?) {
+        val snapshot = versions ?: InstalledPackageMonitor.currentInstalledVersions() ?: return
+        _uiState.update { state ->
+            state.copy(
+                suggestedApps = state.suggestedApps
+                    .map { SearchRepository.resolveAppInstallState(it, snapshot) }
+                    .toImmutableList(),
+                results = state.results
+                    .map { item -> item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot)) }
+                    .toImmutableList(),
+                drillDownApps = state.drillDownApps
+                    .map { SearchRepository.resolveAppInstallState(it, snapshot) }
+                    .toImmutableList()
+            )
+        }
+    }
+
+    private fun applyInstalledSnapshot(apps: List<AppInfo>): List<AppInfo> {
+        val snapshot = InstalledPackageMonitor.currentInstalledVersions() ?: return apps
+        return apps.map { SearchRepository.resolveAppInstallState(it, snapshot) }
+    }
+
+    fun onSearchBarFocused() {
+        drillDownJob?.cancel()
+        val currentQuery = _uiState.value.query
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.ActiveTyping,
+                drillDownTile = null,
+                drillDownApps = emptyImmutableList(),
+                isLoadingDrillDown = false
+            )
+        }
+        if (currentQuery.isNotBlank() && _uiState.value.suggestions.isEmpty()) {
+            triggerAutocomplete(currentQuery, debounceMs = 0L)
+        }
+    }
+
+    fun onQueryChange(newQuery: String) {
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        if (newQuery.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.ActiveTyping,
+                    query = newQuery,
+                    suggestions = emptyImmutableList(),
+                    isLoadingSuggestions = false,
+                    isSearching = false
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.ActiveTyping,
+                query = newQuery,
+                isLoadingSuggestions = true,
+                isSearching = false
+            )
+        }
+        triggerAutocomplete(newQuery, debounceMs = AUTOCOMPLETE_DEBOUNCE_MS)
+    }
+
+    private fun triggerAutocomplete(querySnapshot: String, debounceMs: Long) {
+        autocompleteJob?.cancel()
+        if (!NetworkMonitor.isOnline.value) {
+            _uiState.update { it.copy(isLoadingSuggestions = false) }
+            return
+        }
+        autocompleteJob = viewModelScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            val fetched = runCatching {
+                searchRepository.fetchAutocompleteSuggestions(querySnapshot, limit = AUTOCOMPLETE_LIMIT)
+            }.getOrDefault(emptyList())
+            val state = _uiState.value
+            if (state.mode == SearchMode.ActiveTyping && state.query == querySnapshot) {
+                _uiState.update {
+                    it.copy(
+                        suggestions = fetched.toImmutableList(),
+                        isLoadingSuggestions = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun onClearQuery() {
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.ActiveTyping,
+                query = "",
+                suggestions = emptyImmutableList(),
+                isLoadingSuggestions = false,
+                isSearching = false
+            )
+        }
+    }
+
+    fun onCancelSearch() {
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        drillDownJob?.cancel()
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.IdleBrowse,
+                query = "",
+                submittedQuery = "",
+                suggestions = emptyImmutableList(),
+                isLoadingSuggestions = false,
+                results = emptyImmutableList(),
+                isSearching = false,
+                drillDownTile = null,
+                drillDownApps = emptyImmutableList(),
+                isLoadingDrillDown = false
+            )
+        }
+    }
+
+    fun onSubmitQuery(queryToRun: String = uiState.value.query) {
+        val trimmed = queryToRun.trim()
+        if (trimmed.isEmpty()) return
+
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        drillDownJob?.cancel()
+        recentTouchedByUser = true
+
+        if (!NetworkMonitor.isOnline.value) {
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.Results,
+                    query = trimmed,
+                    submittedQuery = trimmed,
+                    suggestions = emptyImmutableList(),
+                    isLoadingSuggestions = false,
+                    results = emptyImmutableList(),
+                    isSearching = false,
+                    drillDownTile = null,
+                    drillDownApps = emptyImmutableList(),
+                    isLoadingDrillDown = false
+                )
+            }
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.Searching,
+                query = trimmed,
+                submittedQuery = trimmed,
+                suggestions = emptyImmutableList(),
+                isLoadingSuggestions = false,
+                results = emptyImmutableList(),
+                isSearching = true,
+                drillDownTile = null,
+                drillDownApps = emptyImmutableList(),
+                isLoadingDrillDown = false
+            )
+        }
+
+        searchJob = viewModelScope.launch {
+            launch(Dispatchers.IO) {
+                val updatedRecents = runCatching { searchRepository.addRecentSearch(trimmed) }
+                    .getOrNull()
+                if (updatedRecents != null) {
+                    _uiState.update { it.copy(recentSearches = updatedRecents.toImmutableList()) }
+                }
+            }
+
+            val primaryResults = try {
+                searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+
+            val snapshot = InstalledPackageMonitor.currentInstalledVersions()
+            val resolvedPrimary = if (snapshot != null) {
+                primaryResults.map { item ->
+                    item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
+                }
+            } else {
+                primaryResults
+            }
+
+            val current = _uiState.value
+            if (current.submittedQuery == trimmed &&
+                (current.mode == SearchMode.Searching || current.mode == SearchMode.Results)
+            ) {
+                _uiState.update {
+                    it.copy(
+                        mode = SearchMode.Results,
+                        results = resolvedPrimary.toImmutableList(),
+                        isSearching = false
+                    )
+                }
+                warmSearchResultIcons(resolvedPrimary)
+            } else {
+                return@launch
+            }
+
+            if (resolvedPrimary.isEmpty()) return@launch
+
+            try {
+                searchRepository.enrichSearchResults(trimmed, resolvedPrimary).collect { enrichedList ->
+                    val liveState = _uiState.value
+                    if (liveState.mode != SearchMode.Results || liveState.submittedQuery != trimmed) {
+                        return@collect
+                    }
+                    val latestInstalled = InstalledPackageMonitor.currentInstalledVersions()
+                    val resolvedEnriched = if (latestInstalled != null) {
+                        enrichedList.map { item ->
+                            item.copy(app = SearchRepository.resolveAppInstallState(item.app, latestInstalled))
+                        }
+                    } else {
+                        enrichedList
+                    }
+                    _uiState.update { state ->
+                        if (state.mode == SearchMode.Results && state.submittedQuery == trimmed) {
+                            state.copy(results = resolvedEnriched.toImmutableList())
+                        } else {
+                            state
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep Phase 1 primary results intact on non-fatal background enrichment failures.
+            }
+        }
+    }
+
+    fun onVoiceResult(spokenText: String) {
+        val trimmed = spokenText.trim()
+        if (trimmed.isNotEmpty()) {
+            onSubmitQuery(trimmed)
+        }
+    }
+
+    fun onSelectRecentSearch(term: String) {
+        val trimmed = term.trim()
+        if (trimmed.isNotEmpty()) {
+            onSubmitQuery(trimmed)
+        }
+    }
+
+    fun onClearRecentSearches() {
+        recentTouchedByUser = true
+        _uiState.update { it.copy(recentSearches = emptyImmutableList()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            searchRepository.clearRecentSearches()
+        }
+    }
+
+    fun onOpenSuggested() {
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        drillDownJob?.cancel()
+
+        val suggestedTile = SearchBrowseTile(
+            id = "search_suggested",
+            title = "Suggested",
+            feedKey = "suggested",
+            kind = SearchBrowseTileKind.ICON_3D,
+            gradientStartArgb = 0xFF007AFFL,
+            gradientEndArgb = 0xFF0051D5L,
+            isRankedChart = false
+        )
+        val current = _uiState.value
+        if (current.suggestedApps.isNotEmpty()) {
+            val resolved = applyInstalledSnapshot(current.suggestedApps)
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.CategoryDrillDown,
+                    drillDownTile = suggestedTile,
+                    drillDownApps = resolved.toImmutableList(),
+                    isLoadingDrillDown = false
+                )
+            }
+            return
+        }
+
+        if (!NetworkMonitor.isOnline.value) {
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.CategoryDrillDown,
+                    drillDownTile = suggestedTile,
+                    drillDownApps = emptyImmutableList(),
+                    isLoadingDrillDown = false
+                )
+            }
+            return
+        }
+
+        val requestSeq = ++drillDownRequestSeq
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.CategoryDrillDown,
+                drillDownTile = suggestedTile,
+                drillDownApps = emptyImmutableList(),
+                isLoadingDrillDown = true
+            )
+        }
+
+        drillDownJob = viewModelScope.launch {
+            var resolvedApps: List<AppInfo> = emptyList()
+            try {
+                val apps = withTimeoutOrNull(DRILL_DOWN_TIMEOUT_MS) {
+                    searchRepository.loadSuggestedApps(forceRefresh = true)
+                }.orEmpty()
+                resolvedApps = applyInstalledSnapshot(apps)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                resolvedApps = emptyList()
+            } finally {
+                if (drillDownRequestSeq == requestSeq) {
+                    val latest = _uiState.value
+                    if (latest.mode == SearchMode.CategoryDrillDown &&
+                        latest.drillDownTile?.id == suggestedTile.id
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                drillDownApps = resolvedApps.toImmutableList(),
+                                isLoadingDrillDown = false
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(isLoadingDrillDown = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onOpenBrowseTile(tile: SearchBrowseTile) {
+        autocompleteJob?.cancel()
+        searchJob?.cancel()
+        drillDownJob?.cancel()
+
+        if (!NetworkMonitor.isOnline.value) {
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.CategoryDrillDown,
+                    drillDownTile = tile,
+                    drillDownApps = emptyImmutableList(),
+                    isLoadingDrillDown = false
+                )
+            }
+            return
+        }
+
+        val requestSeq = ++drillDownRequestSeq
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.CategoryDrillDown,
+                drillDownTile = tile,
+                drillDownApps = emptyImmutableList(),
+                isLoadingDrillDown = true
+            )
+        }
+
+        drillDownJob = viewModelScope.launch {
+            var resolvedApps: List<AppInfo> = emptyList()
+            try {
+                val apps = withTimeoutOrNull(DRILL_DOWN_TIMEOUT_MS) {
+                    searchRepository.loadBrowseTileApps(tile)
+                }.orEmpty()
+                resolvedApps = applyInstalledSnapshot(apps)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                resolvedApps = emptyList()
+            } finally {
+                if (drillDownRequestSeq == requestSeq) {
+                    val current = _uiState.value
+                    if (current.mode == SearchMode.CategoryDrillDown &&
+                        current.drillDownTile?.id == tile.id
+                    ) {
+                        _uiState.update {
+                            it.copy(
+                                drillDownApps = resolvedApps.toImmutableList(),
+                                isLoadingDrillDown = false
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(isLoadingDrillDown = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onBackFromDrillDown() {
+        drillDownJob?.cancel()
+        _uiState.update {
+            it.copy(
+                mode = SearchMode.IdleBrowse,
+                drillDownTile = null,
+                drillDownApps = emptyImmutableList(),
+                isLoadingDrillDown = false
+            )
+        }
+    }
+
+    private fun warmSuggestedIcons(apps: List<AppInfo>) {
+        if (apps.isEmpty()) return
+        enqueueIconWarmup(
+            urls = apps.take(12).mapNotNull { it.iconUrl },
+            px = icon60Px,
+            precision = Precision.EXACT
+        )
+    }
+
+    private fun warmBrowseTileIcons(tiles: List<SearchBrowseTile>) {
+        if (tiles.isEmpty()) return
+        val urls = tiles.flatMap { it.collectionIconUrls }
+        enqueueIconWarmup(
+            urls = urls,
+            px = icon40Px,
+            precision = Precision.INEXACT
+        )
+    }
+
+    private fun warmSearchResultIcons(items: List<SearchResultItem>) {
+        if (items.isEmpty()) return
+        enqueueIconWarmup(
+            urls = items.take(10).mapNotNull { it.app.iconUrl },
+            px = icon64Px,
+            precision = Precision.INEXACT
+        )
+    }
+
+    private fun enqueueIconWarmup(
+        urls: List<String>,
+        px: Int,
+        precision: Precision
+    ) {
+        val loader = appContext.imageLoader
+        urls.asSequence()
+            .filter { it.isNotBlank() }
+            .map { upgradePlayImageUrl(it, 256) }
+            .distinct()
+            .forEach { url ->
+                val key = "$url|${px}x${px}"
+                if (loader.memoryCache?.get(MemoryCache.Key(key)) != null) return@forEach
+                loader.enqueue(
+                    ImageRequest.Builder(appContext)
+                        .data(url)
+                        .size(px, px)
+                        .precision(precision)
+                        .scale(Scale.FILL)
+                        .memoryCacheKey(key)
+                        .memoryCachePolicy(CachePolicy.ENABLED)
+                        .diskCachePolicy(CachePolicy.ENABLED)
+                        .build()
+                )
+            }
+    }
+
+    companion object {
+        private const val AUTOCOMPLETE_DEBOUNCE_MS = 180L
+        private const val AUTOCOMPLETE_LIMIT = 10
+        private const val SEARCH_RESULTS_LIMIT = 20
+        private const val DRILL_DOWN_TIMEOUT_MS = 12_000L
+
+        fun factory(
+            application: Application,
+            repository: AppRepository
+        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                return SearchViewModel(application, repository) as T
+            }
+        }
+    }
+}

@@ -1,0 +1,332 @@
+package com.ios27.appstore.installer.root
+
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+
+/**
+ * Result of submitting an install/uninstall request.
+ *
+ * [accepted] means the request was handed off successfully. When
+ * [usedFallback] is true the operation already completed synchronously via a
+ * root shell, so the caller may publish SUCCESS/FAILED immediately. When it
+ * is false the final result arrives asynchronously through
+ * [InstallResultReceiver].
+ */
+data class InstallSubmission(
+    val accepted: Boolean,
+    val usedFallback: Boolean,
+    val message: String = ""
+)
+
+/**
+ * Real installation engine.
+ *
+ * Primary path: android.content.pm.PackageInstaller with a MODE_FULL_INSTALL
+ * session. Every APK (base + splits + config splits) is copied into the
+ * session with `openWrite`, fsynced and committed through a PendingIntent
+ * bound to [InstallResultReceiver].
+ *
+ * Fallback path: libsu `Shell.cmd("pm install -r <path>")` (or a staged
+ * `pm install-create/write/commit` session for multi-APK bundles) whenever
+ * PackageInstaller is unavailable or permission is denied. Uninstall uses
+ * PackageInstaller.uninstall with a `pm uninstall` fallback as well.
+ */
+object RootPackageInstaller {
+    private const val BUFFER_SIZE = 64 * 1024
+
+    /**
+     * Expands [source] into concrete APK files ready for a session.
+     *
+     * Zip based bundles (.apks / .xapk / .zip, also detected via the "PK"
+     * magic bytes) are unpacked into `cacheDir/installer_bundles`; every
+     * `*.apk` entry is extracted, with the base APK (no "config." in its
+     * name) placed first so PackageInstaller always sees it first.
+     * Plain .apk files are returned as-is.
+     */
+    fun collectApkFiles(context: Context, source: File): List<File> =
+        collectApkFilesInto(context.cacheDir, source)
+
+    /** Pure-JVM-testable implementation of [collectApkFiles] parameterized on [cacheDir]. */
+    internal fun collectApkFilesInto(cacheDir: File, source: File): List<File> {
+        if (!source.exists()) throw IOException("File not found: ${source.absolutePath}")
+        // A plain APK is itself a ZIP archive, so the PK magic check alone would
+        // misclassify it as a split bundle. The extension is authoritative.
+        if (source.name.endsWith(".apk", ignoreCase = true)) return listOf(source)
+        if (!isZip(source)) return listOf(source)
+
+        val outDir = File(
+            cacheDir,
+            "installer_bundles/${source.nameWithoutExtension}-${source.lastModified()}"
+        )
+        if (!outDir.exists() && !outDir.mkdirs()) {
+            throw IOException("Cannot create bundle directory ${outDir.absolutePath}")
+        }
+
+        val extracted = mutableListOf<File>()
+        ZipFile(source).use { zip ->
+            val entries: List<ZipEntry> = zip.entries().asSequence().toList().filter { entry ->
+                !entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)
+            }
+            if (entries.isEmpty()) throw IOException("Bundle contains no *.apk entries")
+
+            entries.sortedWith(
+                compareBy<ZipEntry> { it.name.contains("config.", ignoreCase = true) }
+                    .thenBy { it.name.lowercase() }
+            ).forEachIndexed { index, entry ->
+                val baseSegment = entry.name.substringAfterLast('/').substringAfterLast('\\')
+                var name = sanitizeName(baseSegment)
+                if (name.isBlank()) name = "split_$index.apk"
+                if (!name.endsWith(".apk", ignoreCase = true)) name = "$name.apk"
+
+                val out = File(outDir, "$index-$name")
+                BufferedInputStream(zip.getInputStream(entry)).use { input ->
+                    out.outputStream().use { output ->
+                        val buf = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            output.write(buf, 0, n)
+                        }
+                        output.flush()
+                    }
+                }
+                extracted.add(out)
+            }
+        }
+        return extracted
+    }
+
+    /**
+     * Submits [apkFiles] through [InstallerEngine], which selects Root,
+     * Shizuku, or Standard PackageInstaller according to user preference.
+     * [onProgress] receives the fraction (0f..1f) of the total bytes written.
+     */
+    fun install(
+        context: Context,
+        packageName: String,
+        apkFiles: List<File>,
+        onProgress: (Float) -> Unit = {}
+    ): InstallSubmission = InstallerEngine.install(context, packageName, apkFiles, onProgress)
+
+    /**
+     * Uninstalls [packageName] via [InstallerEngine]. Asynchronous Standard
+     * results arrive at [InstallResultReceiver]; silent Root/Shizuku uninstalls
+     * complete synchronously and report via [InstallSubmission.usedFallback].
+     */
+    fun uninstall(context: Context, packageName: String): InstallSubmission =
+        InstallerEngine.uninstall(context, packageName)
+
+    internal fun uninstallWithPackageInstaller(
+        context: Context,
+        packageName: String
+    ): InstallSubmission = try {
+        val installer = context.packageManager.packageInstaller
+            ?: throw IOException("PackageInstaller unavailable")
+
+        val intent = Intent(context, InstallResultReceiver::class.java).apply {
+            action = InstallResultReceiver.ACTION_INSTALL_RESULT
+            putExtra(InstallResultReceiver.EXTRA_PACKAGE_NAME, packageName)
+            putExtra(InstallResultReceiver.EXTRA_IS_UNINSTALL, true)
+        }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or statusReceiverFlag()
+        val pending = PendingIntent.getBroadcast(
+            context, packageName.hashCode(), intent, flags
+        )
+        installer.uninstall(packageName, pending.intentSender)
+        InstallSubmission(true, false, "Uninstall requested")
+    } catch (t: Throwable) {
+        InstallSubmission(false, true, "Uninstall failed: ${describe(t)}")
+    }
+
+    internal fun canRequestUnknownSources(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
+            context.packageManager.canRequestPackageInstalls()
+
+    internal fun openUnknownSourcesSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val intent = Intent(
+            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+            Uri.parse("package:${context.packageName}")
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+    }
+
+    /** Deletes temporary APK/bundle files and empty bundle directories once no longer needed. */
+    fun cleanup(files: List<File>) {
+        val candidateDirs = LinkedHashSet<File>()
+        files.forEach { file ->
+            try {
+                file.parentFile?.let { parent ->
+                    if (parent.parentFile?.name == "installer_bundles" ||
+                        parent.parentFile?.name == "play_downloads"
+                    ) {
+                        candidateDirs += parent
+                    }
+                }
+                if (file.exists() && !file.delete()) file.deleteOnExit()
+            } catch (_: Throwable) {
+                // Best-effort cleanup only.
+            }
+        }
+        candidateDirs.forEach { dir ->
+            runCatching {
+                if (dir.isDirectory && dir.listFiles()?.isEmpty() == true) {
+                    dir.delete()
+                }
+            }
+        }
+    }
+
+    internal fun installWithPackageInstaller(
+        context: Context,
+        packageName: String,
+        apkFiles: List<File>,
+        onProgress: (Float) -> Unit
+    ): InstallSubmission {
+        val installer = context.packageManager.packageInstaller
+            ?: return InstallSubmission(false, false, "PackageInstaller unavailable")
+
+        val params = PackageInstaller.SessionParams(
+            PackageInstaller.SessionParams.MODE_FULL_INSTALL
+        )
+        // setInstallerPackageName only exists from API 34; on older devices the
+        // caller is recorded as the installer automatically.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            try {
+                params.setInstallerPackageName(context.packageName)
+            } catch (_: Throwable) {
+                // Optional hint only.
+            }
+        }
+        try {
+            params.setAppPackageName(packageName)
+        } catch (_: Throwable) {
+            // Optional hint.
+        }
+        // Mark this session as a user-initiated install from an app store so
+        // the platform attributes it correctly (e.g. in Settings / install
+        // source reporting).
+        params.setInstallReason(PackageManager.INSTALL_REASON_USER)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            params.setPackageSource(PackageInstaller.PACKAGE_SOURCE_STORE)
+        }
+        try {
+            params.setSize(apkFiles.sumOf { it.length() })
+        } catch (_: Throwable) {
+            // Optional size hint.
+        }
+        // We deliberately do NOT set USER_ACTION_NOT_REQUIRED: the native
+        // "Do you want to install this app?" confirmation must be shown.
+        // InstallResultReceiver handles STATUS_PENDING_USER_ACTION and launches it.
+
+        val sessionId = installer.createSession(params)
+        val session = installer.openSession(sessionId)
+        android.util.Log.d(
+            "ApkDownload",
+            "PackageInstaller session=$sessionId files=${apkFiles.size} " +
+                "names=${apkFiles.map { it.name }}"
+        )
+        try {
+            val totalBytes = apkFiles.sumOf { maxOf(1L, it.length()) }
+            var copied = 0L
+            apkFiles.forEachIndexed { index, file ->
+                val out = session.openWrite("apk_$index", 0L, file.length())
+                android.util.Log.d(
+                    "ApkDownload",
+                    "openWrite[$index] name=${file.name} size=${file.length()}"
+                )
+                try {
+                    FileInputStream(file).use { input ->
+                        val buf = ByteArray(BUFFER_SIZE)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            out.write(buf, 0, n)
+                            copied += n.toLong()
+                            onProgress((copied.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
+                        }
+                    }
+                    out.flush()
+                    try {
+                        session.fsync(out)
+                    } catch (_: Throwable) {
+                        // fsync is an optimization; commit still works without it.
+                    }
+                } finally {
+                    try {
+                        out.close()
+                    } catch (_: Throwable) {
+                        // Ignore close failures.
+                    }
+                }
+            }
+
+            val receiverIntent = Intent(context, InstallResultReceiver::class.java).apply {
+                action = InstallResultReceiver.ACTION_INSTALL_RESULT
+                putExtra(InstallResultReceiver.EXTRA_PACKAGE_NAME, packageName)
+                putExtra(InstallResultReceiver.EXTRA_REQUEST_CODE, sessionId)
+            }
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or statusReceiverFlag()
+            val pending = PendingIntent.getBroadcast(context, sessionId, receiverIntent, flags)
+            session.commit(pending.intentSender)
+            return InstallSubmission(true, false, "Committed install session $sessionId")
+        } catch (t: Throwable) {
+            try {
+                session.abandon()
+            } catch (_: Throwable) {
+                // Nothing else to do.
+            }
+            throw t
+        } finally {
+            try {
+                session.close()
+            } catch (_: Throwable) {
+                // Nothing else to do.
+            }
+        }
+    }
+
+    private fun isZip(file: File): Boolean {
+        if (file.name.endsWith(".zip", true) ||
+            file.name.endsWith(".apks", true) ||
+            file.name.endsWith(".xapk", true)
+        ) return true
+        return try {
+            FileInputStream(file).use { input ->
+                input.read() == 'P'.code && input.read() == 'K'.code
+            }
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    private fun sanitizeName(raw: String): String = buildString {
+        for (c in raw.take(120)) {
+            append(if (c.isLetterOrDigit() || c == '.' || c == '-' || c == '_') c else '_')
+        }
+    }
+
+    /**
+     * The status receiver must be MUTABLE: starting with target SDK 35 the
+     * platform fills EXTRA_STATUS / EXTRA_STATUS_MESSAGE into the PendingIntent
+     * and rejects immutable receivers with IllegalArgumentException.
+     * FLAG_MUTABLE itself only exists from API 31.
+     */
+    private fun statusReceiverFlag(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+
+    private fun describe(t: Throwable): String =
+        t.message?.takeIf { it.isNotBlank() } ?: t::class.java.simpleName
+}

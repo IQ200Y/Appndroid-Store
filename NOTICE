@@ -1,0 +1,41 @@
+Appndroid Store
+Copyright (C) 2026 IQ200Y (YunsFarqed)
+
+This software is licensed under the GNU General Public License v3.0 (GPL-3.0).
+See the LICENSE file in the repository root for the full license text.
+
+================================================================================
+ADDITIONAL TERMS PURSUANT TO GNU GPL v3.0 SECTION 7(b) AND SECTION 7(e)
+================================================================================
+
+1. Preservation of Legal Notices and Author Attribution — GPL-3.0 Section 7(b)
+------------------------------------------------------------------------------
+Appndroid Store was originally designed and created by IQ200Y (YunsFarqed).
+
+In accordance with Section 7(b) of the GNU General Public License v3.0, any
+redistribution, fork, derivative work, or modified version (in source or compiled
+form) MUST preserve all original copyright notices, this NOTICE file, the
+LICENSE file, and the original author attribution ("Made by IQ200Y (YunsFarqed)")
+in the existing in-app Credits screen (`Account -> About -> Credits`) intact,
+clearly visible, and unaltered.
+
+Contributors and maintainers who distribute modified versions may add their own
+copyright notices and contributor attributions alongside or below the original
+author credit, provided that the original attribution to IQ200Y (YunsFarqed)
+and links to the original project are neither removed, obscured, nor altered.
+
+2. Prohibition of Misrepresentation — GPL-3.0 Section 7(e)
+------------------------------------------------------------------------------
+In accordance with Section 7(e) of the GNU General Public License v3.0, modified
+versions, forks, or third-party builds MUST clearly state that they are
+unofficial modifications and MUST NOT imply endorsement by, or impersonate
+official releases from, IQ200Y (YunsFarqed) or the official Appndroid Store
+channels:
+
+  - Telegram: https://t.me/appndroidstore
+  - Instagram: https://www.instagram.com/qi10y
+  - Repository: https://github.com/IQ200Y/Appndroid-Store
+
+Nothing in this NOTICE restricts any rights granted under the GNU General Public
+License v3.0; all additional requirements herein fall strictly within the
+permitted terms of Sections 7(b) and 7(e) of GPL-3.0.

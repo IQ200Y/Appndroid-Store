@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Privileged-permission allowlist for the iOS 27 App Store.
+
+  Installed systemlessly at:
+    /system/etc/permissions/privapp-permissions-ios27appstore.xml
+
+  Grants EXACTLY the six permissions declared by com.ios27.appstore that
+  require a priv-app allowlist entry. Keep this list in sync with the app's
+  AndroidManifest.xml: listing a permission the app does not request can
+  trigger a privileged-permission violation on modern Android.
+-->
+<permissions>
+    <privapp-permissions package="com.ios27.appstore">
+        <permission name="android.permission.INSTALL_PACKAGES"/>
+        <permission name="android.permission.DELETE_PACKAGES"/>
+        <permission name="android.permission.PACKAGE_USAGE_STATS"/>
+        <permission name="android.permission.QUERY_ALL_PACKAGES"/>
+        <permission name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+        <permission name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+    </privapp-permissions>
+</permissions>

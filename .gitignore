@@ -1,0 +1,49 @@
+# Gradle & Build outputs
+.gradle/
+build/
+app/build/
+captures/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Keystores, Signing & Secrets
+*.jks
+*.keystore
+keystore.properties
+google-services.json
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.secrets
+
+# Local configuration & IDE
+local.properties
+.idea/
+*.iml
+*.ipr
+*.iws
+.kotlin/
+.cxx/
+.navigation/
+.externalNativeBuild/
+
+# KernelSU module output artifacts
+iOS27AppStore-KSU.zip
+module/system/priv-app/iOS27AppStore/*.apk
+
+# Python tooling cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# OS & temporary files
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+verify_*.png

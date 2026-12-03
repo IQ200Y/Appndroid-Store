@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Left & right angled rounded antennae -->
+    <path
+        android:pathData="M7.8,10.95 L5.3,5.75 M16.2,10.95 L18.7,5.75"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.75"
+        android:strokeLineCap="round" />
+    <!-- Android robot head dome with two transparent circular eye cutouts -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M2.2,19.15 A9.8,10.0 0 0,1 21.8,19.15 Z M6.55,14.55 A1.55,1.55 0 1,0 9.65,14.55 A1.55,1.55 0 1,0 6.55,14.55 Z M14.35,14.55 A1.55,1.55 0 1,0 17.45,14.55 A1.55,1.55 0 1,0 14.35,14.55 Z" />
+</vector>

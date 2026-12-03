@@ -1,0 +1,2783 @@
+package com.ios27.appstore.ui.components
+
+import android.Manifest
+import android.app.Activity
+import android.app.Application
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.annotation.StringRes
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.UnfoldMore
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp as lerpDp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ios27.appstore.R
+import com.ios27.appstore.data.model.AppInfo
+import com.ios27.appstore.data.remote.play.PlayAuthState
+import com.ios27.appstore.data.repository.AppRepository
+import com.ios27.appstore.data.settings.AppLanguageManager
+import com.ios27.appstore.data.settings.AppSettingsState
+import com.ios27.appstore.data.settings.AppVisibilityManager
+import com.ios27.appstore.data.settings.BatterySaverManager
+import com.ios27.appstore.data.settings.DownloadNetworkMode
+import com.ios27.appstore.data.settings.PurchasesUiState
+import com.ios27.appstore.data.settings.StoreRegionMode
+import com.ios27.appstore.data.settings.StoredPlayAccount
+import com.ios27.appstore.installer.root.InstallerMode
+import com.ios27.appstore.installer.root.InstallerStatus
+import com.ios27.appstore.ui.screens.AccountSettingsViewModel
+import com.ios27.appstore.ui.theme.AppColors
+import com.ios27.appstore.ui.theme.AppTypography
+import com.ios27.appstore.ui.theme.LocalAppColors
+import com.ios27.appstore.ui.theme.LocalAppWindowLayout
+import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+
+internal enum class SettingsRoute(val depth: Int, val titleRes: Int) {
+    Main(0, R.string.settings_account),
+    LiquidGlassHub(1, R.string.settings_liquid_glass_effects),
+    BatterySaver(1, R.string.battery_saver_title),
+    TabOrder(1, R.string.settings_navigation_bar_order),
+    AppIcon(1, R.string.app_icon_title),
+    PurchasedApps(1, R.string.settings_purchased),
+    HiddenApps(1, R.string.hidden_and_muted_apps_title),
+    StoreCurrency(1, R.string.settings_store_currency),
+    LimitDownloadSpeed(1, R.string.settings_limit_download_speed),
+    DownloadSources(1, R.string.settings_download_sources),
+    Credits(1, R.string.settings_credits)
+}
+
+@Composable
+internal fun SettingsRoute.localizedTitle(): String = stringResource(titleRes)
+
+internal val IosSettingsCardShape = RoundedCornerShape(22.dp)
+internal val IosBlue = Color(0xFF007AFF)
+internal val IosGreen = Color(0xFF34C759)
+internal val IosRed = Color(0xFFFF3B30)
+internal val IosOrange = Color(0xFFFF9500)
+
+/**
+ * In-window expandable iOS 27 Account & Settings hub overlay.
+ *
+ * Opens smoothly as a partial ~84% modal sheet with 28.dp rounded top corners
+ * and expands seamlessly to 100% fullscreen edge-to-edge under the status bar
+ * as the user scrolls or drags upward. Uses an in-window Compose overlay (never
+ * a separate `Dialog` window) so Kyant0 Backdrop and Haze blur stay live.
+ */
+@Suppress("UNUSED_PARAMETER")
+@Composable
+fun AccountSettingsSheet(
+    visible: Boolean,
+    updates: List<AppInfo>,
+    repository: AppRepository,
+    onDismiss: () -> Unit,
+    onExitAnimationFinished: () -> Unit,
+    onUpdate: (AppInfo) -> Unit,
+    onUpdateAll: () -> Unit,
+    onOpenApp: (AppInfo) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val application = context.applicationContext as Application
+    val owner = (context.findSettingsActivity() as? ViewModelStoreOwner)
+        ?: LocalViewModelStoreOwner.current
+        ?: error("No ViewModelStoreOwner available for AccountSettingsViewModel")
+    val viewModelKey = remember(repository) { "account-settings-${System.identityHashCode(repository)}" }
+    val viewModel: AccountSettingsViewModel = viewModel(
+        viewModelStoreOwner = owner,
+        key = viewModelKey,
+        factory = remember(application, repository) {
+            AccountSettingsViewModel.factory(application, repository)
+        }
+    )
+
+    val settingsState by viewModel.settingsState.collectAsState()
+    val purchasesState by viewModel.purchasesState.collectAsState()
+    val authState by viewModel.authState.collectAsState()
+    val installerStatus by viewModel.installerStatus.collectAsState()
+    val savedAccounts by viewModel.savedAccounts.collectAsState()
+    val activeAccountId by viewModel.activeAccountId.collectAsState()
+    val accountCountryName by viewModel.accountCountryName.collectAsState()
+    val currencyRates by viewModel.currencyRates.collectAsState()
+    val sourceHealth by viewModel.sourceHealth.collectAsState()
+    val isTestingSources by viewModel.isTestingSources.collectAsState()
+
+    val layout = LocalAppWindowLayout.current
+    val colors = LocalAppColors.current
+    val isDark = colors.isDark
+    val canvasBackground = if (isDark) Color(0xFF000000) else Color(0xFFF2F2F7)
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val haptics = LocalHapticFeedback.current
+    val view = LocalView.current
+
+    var currentRoute by remember { mutableStateOf(SettingsRoute.Main) }
+    var showSignInSheet by remember { mutableStateOf(false) }
+    var renderSignInSheet by remember { mutableStateOf(false) }
+    var activeInfoMode by remember { mutableStateOf<InstallerMode?>(null) }
+    var showResetGlassHubConfirm by remember { mutableStateOf(false) }
+    val resetGlassHubAnchor = rememberIosMorphMenuAnchor()
+    val morphController = rememberIosMorphMenuController()
+
+    val presentation = remember { Animatable(0f) }
+    val expansion = remember { Animatable(0f) }
+    val dismissDragPx = remember { Animatable(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            viewModel.refreshInstallerStatus()
+            settleJob?.cancel()
+            dismissDragPx.snapTo(0f)
+            presentation.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = 0.86f,
+                    stiffness = 360f
+                )
+            )
+        } else {
+            settleJob?.cancel()
+            presentation.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)
+            )
+            expansion.snapTo(0f)
+            dismissDragPx.snapTo(0f)
+            currentRoute = SettingsRoute.Main
+            activeInfoMode = null
+            showResetGlassHubConfirm = false
+            showSignInSheet = false
+            renderSignInSheet = false
+            morphController.dismissActive()
+            onExitAnimationFinished()
+        }
+    }
+
+    // Auto-expand smoothly to fullscreen when entering a sub-page on phone.
+    LaunchedEffect(currentRoute, layout.isTablet) {
+        if (currentRoute != SettingsRoute.LiquidGlassHub && showResetGlassHubConfirm) {
+            showResetGlassHubConfirm = false
+        }
+        if (!layout.isTablet && currentRoute != SettingsRoute.Main && expansion.value < 0.99f) {
+            settleJob?.cancel()
+            settleJob = scope.launch {
+                expansion.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+                )
+            }
+        }
+    }
+
+    // Keep status-bar icon contrast matched to scrim (dark background) vs expanded Light sheet on phone.
+    val expandedLightStatus = !layout.isTablet && !isDark && expansion.value >= 0.70f && visible
+    LaunchedEffect(visible, layout.isTablet, isDark, expandedLightStatus) {
+        if (!visible) return@LaunchedEffect
+        val window = view.context.findSettingsActivity()?.window ?: return@LaunchedEffect
+        val controller = WindowCompat.getInsetsController(window, view)
+        controller.isAppearanceLightStatusBars = if (layout.isTablet) !isDark else expandedLightStatus
+    }
+    DisposableEffect(isDark) {
+        onDispose {
+            val window = view.context.findSettingsActivity()?.window ?: return@onDispose
+            WindowCompat.getInsetsController(window, view).isAppearanceLightStatusBars = !isDark
+        }
+    }
+
+    BackHandler(enabled = visible) {
+        when {
+            showSignInSheet -> showSignInSheet = false
+            showResetGlassHubConfirm -> showResetGlassHubConfirm = false
+            activeInfoMode != null -> activeInfoMode = null
+            morphController.isActive -> morphController.dismissActive()
+            currentRoute != SettingsRoute.Main -> currentRoute = SettingsRoute.Main
+            else -> onDismiss()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = modifier.fillMaxSize()
+    ) {
+        val containerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val restTopPx = containerHeightPx * 0.16f // Opens at ~84% screen height
+        val expandRangePx = restTopPx.coerceAtLeast(1f)
+        val dismissThresholdPx = with(density) { 112.dp.toPx() }
+
+        fun applyDragDelta(dy: Float): Float {
+            if (dy == 0f) return 0f
+            settleJob?.cancel()
+            var consumed = 0f
+            if (dy < 0f) {
+                var remainingUp = -dy
+                if (dismissDragPx.value > 0f) {
+                    val used = minOf(remainingUp, dismissDragPx.value)
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        dismissDragPx.snapTo((dismissDragPx.value - used).coerceAtLeast(0f))
+                    }
+                    remainingUp -= used
+                    consumed -= used
+                }
+                if (remainingUp > 0f && expansion.value < 1f) {
+                    val remainingExpandPx = (1f - expansion.value) * expandRangePx
+                    val used = minOf(remainingUp, remainingExpandPx)
+                    val next = (expansion.value + used / expandRangePx).coerceIn(0f, 1f)
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        expansion.snapTo(next)
+                    }
+                    consumed -= used
+                }
+            } else {
+                var remainingDown = dy
+                if (expansion.value > 0f) {
+                    val currentExpandPx = expansion.value * expandRangePx
+                    val used = minOf(remainingDown, currentExpandPx)
+                    val next = (expansion.value - used / expandRangePx).coerceIn(0f, 1f)
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        expansion.snapTo(next)
+                    }
+                    remainingDown -= used
+                    consumed += used
+                }
+                if (remainingDown > 0f) {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        dismissDragPx.snapTo(dismissDragPx.value + remainingDown * 0.88f)
+                    }
+                    consumed += remainingDown
+                }
+            }
+            return consumed
+        }
+
+        fun settleAfterDrag(velocityY: Float): Boolean {
+            if (dismissDragPx.value > dismissThresholdPx ||
+                (velocityY > 1400f && expansion.value <= 0.08f)
+            ) {
+                onDismiss()
+                return true
+            }
+            if (dismissDragPx.value > 0f) {
+                settleJob?.cancel()
+                settleJob = scope.launch {
+                    launch {
+                        dismissDragPx.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                        )
+                    }
+                    launch {
+                        expansion.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f)
+                        )
+                    }
+                }
+                return true
+            }
+            if (expansion.value in 0.001f..0.999f) {
+                val targetExpand = if (expansion.value >= 0.40f || velocityY < -700f) 1f else 0f
+                settleJob?.cancel()
+                settleJob = scope.launch {
+                    expansion.animateTo(
+                        targetValue = targetExpand,
+                        animationSpec = spring(dampingRatio = 0.86f, stiffness = 380f)
+                    )
+                }
+                return true
+            }
+            return false
+        }
+
+        val sheetNestedScroll = remember(expandRangePx, dismissThresholdPx) {
+            object : NestedScrollConnection {
+                override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                    if (available.y < 0f && (dismissDragPx.value > 0f || expansion.value < 1f)) {
+                        val consumedY = applyDragDelta(available.y)
+                        return Offset(0f, consumedY)
+                    }
+                    if (available.y > 0f && dismissDragPx.value > 0f) {
+                        val consumedY = applyDragDelta(available.y)
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override fun onPostScroll(
+                    consumed: Offset,
+                    available: Offset,
+                    source: NestedScrollSource
+                ): Offset {
+                    if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                        val consumedY = applyDragDelta(available.y)
+                        return Offset(0f, consumedY)
+                    }
+                    return Offset.Zero
+                }
+
+                override suspend fun onPreFling(available: Velocity): Velocity {
+                    val shouldConsumeVelocity = settleAfterDrag(available.y)
+                    return if (shouldConsumeVelocity) available else Velocity.Zero
+                }
+            }
+        }
+
+        val expandFraction = expansion.value.coerceIn(0f, 1f)
+        val dismissFactor = (1f - (dismissDragPx.value / (containerHeightPx * 0.45f))).coerceIn(0f, 1f)
+        val phoneScrimAlpha = (0.48f + 0.24f * expandFraction) * presentation.value * dismissFactor
+        val scrimAlpha = if (layout.isTablet) 0.38f * presentation.value else phoneScrimAlpha
+
+        val currentTopPx = (restTopPx * (1f - expandFraction) + dismissDragPx.value)
+            .coerceIn(0f, containerHeightPx)
+        val currentSheetHeightDp = with(density) { (containerHeightPx - currentTopPx).coerceAtLeast(0f).toDp() }
+        val cornerDp = lerpDp(28.dp, 0.dp, expandFraction)
+        val sheetShape = if (layout.isTablet) {
+            RoundedCornerShape(26.dp)
+        } else {
+            RoundedCornerShape(topStart = cornerDp, topEnd = cornerDp)
+        }
+
+        val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val dynamicStatusPad = if (layout.isTablet) 0.dp else lerpDp(0.dp, statusBarTopDp, expandFraction)
+        val effectiveExpandFraction = if (layout.isTablet) 0f else expandFraction
+        val effectiveBottomContentPadding = if (layout.isTablet) 24.dp else navBarBottomDp + 28.dp
+        val modalMaxWidth = if (layout.isTablet) {
+            minOf(layout.modalSheetMaxWidth, (maxWidth - 48.dp).coerceAtLeast(320.dp))
+        } else {
+            maxWidth
+        }
+        val effectiveSheetHeightDp = if (layout.isTablet) {
+            val safeMaxH = (maxHeight - 32.dp).coerceAtLeast(240.dp)
+            val minH = 520.dp.coerceAtMost(safeMaxH)
+            val maxH = 760.dp.coerceAtLeast(minH)
+            (maxHeight * 0.86f).coerceIn(minH, maxH)
+        } else {
+            currentSheetHeightDp
+        }
+
+        val visibility by AppVisibilityManager.state.collectAsState()
+        val batterySaverState by BatterySaverManager.state.collectAsState()
+        var hiddenAppsTab by rememberSaveable { mutableStateOf(HiddenAppsTab.HIDDEN) }
+
+        val mainListState = rememberLazyListState()
+        val purchasedListState = rememberLazyListState()
+        val hiddenAppsListState = rememberLazyListState()
+        val currencyListState = rememberLazyListState()
+        val liquidGlassHubScrollState = rememberScrollState()
+        val batterySaverScrollState = rememberScrollState()
+        val tabOrderScrollState = rememberScrollState()
+        val appIconScrollState = rememberScrollState()
+        val speedLimitScrollState = rememberScrollState()
+        val downloadSourcesScrollState = rememberScrollState()
+        val creditsScrollState = rememberScrollState()
+
+        val mainScrolled by remember {
+            derivedStateOf {
+                mainListState.firstVisibleItemIndex > 0 || mainListState.firstVisibleItemScrollOffset > 2
+            }
+        }
+        val purchasedScrolled by remember {
+            derivedStateOf {
+                purchasedListState.firstVisibleItemIndex > 0 || purchasedListState.firstVisibleItemScrollOffset > 2
+            }
+        }
+        val hiddenAppsScrolled by remember {
+            derivedStateOf {
+                hiddenAppsListState.firstVisibleItemIndex > 0 || hiddenAppsListState.firstVisibleItemScrollOffset > 2
+            }
+        }
+        val currencyScrolled by remember {
+            derivedStateOf {
+                currencyListState.firstVisibleItemIndex > 0 || currencyListState.firstVisibleItemScrollOffset > 2
+            }
+        }
+
+        val headerDragState = rememberDraggableState { delta ->
+            applyDragDelta(delta)
+        }
+
+        val modalBackdrop = rememberLayerBackdrop()
+        val effectiveGlassConfig = LocalLiquidGlassConfig.current
+
+        IosLiquidGlassMorphMenuHost(
+            backdrop = modalBackdrop,
+            controller = morphController,
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (morphController.isActive && effectiveGlassConfig.needsPopupsLiveBackdrop) {
+                            Modifier.layerBackdrop(modalBackdrop)
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                // Dimmed clickable backdrop behind the partial/centered modal sheet
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = scrimAlpha))
+                        .clickable(interactionSource = null, indication = null) {
+                            if (visible) onDismiss()
+                        }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .align(if (layout.isTablet) Alignment.Center else Alignment.BottomCenter)
+                        .then(
+                            if (layout.isTablet) Modifier.width(modalMaxWidth)
+                            else Modifier.fillMaxWidth()
+                        )
+                        .height(effectiveSheetHeightDp)
+                        .graphicsLayer {
+                            if (layout.isTablet) {
+                                val scale = 0.94f + 0.06f * presentation.value
+                                scaleX = scale
+                                scaleY = scale
+                                alpha = presentation.value
+                            } else {
+                                translationY = (1f - presentation.value) * (containerHeightPx - currentTopPx).coerceAtLeast(1f)
+                            }
+                        }
+                        .shadow(
+                            elevation = if (layout.isTablet) 28.dp else lerpDp(24.dp, 0.dp, expandFraction),
+                            shape = sheetShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = 0.28f),
+                            spotColor = Color.Black.copy(alpha = 0.28f)
+                        )
+                        .clip(sheetShape)
+                        .background(canvasBackground)
+                ) {
+                    IosOpaqueNavigationStack(
+                        currentRoute = currentRoute,
+                        routeDepth = { it.depth },
+                        canvasBackground = canvasBackground,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(interactionSource = null, indication = null) {}
+                            .then(if (!layout.isTablet) Modifier.nestedScroll(sheetNestedScroll) else Modifier)
+                    ) { route ->
+                        val isScrolled = when (route) {
+                            SettingsRoute.Main -> mainScrolled
+                            SettingsRoute.LiquidGlassHub -> liquidGlassHubScrollState.value > 2
+                            SettingsRoute.BatterySaver -> batterySaverScrollState.value > 2
+                            SettingsRoute.TabOrder -> tabOrderScrollState.value > 2
+                            SettingsRoute.AppIcon -> appIconScrollState.value > 2
+                            SettingsRoute.PurchasedApps -> purchasedScrolled
+                            SettingsRoute.HiddenApps -> hiddenAppsScrolled
+                            SettingsRoute.StoreCurrency -> currencyScrolled
+                            SettingsRoute.LimitDownloadSpeed -> speedLimitScrollState.value > 2
+                            SettingsRoute.DownloadSources -> downloadSourcesScrollState.value > 2
+                            SettingsRoute.Credits -> creditsScrollState.value > 2
+                        }
+
+                        val trailingAction: (@Composable (com.kyant.backdrop.Backdrop) -> Unit)? = when (route) {
+                            SettingsRoute.Main -> { backdrop ->
+                                IosSheetGlassCircleButton(
+                                    icon = Icons.Rounded.Close,
+                                    contentDescription = stringResource(R.string.common_close),
+                                    backdrop = backdrop,
+                                    isActive = visible,
+                                    onClick = onDismiss
+                                )
+                            }
+
+                            SettingsRoute.LiquidGlassHub -> { backdrop ->
+                                IosSheetGlassCircleButton(
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.settings_reset_glass_title),
+                                    backdrop = backdrop,
+                                    isActive = visible,
+                                    modifier = Modifier.morphMenuAnchor(resetGlassHubAnchor),
+                                    onClick = { showResetGlassHubConfirm = true }
+                                )
+                            }
+
+                            SettingsRoute.PurchasedApps -> { backdrop ->
+                                IosSheetGlassCircleButton(
+                                    icon = Icons.Rounded.Sync,
+                                    contentDescription = stringResource(R.string.settings_sync_purchases),
+                                    backdrop = backdrop,
+                                    isActive = visible,
+                                    onClick = {
+                                        if (!purchasesState.isSyncing) {
+                                            viewModel.syncPurchases(force = true)
+                                        }
+                                    }
+                                )
+                            }
+
+                            SettingsRoute.HiddenApps -> { _ ->
+                                val hasEntriesForTab = when (hiddenAppsTab) {
+                                    HiddenAppsTab.HIDDEN -> visibility.hiddenApps.isNotEmpty()
+                                    HiddenAppsTab.MUTED -> visibility.mutedApps.isNotEmpty()
+                                }
+                                if (hasEntriesForTab) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(IosRed.copy(alpha = 0.14f))
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                when (hiddenAppsTab) {
+                                                    HiddenAppsTab.HIDDEN -> AppVisibilityManager.clearAllHidden(context)
+                                                    HiddenAppsTab.MUTED -> AppVisibilityManager.clearAllMuted(context)
+                                                }
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.hidden_apps_clear_all),
+                                            color = IosRed,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+
+                            SettingsRoute.StoreCurrency -> { backdrop ->
+                                IosSheetGlassCircleButton(
+                                    icon = Icons.Rounded.Refresh,
+                                    contentDescription = stringResource(R.string.settings_refresh_exchange_rates_cd),
+                                    backdrop = backdrop,
+                                    isActive = visible,
+                                    onClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        viewModel.refreshExchangeRates()
+                                    }
+                                )
+                            }
+
+                            else -> null
+                        }
+
+                        IosSettingsPageFrame(
+                            title = route.localizedTitle(),
+                            canvasBackground = canvasBackground,
+                            expandFraction = effectiveExpandFraction,
+                            dynamicStatusPad = dynamicStatusPad,
+                            headerDragState = headerDragState,
+                            onHeaderDragStopped = { velocity -> settleAfterDrag(velocity) },
+                            isSheetVisible = visible,
+                            showBackButton = route != SettingsRoute.Main,
+                            onBackClick = { currentRoute = SettingsRoute.Main },
+                            isScrolled = isScrolled,
+                            captureBackdrop = !morphController.isActive,
+                            trailingAction = trailingAction
+                        ) { topContentPadding ->
+                            when (route) {
+                                SettingsRoute.Main -> {
+                                    AccountSettingsMainContent(
+                                        listState = mainListState,
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        settingsState = settingsState,
+                                        purchasesState = purchasesState,
+                                        authState = authState,
+                                        savedAccounts = savedAccounts,
+                                        activeAccountId = activeAccountId,
+                                        accountCountryName = accountCountryName,
+                                        installerStatus = installerStatus,
+                                        activeInfoMode = activeInfoMode,
+                                        onNavigate = { nextRoute -> currentRoute = nextRoute },
+                                        onSetDarkMode = { viewModel.setDarkMode(it) },
+                                        onSetStoreRegionMode = { viewModel.setStoreRegionMode(it) },
+                                        onSetAppLanguage = { viewModel.setAppLanguage(it) },
+                                        onSetDownloadNetworkMode = { viewModel.setDownloadNetworkMode(it) },
+                                        onSetAutoUpdateAppsEnabled = {
+                                            viewModel.setAutoUpdateAppsEnabled(it)
+                                        },
+                                        onSetShowGoToPlayButton = { viewModel.setShowGoToPlayButton(it) },
+                                        onSetShowAppMirrorSelector = { viewModel.setShowAppMirrorSelector(it) },
+                                        onSetDownloadNotificationsEnabled = {
+                                            viewModel.setDownloadNotificationsEnabled(it)
+                                        },
+                                        onSetUpdateNotificationsEnabled = {
+                                            viewModel.setUpdateNotificationsEnabled(it)
+                                        },
+                                        onSetRecommendationNotificationsEnabled = {
+                                            viewModel.setRecommendationNotificationsEnabled(it)
+                                        },
+                                        onSelectInstallerMode = { viewModel.selectInstallerMode(it) },
+                                        onShowInstallerInfo = { activeInfoMode = it },
+                                        onDismissInstallerInfo = { activeInfoMode = null },
+                                        onGrantShizuku = { viewModel.grantShizukuPermission() },
+                                        onSignInClick = {
+                                            renderSignInSheet = true
+                                            showSignInSheet = true
+                                        },
+                                        onSwitchAccount = { accountId -> viewModel.switchAccount(accountId) },
+                                        onSignOut = { viewModel.signOutAccount() },
+                                        onSyncGoogleAvatar = { viewModel.syncGooglePlayAvatar() },
+                                        onSetCustomAvatar = { uri -> viewModel.setCustomAvatar(uri) },
+                                        onRemoveCustomAvatar = { viewModel.removeCustomAvatar() }
+                                    )
+                                }
+
+                                SettingsRoute.LiquidGlassHub -> {
+                                    LiquidGlassEffectsHubSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        storedConfig = settingsState.liquidGlassConfig,
+                                        navBarConfig = settingsState.navBarConfig,
+                                        effectiveConfig = effectiveGlassConfig,
+                                        tabOrder = settingsState.tabOrder,
+                                        onApplyPreset = { style -> viewModel.applyGlassPreset(style) },
+                                        onUpdateLiquidGlassConfig = { transform ->
+                                            viewModel.updateLiquidGlassConfig(transform)
+                                        },
+                                        onUpdateNavBarConfig = { transform ->
+                                            viewModel.updateNavBarConfig(transform)
+                                        },
+                                        scrollState = liquidGlassHubScrollState
+                                    )
+                                    val resetGlassToast = stringResource(R.string.settings_reset_glass_toast)
+                                    MorphConfirmMenu(
+                                        expanded = showResetGlassHubConfirm,
+                                        title = stringResource(R.string.settings_reset_glass_title),
+                                        message = stringResource(R.string.settings_reset_glass_message),
+                                        confirmLabel = stringResource(R.string.common_reset),
+                                        destructive = true,
+                                        anchor = resetGlassHubAnchor,
+                                        anchorCornerRadiusDp = 20.dp,
+                                        horizontalAlignment = MorphMenuAlignment.End,
+                                        preferAbove = false,
+                                        onDismiss = { showResetGlassHubConfirm = false },
+                                        onConfirm = {
+                                            showResetGlassHubConfirm = false
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            viewModel.resetAllGlassDefaults()
+                                            Toast.makeText(
+                                                context,
+                                                resetGlassToast,
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                    )
+                                }
+
+                                SettingsRoute.BatterySaver -> {
+                                    BatterySaverSettingsScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        scrollState = batterySaverScrollState
+                                    )
+                                }
+
+                                SettingsRoute.TabOrder -> {
+                                    TabOrderSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        navBarConfig = settingsState.navBarConfig,
+                                        tabOrder = settingsState.tabOrder,
+                                        onMoveTab = { from, to -> viewModel.moveTab(from, to) },
+                                        onResetTabOrder = { viewModel.resetTabOrder() },
+                                        scrollState = tabOrderScrollState
+                                    )
+                                }
+
+                                SettingsRoute.AppIcon -> {
+                                    AppIconPickerScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        scrollState = appIconScrollState
+                                    )
+                                }
+
+                                SettingsRoute.PurchasedApps -> {
+                                    PurchasedAppsSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        purchasesState = purchasesState,
+                                        authState = authState,
+                                        onSyncPurchases = { viewModel.syncPurchases(force = true) },
+                                        onSignInClick = {
+                                            renderSignInSheet = true
+                                            showSignInSheet = true
+                                        },
+                                        onOpenApp = { app ->
+                                            onDismiss()
+                                            onOpenApp(app)
+                                        },
+                                        listState = purchasedListState
+                                    )
+                                }
+
+                                SettingsRoute.HiddenApps -> {
+                                    HiddenAppsSettingsScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        selectedTab = hiddenAppsTab,
+                                        onSelectTab = { hiddenAppsTab = it },
+                                        listState = hiddenAppsListState
+                                    )
+                                }
+
+                                SettingsRoute.StoreCurrency -> {
+                                    StoreCurrencyScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        currencyMode = settingsState.currencyMode,
+                                        customCurrencyCode = settingsState.customCurrencyCode,
+                                        ratesState = currencyRates,
+                                        onSelectMode = { viewModel.setCurrencyMode(it) },
+                                        onSelectCustomCurrency = { viewModel.setCustomCurrencyCode(it) },
+                                        listState = currencyListState
+                                    )
+                                }
+
+                                SettingsRoute.LimitDownloadSpeed -> {
+                                    LimitDownloadSpeedScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        isSpeedLimitEnabled = settingsState.isSpeedLimitEnabled,
+                                        speedKbps = settingsState.resolvedSpeedKbps,
+                                        speedLimitUnit = settingsState.speedLimitUnit,
+                                        onSetSpeedLimitEnabled = { viewModel.setSpeedLimitEnabled(it) },
+                                        onSetSpeedKbps = { viewModel.setSpeedLimitKbps(it) },
+                                        onSwitchUnit = { targetUnit, canonicalKbps ->
+                                            viewModel.switchSpeedLimitUnit(targetUnit, canonicalKbps)
+                                        },
+                                        scrollState = speedLimitScrollState
+                                    )
+                                }
+
+                                SettingsRoute.DownloadSources -> {
+                                    DownloadSourcesScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        autoMode = settingsState.downloadSourceAutoMode,
+                                        enabledSources = settingsState.enabledDownloadSources,
+                                        sourceHealth = sourceHealth,
+                                        isTestingSources = isTestingSources,
+                                        onSetAutoMode = { viewModel.setDownloadSourceAutoMode(it) },
+                                        onToggleSource = { viewModel.toggleDownloadSource(it) },
+                                        onTestSources = { viewModel.testDownloadSources() },
+                                        scrollState = downloadSourcesScrollState
+                                    )
+                                }
+
+                                SettingsRoute.Credits -> {
+                                    CreditsSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        scrollState = creditsScrollState
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (renderSignInSheet) {
+            SignInSheet(
+                visible = showSignInSheet,
+                isAddingAccount = authState is PlayAuthState.SignedIn,
+                authState = authState,
+                onDismiss = { showSignInSheet = false },
+                onExitAnimationFinished = {
+                    if (!showSignInSheet) renderSignInSheet = false
+                }
+            )
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Main Settings Content
+ * -------------------------------------------------------------------------- */
+
+@Composable
+private fun AccountSettingsMainContent(
+    listState: LazyListState,
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    settingsState: AppSettingsState,
+    purchasesState: PurchasesUiState,
+    authState: PlayAuthState,
+    savedAccounts: List<StoredPlayAccount>,
+    activeAccountId: String?,
+    accountCountryName: String,
+    installerStatus: InstallerStatus,
+    activeInfoMode: InstallerMode?,
+    onNavigate: (SettingsRoute) -> Unit,
+    onSetDarkMode: (Boolean) -> Unit,
+    onSetStoreRegionMode: (StoreRegionMode) -> Unit,
+    onSetAppLanguage: (String) -> Unit,
+    onSetDownloadNetworkMode: (DownloadNetworkMode) -> Unit,
+    onSetAutoUpdateAppsEnabled: (Boolean) -> Unit,
+    onSetShowGoToPlayButton: (Boolean) -> Unit,
+    onSetShowAppMirrorSelector: (Boolean) -> Unit,
+    onSetDownloadNotificationsEnabled: (Boolean) -> Unit,
+    onSetUpdateNotificationsEnabled: (Boolean) -> Unit,
+    onSetRecommendationNotificationsEnabled: (Boolean) -> Unit,
+    onSelectInstallerMode: (InstallerMode) -> Unit,
+    onShowInstallerInfo: (InstallerMode) -> Unit,
+    onDismissInstallerInfo: () -> Unit,
+    onGrantShizuku: () -> Unit,
+    onSignInClick: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onSignOut: () -> Unit,
+    onSyncGoogleAvatar: () -> Unit,
+    onSetCustomAvatar: (android.net.Uri) -> Unit,
+    onRemoveCustomAvatar: () -> Unit
+) {
+    val context = LocalContext.current
+    val appColors = LocalAppColors.current
+    val effectiveGlassConfig = LocalLiquidGlassConfig.current
+    val isDark = appColors.isDark
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+    var showAvatarMenu by remember { mutableStateOf(false) }
+    var showRegionMenu by remember { mutableStateOf(false) }
+    var showLanguageMenu by remember { mutableStateOf(false) }
+    var showDownloadNetworkMenu by remember { mutableStateOf(false) }
+    var showSignOutConfirm by remember { mutableStateOf(false) }
+    val avatarAnchor = rememberIosMorphMenuAnchor()
+    val regionAnchor = rememberIosMorphMenuAnchor()
+    val languageAnchor = rememberIosMorphMenuAnchor()
+    val downloadNetworkAnchor = rememberIosMorphMenuAnchor()
+    val signOutAnchor = rememberIosMorphMenuAnchor()
+
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            onSetCustomAvatar(uri)
+        }
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Permission dialog handled; Settings toggles remain persisted so notifications start immediately if granted.
+    }
+
+    fun requestPostNotificationsIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val accountRegionLabel = stringResource(R.string.settings_account_region_fmt, accountCountryName)
+    val selectedLanguageLabel = if (settingsState.appLanguageTag.isBlank()) {
+        stringResource(R.string.language_system_default)
+    } else {
+        AppLanguageManager.nativeNameFor(settingsState.appLanguageTag)
+    }
+
+    val engineBadge = remember(installerStatus, appColors) {
+        resolveInstallerBadge(installerStatus, appColors)
+    }
+
+    LazyColumn(
+        state = listState,
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = topContentPadding + 6.dp,
+            start = 16.dp,
+            end = 16.dp,
+            bottom = bottomContentPadding
+        )
+    ) {
+        // ---- Account Header & Multi-Account Card ----
+        item(key = "sec-account-header", contentType = "account-card") {
+            IosSettingsCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(modifier = Modifier.wrapContentSize(Alignment.TopStart)) {
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .morphMenuAnchor(avatarAnchor)
+                                .pressScale(0.95f)
+                                .clickable(
+                                    interactionSource = null,
+                                    indication = null
+                                ) { showAvatarMenu = true }
+                        ) {
+                            val avatarRingBg = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
+                            val avatarBorder = if (isDark) Color.White.copy(alpha = 0.14f)
+                            else Color.Black.copy(alpha = 0.08f)
+
+                            Box(
+                                modifier = Modifier
+                                    .size(64.dp)
+                                    .clip(CircleShape)
+                                    .background(avatarRingBg)
+                                    .border(0.75.dp, avatarBorder, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ProfileAvatarContent(
+                                    avatarModel = settingsState.avatarConfig.effectiveAvatarModel,
+                                    tint = IosBlue,
+                                    iconSize = 32.dp,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(CircleShape)
+                                )
+                            }
+
+                            // Sleek bottom-right camera edit badge
+                            val cardBg = if (isDark) Color(0xFF1C1C1E) else Color.White
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(IosBlue)
+                                    .border(1.8.dp, cardBg, CircleShape),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CameraAlt,
+                                    contentDescription = stringResource(R.string.settings_edit_profile_photo_cd),
+                                    tint = Color.White,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+
+                        AvatarPickerMorphMenu(
+                            expanded = showAvatarMenu,
+                            hasCustomPhoto = settingsState.avatarConfig.hasCustomPhoto,
+                            isDark = isDark,
+                            anchor = avatarAnchor,
+                            onDismissRequest = { showAvatarMenu = false },
+                            onChooseCustomPhoto = {
+                                showAvatarMenu = false
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            onSyncGooglePhoto = {
+                                showAvatarMenu = false
+                                val localizedCtx = AppLanguageManager.createLocalizedContext(context)
+                                if (authState is PlayAuthState.SignedIn) {
+                                    onSyncGoogleAvatar()
+                                    Toast.makeText(
+                                        localizedCtx,
+                                        localizedCtx.getString(R.string.settings_syncing_google_photo_toast),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                } else {
+                                    Toast.makeText(
+                                        localizedCtx,
+                                        localizedCtx.getString(R.string.settings_sign_in_google_first_toast),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            },
+                            onRemoveCustomPhoto = {
+                                showAvatarMenu = false
+                                onRemoveCustomAvatar()
+                            }
+                        )
+                    }
+
+                    Spacer(Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        val primaryTitle = when (authState) {
+                            is PlayAuthState.SignedIn -> {
+                                settingsState.avatarConfig.displayName
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: authState.email
+                            }
+                            is PlayAuthState.Authenticating -> stringResource(R.string.settings_connecting)
+                            else -> stringResource(R.string.settings_not_signed_in)
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = primaryTitle,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 17.sp,
+                                lineHeight = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+
+                            when (authState) {
+                                is PlayAuthState.SignedIn -> Unit
+                                is PlayAuthState.Authenticating -> {
+                                    AccountStatusBadge(label = stringResource(R.string.settings_connecting), tint = IosBlue)
+                                }
+                                is PlayAuthState.Error -> {
+                                    AccountStatusBadge(label = stringResource(R.string.settings_not_connected), tint = IosRed)
+                                }
+                                is PlayAuthState.SignedOut -> {
+                                    AccountStatusBadge(label = stringResource(R.string.settings_not_connected), tint = mutedColor)
+                                }
+                            }
+                        }
+
+                        if (authState is PlayAuthState.SignedIn) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = "${authState.email} · $accountCountryName",
+                                color = mutedColor,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (authState.gsfId.isNotBlank()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = stringResource(R.string.settings_gsf_id_fmt, authState.gsfId.uppercase()),
+                                    color = mutedColor,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.settings_avatar_subtitle),
+                                color = mutedColor,
+                                fontSize = 12.5.sp,
+                                lineHeight = 16.sp,
+                                maxLines = 2
+                            )
+                        }
+                    }
+                }
+
+                IosSettingsDivider()
+
+                when (authState) {
+                    is PlayAuthState.SignedIn -> {
+                        if (savedAccounts.size >= 2) {
+                            savedAccounts.forEach { account ->
+                                val isActive = if (!activeAccountId.isNullOrBlank()) {
+                                    account.accountId == activeAccountId
+                                } else {
+                                    account.email.equals(authState.email, ignoreCase = true)
+                                }
+                                val accountTitle = account.displayName
+                                    ?.takeIf { it.isNotBlank() }
+                                    ?: account.email
+                                val accountSubtitle = buildString {
+                                    if (!account.displayName.isNullOrBlank() &&
+                                        !account.displayName.equals(account.email, ignoreCase = true)
+                                    ) {
+                                        append(account.email)
+                                        append(" • ")
+                                    }
+                                    append(account.countryName)
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            if (!isActive) {
+                                                onSwitchAccount(account.accountId)
+                                            }
+                                        }
+                                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = accountTitle,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 15.5.sp,
+                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(1.dp))
+                                        Text(
+                                            text = accountSubtitle,
+                                            color = mutedColor,
+                                            fontSize = 12.5.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (isActive) {
+                                        Spacer(Modifier.width(8.dp))
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = stringResource(R.string.settings_active_account_cd),
+                                            tint = IosBlue,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                }
+                                IosSettingsDivider()
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSignInClick() }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_add_another_account),
+                                color = IosBlue,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        IosSettingsDivider()
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .morphMenuAnchor(signOutAnchor)
+                                    .clickable { showSignOutConfirm = true }
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_sign_out),
+                                    color = IosRed,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            MorphConfirmMenu(
+                                expanded = showSignOutConfirm,
+                                title = stringResource(R.string.settings_sign_out_title),
+                                message = stringResource(R.string.settings_sign_out_message),
+                                confirmLabel = stringResource(R.string.settings_sign_out),
+                                destructive = true,
+                                anchor = signOutAnchor,
+                                anchorCornerRadiusDp = 20.dp,
+                                horizontalAlignment = MorphMenuAlignment.Center,
+                                preferAbove = true,
+                                onDismiss = { showSignOutConfirm = false },
+                                onConfirm = {
+                                    showSignOutConfirm = false
+                                    onSignOut()
+                                }
+                            )
+                        }
+                    }
+
+                    is PlayAuthState.Authenticating -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_connecting),
+                                color = mutedColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+
+                    is PlayAuthState.SignedOut,
+                    is PlayAuthState.Error -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSignInClick() }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.settings_sign_in),
+                                color = IosBlue,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (authState is PlayAuthState.SignedOut || authState is PlayAuthState.Error) {
+                IosSettingsSectionFooter(
+                    text = stringResource(R.string.settings_account_privacy_note)
+                )
+            }
+
+            if (authState is PlayAuthState.Error && authState.message.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = authState.message,
+                    color = IosRed,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 1: Appearance & Liquid Glass ----
+        item(key = "sec-appearance", contentType = "settings-section") {
+            IosSettingsSectionTitle(stringResource(R.string.settings_appearance))
+            IosSettingsCard {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { clip = false }
+                        .clickable { onSetDarkMode(!settingsState.isDarkMode) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_dark_mode),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IosLiquidGlassSwitch(
+                        checked = settingsState.isDarkMode,
+                        onCheckedChange = onSetDarkMode
+                    )
+                }
+
+                IosSettingsDivider()
+
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_liquid_glass_effects),
+                    trailingText = if (effectiveGlassConfig.isFallbackActive) {
+                        stringResource(R.string.settings_fallback)
+                    } else {
+                        when (settingsState.liquidGlassSummary) {
+                            "Liquid Glass" -> stringResource(R.string.glass_preset_liquid_glass)
+                            "Frosted" -> stringResource(R.string.glass_preset_frosted)
+                            "Solid" -> stringResource(R.string.glass_preset_solid)
+                            else -> stringResource(R.string.glass_preset_custom)
+                        }
+                    },
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.LiquidGlassHub) }
+                )
+
+                IosSettingsDivider()
+
+                val batterySaverRuntime by BatterySaverManager.state.collectAsState()
+                val batterySaverTrailing = when {
+                    batterySaverRuntime.isActive -> stringResource(R.string.battery_saver_row_active)
+                    batterySaverRuntime.settings.autoEnabled -> stringResource(
+                        R.string.battery_saver_row_auto_fmt,
+                        batterySaverRuntime.settings.thresholdPercent
+                    )
+                    else -> stringResource(R.string.battery_saver_row_off)
+                }
+                IosSettingsRow(
+                    title = stringResource(R.string.battery_saver_title),
+                    trailingText = batterySaverTrailing,
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.BatterySaver) }
+                )
+
+                IosSettingsDivider()
+
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_navigation_bar_order),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.TabOrder) }
+                )
+
+                IosSettingsDivider()
+
+                val activeAppIcon by AppIconManager.current.collectAsState()
+                val appIconContext = LocalContext.current
+                LaunchedEffect(Unit) { AppIconManager.refresh(appIconContext) }
+                IosSettingsRow(
+                    title = stringResource(R.string.app_icon_title),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.AppIcon) },
+                    trailingContent = {
+                        androidx.compose.foundation.Image(
+                            painter = androidx.compose.ui.res.painterResource(activeAppIcon.previewRes),
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(RoundedCornerShape(7.dp))
+                        )
+                    }
+                )
+            }
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 2: Library & Store Region ----
+        item(key = "sec-library-region", contentType = "settings-section") {
+            IosSettingsSectionTitle(stringResource(R.string.settings_library_store))
+            IosSettingsCard {
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_purchased),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.PurchasedApps) },
+                    trailingContent = if (purchasesState.items.isNotEmpty()) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 22.dp)
+                                    .clip(CircleShape)
+                                    .background(IosBlue.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = purchasesState.items.size.toString(),
+                                    color = IosBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                    } else null
+                )
+
+                IosSettingsDivider()
+
+                val visibilityState by AppVisibilityManager.state.collectAsState()
+                val hiddenMutedCount = visibilityState.hiddenApps.size + visibilityState.mutedApps.size
+                IosSettingsRow(
+                    title = stringResource(R.string.hidden_and_muted_apps_title),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.HiddenApps) },
+                    trailingContent = if (hiddenMutedCount > 0) {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 22.dp)
+                                    .clip(CircleShape)
+                                    .background(IosBlue.copy(alpha = 0.14f))
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = hiddenMutedCount.toString(),
+                                    color = IosBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(Modifier.width(4.dp))
+                        }
+                    } else null
+                )
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showRegionMenu = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_store_region),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 188.dp)
+                            .wrapContentSize(Alignment.TopEnd)
+                            .morphMenuAnchor(regionAnchor)
+                            .clip(RoundedCornerShape(12.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (settingsState.storeRegionMode == StoreRegionMode.ACCOUNT_REGION) {
+                                    accountRegionLabel
+                                } else {
+                                    stringResource(R.string.settings_all_regions)
+                                },
+                                color = mutedColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.UnfoldMore,
+                                contentDescription = stringResource(R.string.settings_select_store_region_cd),
+                                tint = mutedColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        StoreRegionMorphMenu(
+                            expanded = showRegionMenu,
+                            selectedMode = settingsState.storeRegionMode,
+                            accountRegionLabel = accountRegionLabel,
+                            isDark = isDark,
+                            anchor = regionAnchor,
+                            onDismissRequest = { showRegionMenu = false },
+                            onSelectMode = { mode ->
+                                showRegionMenu = false
+                                onSetStoreRegionMode(mode)
+                            }
+                        )
+                    }
+                }
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showLanguageMenu = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_app_language),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 188.dp)
+                            .wrapContentSize(Alignment.TopEnd)
+                            .morphMenuAnchor(languageAnchor)
+                            .clip(RoundedCornerShape(12.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = selectedLanguageLabel,
+                                color = mutedColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.UnfoldMore,
+                                contentDescription = stringResource(R.string.settings_select_app_language_cd),
+                                tint = mutedColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        AppLanguageMorphMenu(
+                            expanded = showLanguageMenu,
+                            selectedTag = settingsState.appLanguageTag,
+                            isDark = isDark,
+                            anchor = languageAnchor,
+                            onDismissRequest = { showLanguageMenu = false },
+                            onSelectLanguage = { tag ->
+                                showLanguageMenu = false
+                                onSetAppLanguage(tag)
+                            }
+                        )
+                    }
+                }
+
+                IosSettingsDivider()
+
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_store_currency),
+                    trailingText = settingsState.storeCurrencySummary,
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.StoreCurrency) }
+                )
+            }
+            IosSettingsSectionFooter(
+                text = when (settingsState.storeRegionMode) {
+                    StoreRegionMode.ACCOUNT_REGION ->
+                        stringResource(R.string.settings_region_footer_account, accountCountryName)
+                    StoreRegionMode.ALL_REGIONS_GLOBAL ->
+                        stringResource(R.string.settings_region_footer_global)
+                }
+            )
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 3: Downloads ----
+        item(key = "sec-downloads", contentType = "settings-section") {
+            IosSettingsSectionTitle(stringResource(R.string.settings_downloads))
+            IosSettingsCard {
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_limit_download_speed),
+                    trailingText = if (!settingsState.isSpeedLimitEnabled) {
+                        stringResource(R.string.settings_unlimited)
+                    } else {
+                        settingsState.speedLimitSummary
+                            .replace("MB/s", stringResource(R.string.settings_speed_unit_mb))
+                            .replace("KB/s", stringResource(R.string.settings_speed_unit_kb))
+                    },
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.LimitDownloadSpeed) }
+                )
+
+                IosSettingsDivider()
+
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_download_sources),
+                    trailingText = if (settingsState.downloadSourceAutoMode) {
+                        stringResource(R.string.common_auto)
+                    } else {
+                        "${settingsState.enabledDownloadSources.size} ${stringResource(R.string.common_selected)}"
+                    },
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.DownloadSources) }
+                )
+
+                IosSettingsDivider()
+
+                val selectedDownloadNetworkLabel = when (settingsState.downloadNetworkMode) {
+                    DownloadNetworkMode.ANY_NETWORK -> stringResource(R.string.settings_download_network_auto)
+                    DownloadNetworkMode.WIFI_ONLY -> stringResource(R.string.settings_download_network_wifi)
+                    DownloadNetworkMode.MOBILE_DATA_ONLY -> stringResource(R.string.settings_download_network_mobile)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDownloadNetworkMenu = true }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_download_network),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Box(
+                        modifier = Modifier
+                            .widthIn(max = 188.dp)
+                            .wrapContentSize(Alignment.TopEnd)
+                            .morphMenuAnchor(downloadNetworkAnchor)
+                            .clip(RoundedCornerShape(12.dp))
+                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = selectedDownloadNetworkLabel,
+                                color = mutedColor,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.UnfoldMore,
+                                contentDescription = stringResource(R.string.settings_download_network_cd),
+                                tint = mutedColor,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        DownloadNetworkMorphMenu(
+                            expanded = showDownloadNetworkMenu,
+                            selectedMode = settingsState.downloadNetworkMode,
+                            isDark = isDark,
+                            anchor = downloadNetworkAnchor,
+                            onDismissRequest = { showDownloadNetworkMenu = false },
+                            onSelectMode = { mode ->
+                                showDownloadNetworkMenu = false
+                                onSetDownloadNetworkMode(mode)
+                            }
+                        )
+                    }
+                }
+
+                IosSettingsDivider()
+
+                val toggleAutoUpdateApps: (Boolean) -> Unit = { next ->
+                    onSetAutoUpdateAppsEnabled(next)
+                    if (next) requestPostNotificationsIfNeeded()
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { clip = false }
+                        .clickable { toggleAutoUpdateApps(!settingsState.autoUpdateAppsEnabled) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_auto_update_title),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_auto_update_subtitle),
+                            color = mutedColor,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    IosLiquidGlassSwitch(
+                        checked = settingsState.autoUpdateAppsEnabled,
+                        onCheckedChange = toggleAutoUpdateApps
+                    )
+                }
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { clip = false }
+                        .clickable { onSetShowGoToPlayButton(!settingsState.showGoToPlayButton) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_show_go_to_play),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    IosLiquidGlassSwitch(
+                        checked = settingsState.showGoToPlayButton,
+                        onCheckedChange = onSetShowGoToPlayButton
+                    )
+                }
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { clip = false }
+                        .clickable { onSetShowAppMirrorSelector(!settingsState.showAppMirrorSelector) }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.settings_show_mirror_selector),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    IosLiquidGlassSwitch(
+                        checked = settingsState.showAppMirrorSelector,
+                        onCheckedChange = onSetShowAppMirrorSelector
+                    )
+                }
+            }
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 4: Installer Engine ----
+        item(key = "sec-installer-engine", contentType = "settings-section") {
+            IosSettingsSectionTitle(
+                text = stringResource(R.string.settings_installer_engine),
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(engineBadge.tint.copy(alpha = 0.14f))
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = stringResource(engineBadge.labelRes),
+                                color = engineBadge.tint,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                        if (engineBadge.showGrantButton) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(IosBlue)
+                                    .pressScale()
+                                    .clickable { onGrantShizuku() }
+                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.settings_grant),
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            )
+
+            IosSettingsCard {
+                val modes = InstallerMode.entries
+                modes.forEachIndexed { index, mode ->
+                    key(mode) {
+                        val selected = installerStatus.mode == mode
+                        val modeStatusTag = resolveModeRowStatus(mode, installerStatus)
+                        val localizedModeLabel = when (mode) {
+                            InstallerMode.AUTO -> stringResource(R.string.installer_mode_auto)
+                            InstallerMode.SHIZUKU -> stringResource(R.string.installer_mode_shizuku)
+                            InstallerMode.ROOT -> stringResource(R.string.installer_mode_root)
+                            InstallerMode.STANDARD -> stringResource(R.string.installer_mode_standard)
+                        }
+                        val setupGuideCd = stringResource(R.string.installer_setup_guide_cd, localizedModeLabel)
+                        val infoAnchor = rememberIosMorphMenuAnchor()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectInstallerMode(mode) }
+                                .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = localizedModeLabel,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 16.sp,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (modeStatusTag != null) {
+                                    Text(
+                                        text = stringResource(modeStatusTag.first),
+                                        color = modeStatusTag.second,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            // Dedicated (i) info button — NEVER changes the selected mode
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .morphMenuAnchor(infoAnchor)
+                                    .clip(CircleShape)
+                                    .clickable(role = Role.Button) { onShowInstallerInfo(mode) }
+                                    .semantics {
+                                        contentDescription = setupGuideCd
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(22.dp)
+                                        .border(1.4.dp, IosBlue, CircleShape),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = "i",
+                                        color = IosBlue,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        lineHeight = 13.sp
+                                    )
+                                }
+
+                                IosLiquidGlassMorphMenu(
+                                    expanded = activeInfoMode == mode,
+                                    onDismissRequest = onDismissInstallerInfo,
+                                    anchor = infoAnchor,
+                                    anchorCornerRadiusDp = 18.dp,
+                                    targetCornerRadiusDp = 22.dp,
+                                    horizontalAlignment = MorphMenuAlignment.End
+                                ) { maxHeightDp ->
+                                    InstallerInfoMorphCardContent(
+                                        mode = mode,
+                                        status = installerStatus,
+                                        onDismiss = onDismissInstallerInfo,
+                                        maxHeightDp = maxHeightDp
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier.width(24.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (selected) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = stringResource(R.string.common_selected),
+                                        tint = IosBlue,
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (index < modes.lastIndex) {
+                            IosSettingsDivider()
+                        }
+                    }
+                }
+            }
+
+            IosSettingsSectionFooter(
+                text = when (installerStatus.mode) {
+                    InstallerMode.AUTO -> stringResource(R.string.installer_footer_auto)
+                    InstallerMode.SHIZUKU -> stringResource(R.string.installer_footer_shizuku)
+                    InstallerMode.ROOT -> stringResource(R.string.installer_footer_root)
+                    InstallerMode.STANDARD -> stringResource(R.string.installer_footer_standard)
+                }
+            )
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 5: Notifications ----
+        item(key = "sec-notifications", contentType = "settings-section") {
+            val toggleDownloadNotifications: (Boolean) -> Unit = { next ->
+                onSetDownloadNotificationsEnabled(next)
+                if (next) requestPostNotificationsIfNeeded()
+            }
+            val toggleUpdateNotifications: (Boolean) -> Unit = { next ->
+                onSetUpdateNotificationsEnabled(next)
+                if (next) requestPostNotificationsIfNeeded()
+            }
+            val toggleRecommendationNotifications: (Boolean) -> Unit = { next ->
+                onSetRecommendationNotificationsEnabled(next)
+                if (next) requestPostNotificationsIfNeeded()
+            }
+
+            IosSettingsSectionTitle(stringResource(R.string.settings_notifications))
+            IosSettingsCard {
+                IosSettingsSwitchRow(
+                    title = stringResource(R.string.settings_download_notifications),
+                    checked = settingsState.downloadNotificationsEnabled,
+                    onCheckedChange = toggleDownloadNotifications
+                )
+
+                IosSettingsDivider()
+
+                IosSettingsSwitchRow(
+                    title = stringResource(R.string.settings_update_notifications),
+                    checked = settingsState.updateNotificationsEnabled,
+                    onCheckedChange = toggleUpdateNotifications
+                )
+
+                IosSettingsDivider()
+
+                IosSettingsSwitchRow(
+                    title = stringResource(R.string.settings_featured_smart_picks),
+                    checked = settingsState.recommendationNotificationsEnabled,
+                    onCheckedChange = toggleRecommendationNotifications
+                )
+            }
+            IosSettingsSectionFooter(
+                text = stringResource(R.string.settings_notifications_footer)
+            )
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 6: About & Credits ----
+        item(key = "sec-credits", contentType = "settings-section") {
+            IosSettingsSectionTitle(stringResource(R.string.settings_about))
+            IosSettingsCard {
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_credits),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.Credits) }
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+
+        item(key = "sec-app-version-footer", contentType = "version-footer") {
+            val versionLabel = remember(context) { resolveDisplayAppVersion(context) }
+            Spacer(Modifier.height(20.dp))
+            Text(
+                text = versionLabel,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                style = AppTypography.footnote.copy(
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Normal,
+                    textAlign = TextAlign.Center,
+                    textDirection = TextDirection.Ltr
+                ),
+                maxLines = 1,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun IosSettingsSwitchRow(
+    title: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { clip = false }
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 16.sp,
+            fontWeight = FontWeight.Normal,
+            modifier = Modifier.weight(1f)
+        )
+        Spacer(Modifier.width(12.dp))
+        IosLiquidGlassSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange
+        )
+    }
+}
+
+@Composable
+private fun AccountStatusBadge(
+    label: String,
+    tint: Color
+) {
+    Box(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(tint.copy(alpha = 0.14f))
+            .padding(horizontal = 8.dp, vertical = 3.dp)
+    ) {
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Shared iOS 27 Inset-Grouped Building Blocks
+ * -------------------------------------------------------------------------- */
+
+@Composable
+internal fun IosSettingsSectionTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 8.dp, bottom = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = text.uppercase(),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.4.sp,
+            modifier = Modifier.weight(1f)
+        )
+        trailing?.invoke()
+    }
+}
+
+@Composable
+internal fun IosSettingsSectionFooter(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    Text(
+        text = text,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        fontSize = 13.sp,
+        lineHeight = 17.sp,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 7.dp)
+    )
+}
+
+@Composable
+internal fun IosSettingsCard(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val isDark = LocalAppColors.current.isDark
+    val cardBg = if (isDark) Color(0xFF1C1C1E) else Color.White
+    val borderColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(IosSettingsCardShape)
+            .background(cardBg)
+            .border(0.5.dp, borderColor, IosSettingsCardShape),
+        content = content
+    )
+}
+
+@Composable
+internal fun IosSettingsDivider(indented: Boolean = false) {
+    val isDark = LocalAppColors.current.isDark
+    val dividerColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+    HorizontalDivider(
+        modifier = Modifier.padding(start = if (indented) 56.dp else 16.dp),
+        thickness = 0.5.dp,
+        color = dividerColor
+    )
+}
+
+@Composable
+internal fun IosSettingsChevron() {
+    Icon(
+        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+        contentDescription = null,
+        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
+        modifier = Modifier.size(20.dp)
+    )
+}
+
+@Composable
+internal fun IosSettingsRow(
+    title: String,
+    subtitle: String? = null,
+    trailingText: String? = null,
+    titleColor: Color? = null,
+    showChevron: Boolean = false,
+    showCheckmark: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    trailingContent: (@Composable () -> Unit)? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 10.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = titleColor ?: MaterialTheme.colorScheme.onSurface,
+                fontSize = 16.sp,
+                fontWeight = if (showCheckmark) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!subtitle.isNullOrBlank()) {
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = subtitle,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (trailingContent != null) {
+            trailingContent()
+        }
+        if (!trailingText.isNullOrBlank()) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = trailingText,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 15.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (showCheckmark) {
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = stringResource(R.string.common_selected),
+                tint = IosBlue,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+        if (showChevron) {
+            Spacer(Modifier.width(4.dp))
+            IosSettingsChevron()
+        }
+    }
+}
+
+private data class InstallerStatusBadgeSpec(
+    @StringRes val labelRes: Int,
+    val tint: Color,
+    val showGrantButton: Boolean = false
+)
+
+private fun resolveInstallerBadge(
+    status: InstallerStatus,
+    appColors: AppColors
+): InstallerStatusBadgeSpec = when (status.mode) {
+    InstallerMode.STANDARD -> InstallerStatusBadgeSpec(R.string.installer_mode_standard, appColors.blue)
+    InstallerMode.ROOT -> when {
+        status.rootGranted -> InstallerStatusBadgeSpec(R.string.installer_status_root_granted, IosGreen)
+        status.checkingRoot -> InstallerStatusBadgeSpec(R.string.installer_status_checking, appColors.secondaryLabel)
+        else -> InstallerStatusBadgeSpec(R.string.installer_status_not_running, IosRed)
+    }
+    InstallerMode.SHIZUKU -> when {
+        status.shizukuRunning && status.shizukuGranted ->
+            InstallerStatusBadgeSpec(R.string.installer_status_shizuku_ready, IosGreen)
+        status.shizukuRunning && !status.shizukuGranted ->
+            InstallerStatusBadgeSpec(R.string.installer_status_permission_needed, IosOrange, showGrantButton = true)
+        else -> InstallerStatusBadgeSpec(R.string.installer_status_not_running, IosRed)
+    }
+    InstallerMode.AUTO -> when {
+        status.rootGranted -> InstallerStatusBadgeSpec(R.string.installer_status_root_granted, IosGreen)
+        status.shizukuRunning && status.shizukuGranted ->
+            InstallerStatusBadgeSpec(R.string.installer_status_shizuku_ready, IosGreen)
+        status.shizukuRunning && !status.shizukuGranted ->
+            InstallerStatusBadgeSpec(R.string.installer_status_permission_needed, IosOrange, showGrantButton = true)
+        status.checkingRoot && !status.rootChecked ->
+            InstallerStatusBadgeSpec(R.string.installer_status_checking, appColors.secondaryLabel)
+        else -> InstallerStatusBadgeSpec(R.string.installer_status_not_running, appColors.secondaryLabel)
+    }
+}
+
+private fun resolveModeRowStatus(
+    mode: InstallerMode,
+    status: InstallerStatus
+): Pair<Int, Color>? = when (mode) {
+    InstallerMode.AUTO -> when {
+        status.rootGranted -> R.string.installer_status_using_root to IosGreen
+        status.shizukuRunning && status.shizukuGranted -> R.string.installer_status_using_shizuku to IosGreen
+        status.shizukuRunning && !status.shizukuGranted -> R.string.installer_status_shizuku_perm_needed to IosOrange
+        else -> R.string.installer_status_fallback_standard to Color(0xFF8E8E93)
+    }
+    InstallerMode.SHIZUKU -> when {
+        status.shizukuRunning && status.shizukuGranted -> R.string.installer_status_ready to IosGreen
+        status.shizukuRunning && !status.shizukuGranted -> R.string.installer_status_permission_needed to IosOrange
+        else -> R.string.installer_status_not_running to IosRed
+    }
+    InstallerMode.ROOT -> when {
+        status.rootGranted -> R.string.installer_status_ready to IosGreen
+        status.checkingRoot -> R.string.installer_status_checking to Color(0xFF8E8E93)
+        else -> R.string.installer_status_not_running to IosRed
+    }
+    InstallerMode.STANDARD -> R.string.installer_status_always_available to Color(0xFF8E8E93)
+}
+
+private val ControlCentreRowShape = RoundedCornerShape(16.dp)
+
+@Composable
+private fun AvatarPickerMorphMenu(
+    expanded: Boolean,
+    hasCustomPhoto: Boolean,
+    isDark: Boolean,
+    anchor: IosMorphMenuAnchor,
+    onDismissRequest: () -> Unit,
+    onChooseCustomPhoto: () -> Unit,
+    onSyncGooglePhoto: () -> Unit,
+    onRemoveCustomPhoto: () -> Unit
+) {
+    val primaryText = if (isDark) Color.White else Color(0xFF000000)
+    val destructiveRed = if (isDark) Color(0xFFFF453A) else Color(0xFFFF3B30)
+    val hairline = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+
+    IosLiquidGlassMorphMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        anchor = anchor,
+        anchorCornerRadiusDp = 32.dp,
+        targetCornerRadiusDp = 22.dp,
+        horizontalAlignment = MorphMenuAlignment.Start
+    ) {
+        Column(
+            modifier = Modifier
+                .width(IntrinsicSize.Max)
+                .widthIn(min = 204.dp, max = 244.dp)
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            MorphMenuActionRow(
+                title = stringResource(R.string.settings_choose_custom_photo),
+                icon = Icons.Rounded.PhotoLibrary,
+                tint = primaryText,
+                isDark = isDark,
+                onClick = onChooseCustomPhoto
+            )
+            MorphMenuActionRow(
+                title = stringResource(R.string.settings_sync_google_photo),
+                icon = Icons.Rounded.Sync,
+                tint = primaryText,
+                isDark = isDark,
+                onClick = onSyncGooglePhoto
+            )
+            if (hasCustomPhoto) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                        .height(0.5.dp)
+                        .background(hairline)
+                )
+                MorphMenuActionRow(
+                    title = stringResource(R.string.settings_remove_custom_photo),
+                    icon = Icons.Rounded.DeleteOutline,
+                    tint = destructiveRed,
+                    isDark = isDark,
+                    onClick = onRemoveCustomPhoto
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreRegionMorphMenu(
+    expanded: Boolean,
+    selectedMode: StoreRegionMode,
+    accountRegionLabel: String,
+    isDark: Boolean,
+    anchor: IosMorphMenuAnchor,
+    onDismissRequest: () -> Unit,
+    onSelectMode: (StoreRegionMode) -> Unit
+) {
+    val primaryText = if (isDark) Color.White else Color(0xFF000000)
+
+    IosLiquidGlassMorphMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        anchor = anchor,
+        anchorCornerRadiusDp = 12.dp,
+        targetCornerRadiusDp = 22.dp,
+        horizontalAlignment = MorphMenuAlignment.End
+    ) {
+        Column(
+            modifier = Modifier
+                .width(IntrinsicSize.Max)
+                .widthIn(min = 204.dp, max = 276.dp)
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            StoreRegionOptionRow(
+                title = accountRegionLabel,
+                selected = selectedMode == StoreRegionMode.ACCOUNT_REGION,
+                isDark = isDark,
+                primaryText = primaryText,
+                onClick = { onSelectMode(StoreRegionMode.ACCOUNT_REGION) }
+            )
+            StoreRegionOptionRow(
+                title = stringResource(R.string.settings_all_regions),
+                selected = selectedMode == StoreRegionMode.ALL_REGIONS_GLOBAL,
+                isDark = isDark,
+                primaryText = primaryText,
+                onClick = { onSelectMode(StoreRegionMode.ALL_REGIONS_GLOBAL) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadNetworkMorphMenu(
+    expanded: Boolean,
+    selectedMode: DownloadNetworkMode,
+    isDark: Boolean,
+    anchor: IosMorphMenuAnchor,
+    onDismissRequest: () -> Unit,
+    onSelectMode: (DownloadNetworkMode) -> Unit
+) {
+    val primaryText = if (isDark) Color.White else Color(0xFF000000)
+
+    IosLiquidGlassMorphMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        anchor = anchor,
+        anchorCornerRadiusDp = 12.dp,
+        targetCornerRadiusDp = 22.dp,
+        horizontalAlignment = MorphMenuAlignment.End
+    ) { maxHeightDp ->
+        val listHeight = (maxHeightDp - 12.dp).coerceIn(120.dp, 260.dp)
+        Column(
+            modifier = Modifier
+                .width(IntrinsicSize.Max)
+                .widthIn(min = 216.dp, max = 284.dp)
+                .heightIn(max = listHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            StoreRegionOptionRow(
+                title = stringResource(R.string.settings_download_network_auto_desc),
+                selected = selectedMode == DownloadNetworkMode.ANY_NETWORK,
+                isDark = isDark,
+                primaryText = primaryText,
+                onClick = { onSelectMode(DownloadNetworkMode.ANY_NETWORK) }
+            )
+            StoreRegionOptionRow(
+                title = stringResource(R.string.settings_download_network_wifi),
+                selected = selectedMode == DownloadNetworkMode.WIFI_ONLY,
+                isDark = isDark,
+                primaryText = primaryText,
+                onClick = { onSelectMode(DownloadNetworkMode.WIFI_ONLY) }
+            )
+            StoreRegionOptionRow(
+                title = stringResource(R.string.settings_download_network_mobile),
+                selected = selectedMode == DownloadNetworkMode.MOBILE_DATA_ONLY,
+                isDark = isDark,
+                primaryText = primaryText,
+                onClick = { onSelectMode(DownloadNetworkMode.MOBILE_DATA_ONLY) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppLanguageMorphMenu(
+    expanded: Boolean,
+    selectedTag: String,
+    isDark: Boolean,
+    anchor: IosMorphMenuAnchor,
+    onDismissRequest: () -> Unit,
+    onSelectLanguage: (String) -> Unit
+) {
+    val primaryText = if (isDark) Color.White else Color(0xFF000000)
+    val systemDefaultLabel = stringResource(R.string.language_system_default)
+    val languages = AppLanguageManager.SUPPORTED_LANGUAGES
+
+    IosLiquidGlassMorphMenu(
+        expanded = expanded,
+        onDismissRequest = onDismissRequest,
+        anchor = anchor,
+        anchorCornerRadiusDp = 12.dp,
+        targetCornerRadiusDp = 22.dp,
+        horizontalAlignment = MorphMenuAlignment.End
+    ) { maxHeightDp ->
+        val listHeight = (maxHeightDp - 12.dp).coerceIn(140.dp, 320.dp)
+        Column(
+            modifier = Modifier
+                .width(IntrinsicSize.Max)
+                .widthIn(min = 212.dp, max = 276.dp)
+                .heightIn(max = listHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            languages.forEach { option ->
+                key(option.tag.ifEmpty { "__system__" }) {
+                    val displayTitle = if (option.tag.isEmpty()) {
+                        systemDefaultLabel
+                    } else {
+                        option.nativeName
+                    }
+                    StoreRegionOptionRow(
+                        title = displayTitle,
+                        selected = selectedTag == option.tag,
+                        isDark = isDark,
+                        primaryText = primaryText,
+                        onClick = { onSelectLanguage(option.tag) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoreRegionOptionRow(
+    title: String,
+    selected: Boolean,
+    isDark: Boolean,
+    primaryText: Color,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val bgColor = when {
+        pressed -> if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+        selected -> if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+        else -> Color.Transparent
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clip(ControlCentreRowShape)
+            .background(bgColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            modifier = Modifier.size(width = 20.dp, height = 18.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = stringResource(R.string.common_selected),
+                    tint = IosBlue,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+        Text(
+            text = title,
+            color = primaryText,
+            fontSize = 14.5.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun MorphMenuActionRow(
+    title: String,
+    icon: ImageVector,
+    tint: Color,
+    isDark: Boolean,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val bgColor = if (pressed) {
+        if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    } else {
+        Color.Transparent
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clip(ControlCentreRowShape)
+            .background(bgColor)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(18.dp)
+        )
+        Text(
+            text = title,
+            color = tint,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+internal fun MorphConfirmMenu(
+    expanded: Boolean,
+    title: String,
+    message: String,
+    confirmLabel: String,
+    destructive: Boolean,
+    anchor: IosMorphMenuAnchor?,
+    anchorCornerRadiusDp: Dp = 18.dp,
+    horizontalAlignment: MorphMenuAlignment = MorphMenuAlignment.Center,
+    preferAbove: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+) {
+    val isDark = LocalAppColors.current.isDark
+    val primaryText = if (isDark) Color.White else Color(0xFF000000)
+    val secondaryText = if (isDark) Color(0xFFB4B4BC) else Color(0xFF6E6E73)
+    val cancelBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val confirmBg = if (destructive) {
+        if (isDark) Color(0xFFFF453A) else Color(0xFFFF3B30)
+    } else {
+        IosBlue
+    }
+
+    IosLiquidGlassMorphMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        anchor = anchor,
+        anchorCornerRadiusDp = anchorCornerRadiusDp,
+        targetCornerRadiusDp = 22.dp,
+        horizontalAlignment = horizontalAlignment,
+        preferAbove = preferAbove
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 220.dp, max = 276.dp)
+                .padding(15.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = title,
+                color = primaryText,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (message.isNotBlank()) {
+                Spacer(Modifier.height(5.dp))
+                Text(
+                    text = message,
+                    color = secondaryText,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(cancelBg)
+                        .pressScale(0.96f)
+                        .clickable(role = Role.Button, onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.action_cancel),
+                        color = primaryText,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(38.dp)
+                        .clip(CircleShape)
+                        .background(confirmBg)
+                        .pressScale(0.96f)
+                        .clickable(role = Role.Button, onClick = onConfirm),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = confirmLabel,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun resolveDisplayAppVersion(context: Context): String {
+    val versionName = runCatching {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, 0)
+        }
+        info.versionName?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull() ?: "2.0.0"
+    val normalized = versionName.removePrefix("v").removePrefix("V")
+    return "v$normalized"
+}
+
+private tailrec fun Context.findSettingsActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findSettingsActivity()
+    else -> null
+}

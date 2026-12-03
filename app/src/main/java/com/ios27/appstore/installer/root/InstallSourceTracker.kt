@@ -1,0 +1,234 @@
+package com.ios27.appstore.installer.root
+
+import android.content.Context
+import android.os.Looper
+import androidx.compose.runtime.Immutable
+import com.google.gson.JsonObject
+import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
+import java.io.File
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+
+@Immutable
+data class InstallProvenance(
+    val sourceLabel: String,
+    val installedAtMillis: Long,
+    val versionName: String = "",
+    val versionCode: Long = 0L
+) {
+    fun formatDisplay(): String = "$sourceLabel · App Store"
+}
+
+/**
+ * Persists per-package install mirror provenance (`filesDir/cache/install_provenance_v1.json`)
+ * with an in-memory [ConcurrentHashMap] cache hydrated lazily off the main thread.
+ */
+object InstallSourceTracker {
+    private const val CACHE_DIR = "cache"
+    private const val FILE_NAME = "install_provenance_v1.json"
+
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioLock = Any()
+    private val cache = ConcurrentHashMap<String, InstallProvenance>()
+
+    @Volatile
+    private var cacheHydrated = false
+
+    fun recordInstall(
+        context: Context,
+        packageName: String,
+        sourceLabel: String,
+        versionName: String = "",
+        versionCode: Long = 0L,
+        installedAtMillis: Long = System.currentTimeMillis()
+    ) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+
+        val appContext = context.applicationContext
+        val entry = InstallProvenance(
+            sourceLabel = normalizeSourceLabel(sourceLabel),
+            installedAtMillis = installedAtMillis,
+            versionName = versionName.trim(),
+            versionCode = versionCode.coerceAtLeast(0L)
+        )
+
+        if (isMainThread()) {
+            cache[pkg] = entry
+            ioScope.launch {
+                synchronized(ioLock) {
+                    ensureHydratedLocked(appContext)
+                    cache[pkg] = entry
+                    saveToFile(provenanceFile(appContext), cache)
+                }
+            }
+        } else {
+            synchronized(ioLock) {
+                ensureHydratedLocked(appContext)
+                cache[pkg] = entry
+                saveToFile(provenanceFile(appContext), cache)
+            }
+        }
+    }
+
+    fun getProvenance(context: Context, packageName: String): InstallProvenance? {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return null
+        ensureHydrated(context.applicationContext)
+        return cache[pkg]
+    }
+
+    fun getAllProvenance(context: Context): Map<String, InstallProvenance> {
+        ensureHydrated(context.applicationContext)
+        return HashMap(cache)
+    }
+
+    private fun ensureHydrated(appContext: Context) {
+        if (cacheHydrated) return
+        if (isMainThread()) {
+            ioScope.launch {
+                synchronized(ioLock) {
+                    ensureHydratedLocked(appContext)
+                }
+            }
+            return
+        }
+        synchronized(ioLock) {
+            ensureHydratedLocked(appContext)
+        }
+    }
+
+    private fun ensureHydratedLocked(appContext: Context) {
+        if (cacheHydrated) return
+        val loaded = loadFromFile(provenanceFile(appContext))
+        loaded.forEach { (pkg, provenance) ->
+            cache.putIfAbsent(pkg, provenance)
+        }
+        cacheHydrated = true
+    }
+
+    private fun provenanceFile(appContext: Context): File =
+        File(File(appContext.filesDir, CACHE_DIR), FILE_NAME)
+
+    private fun isMainThread(): Boolean = runCatching {
+        Looper.myLooper() == Looper.getMainLooper()
+    }.getOrDefault(false)
+
+    internal fun normalizeSourceLabel(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return "Mirror"
+        return when (trimmed.lowercase(Locale.ROOT)) {
+            "play",
+            "google play",
+            "google_play",
+            "googleplay",
+            "com.android.vending",
+            "play-updates" -> "Google Play"
+            "apkpure",
+            "apk pure",
+            "apk_pure",
+            "winudf" -> "APKPure"
+            "aptoide" -> "Aptoide"
+            "fdroid",
+            "f-droid",
+            "izzyondroid",
+            "izzysoft" -> "F-Droid"
+            "mirror" -> "Mirror"
+            else -> trimmed
+        }
+    }
+
+    internal fun doesProvenanceMatchInstalled(
+        provenance: InstallProvenance,
+        installedVersionCode: Long,
+        installedVersionName: String
+    ): Boolean = when {
+        provenance.versionCode > 0L && installedVersionCode > 0L ->
+            provenance.versionCode == installedVersionCode
+        provenance.versionName.isNotBlank() && installedVersionName.isNotBlank() ->
+            provenance.versionName == installedVersionName
+        else -> true
+    }
+
+    internal fun saveToFile(file: File, map: Map<String, InstallProvenance>) {
+        runCatching {
+            file.parentFile?.mkdirs()
+            val items = JsonObject()
+            for ((pkg, provenance) in map) {
+                if (pkg.isBlank()) continue
+                val obj = JsonObject().apply {
+                    addProperty("sourceLabel", normalizeSourceLabel(provenance.sourceLabel))
+                    addProperty("installedAtMillis", provenance.installedAtMillis)
+                    addProperty("versionName", provenance.versionName)
+                    addProperty("versionCode", provenance.versionCode)
+                }
+                items.add(pkg, obj)
+            }
+            val root = JsonObject().apply {
+                add("version", JsonPrimitive(1))
+                add("items", items)
+            }
+            val payload = root.toString()
+            val tmp = File(file.parentFile, "${file.name}.tmp")
+            tmp.writeText(payload, Charsets.UTF_8)
+            if (!tmp.renameTo(file)) {
+                file.writeText(payload, Charsets.UTF_8)
+                runCatching { tmp.delete() }
+            }
+        }
+    }
+
+    internal fun loadFromFile(file: File): Map<String, InstallProvenance> {
+        if (!file.exists() || !file.isFile) return emptyMap()
+        return runCatching {
+            val parsed = JsonParser.parseString(file.readText(Charsets.UTF_8))
+            if (!parsed.isJsonObject) return@runCatching emptyMap()
+            val root = parsed.asJsonObject
+            val items = root.getAsJsonObject("items") ?: root
+            val out = LinkedHashMap<String, InstallProvenance>()
+            for ((pkg, element) in items.entrySet()) {
+                if (pkg == "version" || !element.isJsonObject) continue
+                val obj = element.asJsonObject
+                val sourceLabel = obj.get("sourceLabel")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.asString
+                    .orEmpty()
+                val installedAtMillis = obj.get("installedAtMillis")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.runCatching { asLong }
+                    ?.getOrDefault(0L)
+                    ?: 0L
+                val versionName = obj.get("versionName")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.asString
+                    .orEmpty()
+                val versionCode = obj.get("versionCode")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.runCatching { asLong }
+                    ?.getOrDefault(0L)
+                    ?: 0L
+                if (pkg.isNotBlank() && sourceLabel.isNotBlank()) {
+                    out[pkg] = InstallProvenance(
+                        sourceLabel = normalizeSourceLabel(sourceLabel),
+                        installedAtMillis = installedAtMillis,
+                        versionName = versionName,
+                        versionCode = versionCode
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyMap())
+    }
+
+    internal fun resetForTesting() {
+        synchronized(ioLock) {
+            cache.clear()
+            cacheHydrated = false
+        }
+    }
+}

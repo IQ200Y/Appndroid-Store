@@ -1,0 +1,98 @@
+<div align="center">
+
+# Appndroid Store (`v2.0.0`)
+
+[![Version](https://img.shields.io/badge/Version-v2.0.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases)
+[![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-34C759?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
+[![Built With](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
+[![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](LICENSE)
+
+[![Telegram](https://img.shields.io/badge/Telegram-@appndroidstore-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/appndroidstore)
+[![Instagram](https://img.shields.io/badge/Instagram-@qi10y-E4405F?style=for-the-badge&logo=instagram&logoColor=white)](https://instagram.com/qi10y)
+
+**Appndroid Store** is an open-source, iOS-inspired Android App Store built with Kotlin, Jetpack Compose, and real-time GPU-accelerated Liquid Glass refraction. Designed for 120Hz fluidity across phones and tablets, it brings editorial discovery, multi-mirror verification, silent Shizuku/Root installation, and background auto-updates together in one unified experience.
+
+</div>
+
+---
+
+## Screenshots
+
+> Maintainer placeholders — place Phone and Tablet captures inside `docs/screenshots/` to showcase live builds.
+
+| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.0.0`) | Tablet · Adaptive Layout |
+| :---: | :---: | :---: | :---: |
+| ![Phone Today](docs/screenshots/phone-today.png) | ![Phone App Detail](docs/screenshots/phone-detail.png) | ![Phone Settings](docs/screenshots/phone-settings.png) | ![Tablet Landscape](docs/screenshots/tablet-landscape.png) |
+
+---
+
+## Key Features
+
+- **Liquid Glass UI & Smooth 120Hz Experience:** Live optical backdrop refraction powered by `io.github.kyant0:backdrop` and `dev.chrisbanes.haze`, offering configurable surface presets (`Liquid Glass`, `Frosted`, `Solid`, `Custom`), specular rim highlights, and fluid physics-driven animations.
+- **Adaptive Phone & Tablet Layouts:** Responsive window-size-class layouts across Phone, Tablet Portrait, and Tablet Landscape, with customizable navigation bar positioning (`Auto`, `Top`, `Bottom`), display styles, and reorderable tabs.
+- **Multi-Source & Multi-Mirror Downloads:** Supports `Google Play`, `APKPure`, `Uptodown`, `APKCombo`, `Aptoide`, `F-Droid`, `IzzyOnDroid`, and `APKMirror` with mirror ping/latency indicators, APK integrity checks, concurrent download queue, configurable download speed limits, and Download Network policies (`Auto`, `Wi-Fi Only`, `Mobile Data Only`).
+- **Flexible Installer Engines & Auto-Updates:** Supports `Auto`, `Shizuku (Silent)`, `Root (Silent)`, and `Standard` installation modes, plus an optional battery-friendly, network-aware **Auto-Update Apps & Games** background engine powered by WorkManager.
+- **Global Localization:** Full native localization in **12 languages** (`English`, `العربية` with full RTL layout, `Deutsch`, `Español`, `Français`, `Italiano`, `日本語`, `한국어`, `Português`, `Русский`, `Türkçe`, and `简体中文`), alongside in-place App Description and What's New translation.
+- **Personalization & Controls:** **12 selectable Home Screen App Icons**, Light & Dark themes, customizable Auto Battery Saver mode, Hidden/Muted apps management, and long-press context menu filtering (`Don't Recommend Again` / `Hide This App`).
+
+---
+
+## Tech Stack
+
+- **Language & UI:** Kotlin (`2.4.21`), Jetpack Compose (`BOM 2026.09.00`), Material 3, Navigation Compose
+- **Optical Glass & Rendering:** `io.github.kyant0:backdrop` (`2.0.1`), `dev.chrisbanes.haze` (`2.1.0`: `haze`, `haze-glass`, `haze-blur`)
+- **Media & Images:** Coil (`2.6.0`), AndroidX Media3 ExoPlayer + HLS (`1.5.1`)
+- **Data & Networking:** OkHttp (`4.12.0`), Retrofit (`2.11.0`), Gson (`2.11.0`), Room (`2.7.2` + KSP), DataStore Preferences, Aurora `gplayapi` (`4.0.0`)
+- **Background & Privileged Installers:** AndroidX WorkManager (`2.10.5`), `libsu` (`6.0.0`), Shizuku API/Provider (`13.1.5`)
+- **Toolchain:** Gradle `9.8.2` Kotlin DSL, AGP `9.5.1`, JDK `17`, `minSdk 26`, `compileSdk 37`, `targetSdk 37`
+
+---
+
+## Building from Source
+
+### Prerequisites
+
+- **JDK 17** (for example, Android Studio's embedded JetBrains Runtime or Temurin 17)
+- **Android SDK** with **API 37** (`compileSdk 37`, `buildToolsVersion "36.0.0"`)
+- Configured `ANDROID_HOME` or root `local.properties` (automatically ignored by Git)
+
+### Commands
+
+Build the **Debug APK**:
+
+```bash
+./gradlew :app:assembleDebug
+```
+
+Build the **Release APK**:
+
+```bash
+./gradlew :app:assembleRelease
+```
+
+> **Signing note:** Out of the box, `:app:assembleRelease` falls back to debug signing so contributors can compile and test immediately without private keys. If you configure custom release signing for distribution, copy [`keystore.properties.example`](keystore.properties.example) to `keystore.properties` (already in `.gitignore`) and never commit `.jks`, `.keystore`, or credential files.
+
+*(Optional)* Package a systemless KernelSU / Magisk ZIP module from the release APK:
+
+```bash
+chmod +x build_module.sh
+./build_module.sh
+```
+
+---
+
+## License, Attribution & Community
+
+- **License:** Distributed under the **GNU General Public License v3.0** — see [`LICENSE`](LICENSE) for full terms.
+- **Additional Terms (GPL-3.0 Sections 7(b) & 7(e)):** As detailed in [`NOTICE`](NOTICE), any fork, modified build, or redistribution **MUST** keep the original creator attribution (**`IQ200Y (YunsFarqed)`**) and the existing in-app **`Account -> About -> Credits`** screen intact and unaltered, and must clearly label modified distributions as unofficial builds.
+- **Official Community Channels:**
+  - **Telegram:** [t.me/appndroidstore](https://t.me/appndroidstore)
+  - **Instagram:** [@qi10y](https://instagram.com/qi10y)
+
+---
+
+<div align="center">
+
+**Made by IQ200Y (YunsFarqed)**
+
+</div>

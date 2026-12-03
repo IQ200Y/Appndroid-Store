@@ -1,0 +1,6 @@
+id=ios27appstore
+name=iOS 27 App Store
+version=1.0.0
+versionCode=1
+author=iOS 27 App Store contributors
+description=Systemless KernelSU/Magisk module that installs the iOS 27 App Store as a privileged system app. Liquid Glass UI based on Apple's documented iOS 26 design language. Catalog from IzzyOnDroid / F-Droid.
