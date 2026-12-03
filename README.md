@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/screenshots/banner.jpg" alt="Appndroid Store" width="700" />
+
 # Appndroid Store (`v2.0.0`)
 
 [![Version](https://img.shields.io/badge/Version-v2.0.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases)
