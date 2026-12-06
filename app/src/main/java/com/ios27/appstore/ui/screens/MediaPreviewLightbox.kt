@@ -1298,10 +1298,9 @@ internal fun openVideoExternally(context: Context, rawUrl: String) {
         context.startActivity(intent)
     } catch (_: Throwable) {
         val locCtx = AppLanguageManager.createLocalizedContext(context)
-        Toast.makeText(
-            context,
-            locCtx.getString(R.string.detail_trailer_unavailable),
-            Toast.LENGTH_SHORT
-        ).show()
+        com.ios27.appstore.ui.components.LiquidGlassNotificationManager.show(
+            message = locCtx.getString(R.string.detail_trailer_unavailable),
+            type = com.ios27.appstore.ui.components.LiquidGlassNotificationType.Error
+        )
     }
 }

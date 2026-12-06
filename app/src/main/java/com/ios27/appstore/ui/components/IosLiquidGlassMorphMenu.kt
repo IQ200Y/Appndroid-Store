@@ -2,6 +2,7 @@ package com.ios27.appstore.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -9,7 +10,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.absoluteOffset
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
@@ -527,6 +527,7 @@ private class MorphHostCoordinatesHolder {
 
 private class MorphFrameHolder {
     var anchorInHost: Rect? = null
+    var anchorFrozen: Boolean = false
     var targetRect: Rect = Rect(0f, 0f, 1f, 1f)
     var anchorCornerRadiusPx: Float = 0f
     var targetCornerRadiusPx: Float = 0f
@@ -536,36 +537,28 @@ private class MorphFrameHolder {
     var placeAbove: Boolean = false
     var isClosing: Boolean = false
     var lastTriggerHideAlpha: Float = 1f
-    var curOffsetState by mutableStateOf(IntOffset.Zero)
 
-    fun currentFrame(progress: Float): MorphFrameState = computeMorphFrame(
-        anchorInHost = anchorInHost,
-        targetRect = targetRect,
-        anchorCornerRadiusPx = anchorCornerRadiusPx,
-        targetCornerRadiusPx = targetCornerRadiusPx,
-        progress = progress,
-        isClosing = isClosing,
-        horizontalAlignment = horizontalAlignment,
-        placeAbove = placeAbove,
-        nullAnchorCornerRadiusPx = nullAnchorCornerRadiusPx,
-        isRtl = isRtl
-    )
-
-    fun currentCornerRadiusPx(progress: Float): Float {
-        val safeProgress = if (progress.isFinite()) progress else 0f
+    fun currentLocalCornerRadiusPx(progress: Float): Float {
+        val safeP = (if (progress.isFinite()) progress else 0f).coerceIn(0f, 1f)
         val hasAnchor = anchorInHost != null
         val originRect = computeMorphOriginRect(anchorInHost, targetRect)
         val originRadiusPx = if (hasAnchor) anchorCornerRadiusPx else nullAnchorCornerRadiusPx
-        val curW = morphLerp(originRect.width, targetRect.width, safeProgress).coerceAtLeast(1f)
-        val curH = morphLerp(originRect.height, targetRect.height, safeProgress).coerceAtLeast(1f)
-        val maxCorner = (minOf(curW, curH) * 0.5f).coerceAtLeast(0f)
-        return morphLerp(originRadiusPx, targetCornerRadiusPx, safeProgress)
+        val targetW = targetRect.width.coerceAtLeast(1f)
+        val targetH = targetRect.height.coerceAtLeast(1f)
+        val curW = morphLerp(originRect.width, targetW, safeP).coerceAtLeast(1f)
+        val curH = morphLerp(originRect.height, targetH, safeP).coerceAtLeast(1f)
+        val sx = (curW / targetW).coerceIn(0.05f, 1f)
+        val sy = (curH / targetH).coerceIn(0.05f, 1f)
+        val avgScale = (sx + sy) * 0.5f
+        val desiredVisualRadius = morphLerp(originRadiusPx, targetCornerRadiusPx, safeP)
             .let { if (it.isFinite()) it else 0f }
-            .coerceIn(0f, maxCorner)
+            .coerceAtLeast(0f)
+        val maxLocalCorner = (minOf(targetW, targetH) * 0.5f).coerceAtLeast(0f)
+        return (desiredVisualRadius / avgScale).coerceIn(0f, maxLocalCorner)
     }
 
     fun currentCardAlpha(progress: Float): Float {
-        val safeProgress = if (progress.isFinite()) progress else 0f
+        val safeProgress = (if (progress.isFinite()) progress else 0f).coerceIn(0f, 1f)
         return if (anchorInHost != null) {
             (safeProgress / 0.14f).coerceIn(0f, 1f)
         } else {
@@ -644,7 +637,7 @@ fun IosLiquidGlassMorphMenuHost(
     val activeEntry = controller.activeEntry
     var renderedEntry by remember { mutableStateOf<IosMorphMenuEntry?>(null) }
     var lastRenderedId by remember { mutableStateOf<Any?>(null) }
-    val animProgress = remember { Animatable(0f, visibilityThreshold = 0.004f) }
+    val animProgress = remember { Animatable(0f) }
 
     LaunchedEffect(activeEntry) {
         if (activeEntry != null) {
@@ -657,16 +650,18 @@ fun IosLiquidGlassMorphMenuHost(
             animProgress.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
-                    dampingRatio = 0.82f,
-                    stiffness = 340f
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 520f,
+                    visibilityThreshold = 0.0005f
                 )
             )
         } else if (renderedEntry != null) {
             animProgress.animateTo(
                 targetValue = 0f,
                 animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = 430f
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = 620f,
+                    visibilityThreshold = 0.001f
                 )
             )
             renderedEntry = null
@@ -745,7 +740,7 @@ fun IosLiquidGlassMorphMenuHost(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = AbsoluteAlignment.TopLeft
             ) {
-                // Layer 1 (Behind — Dismiss Scrim)
+                // Layer 1: Dismiss scrim behind the card.
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -768,7 +763,7 @@ fun IosLiquidGlassMorphMenuHost(
                         )
                 )
 
-                // Layer 2 (Above — Morphing Menu Card)
+                // Layer 2: Morphing menu card.
                 key(currentEntry.id) {
                     val frameHolder = remember(currentEntry.id) { MorphFrameHolder() }
                     val reusedClipPath = remember(currentEntry.id) { Path() }
@@ -843,10 +838,22 @@ fun IosLiquidGlassMorphMenuHost(
                     val cardSurfaceModifier = if (popupsStyle == GlassSurfaceStyle.SOLID) {
                         Modifier
                             .graphicsLayer {
-                                val p = animProgress.value
+                                val p = animProgress.value.coerceIn(0f, 1f)
                                 val cardAlpha = frameHolder.currentCardAlpha(p)
+                                val originRect = computeMorphOriginRect(frameHolder.anchorInHost, frameHolder.targetRect)
+                                val targetW = frameHolder.targetRect.width.coerceAtLeast(1f)
+                                val targetH = frameHolder.targetRect.height.coerceAtLeast(1f)
+                                val curW = morphLerp(originRect.width, targetW, p).coerceAtLeast(1f)
+                                val curH = morphLerp(originRect.height, targetH, p).coerceAtLeast(1f)
+                                val curCenterX = morphLerp(originRect.center.x, frameHolder.targetRect.center.x, p)
+                                val curCenterY = morphLerp(originRect.center.y, frameHolder.targetRect.center.y, p)
+                                transformOrigin = TransformOrigin.Center
+                                translationX = curCenterX - frameHolder.targetRect.center.x
+                                translationY = curCenterY - frameHolder.targetRect.center.y
+                                scaleX = (curW / targetW).coerceIn(0.01f, 1f)
+                                scaleY = (curH / targetH).coerceIn(0.01f, 1f)
                                 alpha = cardAlpha
-                                shape = RoundedCornerShape(frameHolder.currentCornerRadiusPx(p))
+                                shape = RoundedCornerShape(frameHolder.currentLocalCornerRadiusPx(p))
                                 clip = true
                                 shadowElevation = if (cardAlpha > 0.002f) solidShadowElevationPx else 0f
                                 ambientShadowColor = shadowColor
@@ -854,180 +861,192 @@ fun IosLiquidGlassMorphMenuHost(
                             }
                             .background(solidSurfaceColor)
                     } else {
-                        Modifier.drawBackdrop(
-                            backdrop = backdrop,
-                            shape = {
-                                RoundedCornerShape(
-                                    frameHolder.currentCornerRadiusPx(animProgress.value)
-                                )
-                            },
-                            effects = {
-                                vibrancy()
-                                blur(blurPx)
-                                if (popupsStyle == GlassSurfaceStyle.LIQUID_GLASS) {
+                        Modifier
+                            .graphicsLayer {
+                                val p = animProgress.value.coerceIn(0f, 1f)
+                                val originRect = computeMorphOriginRect(frameHolder.anchorInHost, frameHolder.targetRect)
+                                val targetW = frameHolder.targetRect.width.coerceAtLeast(1f)
+                                val targetH = frameHolder.targetRect.height.coerceAtLeast(1f)
+                                val curW = morphLerp(originRect.width, targetW, p).coerceAtLeast(1f)
+                                val curH = morphLerp(originRect.height, targetH, p).coerceAtLeast(1f)
+                                val curCenterX = morphLerp(originRect.center.x, frameHolder.targetRect.center.x, p)
+                                val curCenterY = morphLerp(originRect.center.y, frameHolder.targetRect.center.y, p)
+                                transformOrigin = TransformOrigin.Center
+                                translationX = curCenterX - frameHolder.targetRect.center.x
+                                translationY = curCenterY - frameHolder.targetRect.center.y
+                                scaleX = (curW / targetW).coerceIn(0.01f, 1f)
+                                scaleY = (curH / targetH).coerceIn(0.01f, 1f)
+                            }
+                            .drawBackdrop(
+                                backdrop = backdrop,
+                                shape = {
+                                    RoundedCornerShape(
+                                        frameHolder.currentLocalCornerRadiusPx(animProgress.value)
+                                    )
+                                },
+                                effects = {
                                     val minDim = minOf(size.width, size.height)
-                                    val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
-                                    val safeRefA = refAmountPx.coerceAtMost(minDim * 0.45f)
-                                    if (safeRefH > 0.5f && safeRefA > 0.5f) {
-                                        lens(
-                                            refractionHeight = safeRefH,
-                                            refractionAmount = safeRefA,
-                                            depthEffect = true,
-                                            chromaticAberration = false
-                                        )
-                                    }
-                                }
-                            },
-                            highlight = { null },
-                            shadow = {
-                                if (frameHolder.currentCardAlpha(animProgress.value) <= 0.002f) {
-                                    null
-                                } else {
-                                    Shadow(
-                                        radius = 26.dp,
-                                        offset = DpOffset(0.dp, 12.dp),
-                                        color = shadowColor
-                                    )
-                                }
-                            },
-                            layerBlock = {
-                                alpha = frameHolder.currentCardAlpha(animProgress.value)
-                            },
-                            onDrawSurface = {
-                                val customSurfaceTint = config.surfaceTintColor
-                                if (customSurfaceTint != null) {
-                                    drawRect(customSurfaceTint)
-                                } else {
-                                    drawRect(glassSurfaceTint)
-                                    drawRect(topSpecularWash)
-                                }
-                            }
-                        )
-                    }
-
-                    Layout(
-                        content = {
-                            // Click absorber strictly BEHIND content so dead-padding taps inside
-                            // the card never leak through to Layer 1's dismiss scrim.
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {}
-                                    )
-                            )
-
-                            // Fixed-size menu content measured ONCE at target size (zero reflow).
-                            Box(
-                                modifier = Modifier.graphicsLayer {
-                                    val p = animProgress.value
-                                    val settledOpen = isOpen && p >= 0.99f
-                                    val frame = frameHolder.currentFrame(p)
-                                    val rawScale = if (settledOpen) 1f else frame.contentScale
-                                    val safeScale = if (rawScale.isFinite()) rawScale.coerceAtLeast(0.01f) else 1f
-                                    alpha = if (frame.contentAlpha.isFinite()) frame.contentAlpha.coerceIn(0f, 1f) else 1f
-                                    scaleX = safeScale
-                                    scaleY = safeScale
-                                    transformOrigin = frame.contentTransformOrigin
-                                    if (settledOpen) {
-                                        translationX = 0f
-                                        translationY = 0f
-                                    } else {
-                                        val pivotX = frame.contentTransformOrigin.pivotFractionX
-                                        val pivotY = frame.contentTransformOrigin.pivotFractionY
-                                        val tx = (frame.rect.width - frameHolder.targetRect.width) * pivotX
-                                        val ty = (frame.rect.height - frameHolder.targetRect.height) * pivotY
-                                        translationX = if (tx.isFinite()) tx else 0f
-                                        translationY = if (ty.isFinite()) ty else 0f
-                                    }
-                                }
-                            ) {
-                                currentEntry.content(availableMaxHeightDp)
-                            }
-                        },
-                        modifier = Modifier
-                            .absoluteOffset { frameHolder.curOffsetState }
-                            .then(cardSurfaceModifier)
-                            .drawWithContent {
-                                val p = animProgress.value
-                                val cardAlpha = frameHolder.currentCardAlpha(p)
-                                val r = frameHolder.currentCornerRadiusPx(p)
-                                if (config.hideAnchorWhenOpen && anchorToHide != null) {
-                                    val nextTriggerAlpha = 1f - (p / 0.14f).coerceIn(0f, 1f)
-                                    if (frameHolder.lastTriggerHideAlpha != nextTriggerAlpha) {
-                                        frameHolder.lastTriggerHideAlpha = nextTriggerAlpha
-                                        anchorToHide.triggerHideAlpha = nextTriggerAlpha
-                                    }
-                                }
-                                if (popupsStyle == GlassSurfaceStyle.SOLID) {
-                                    this@drawWithContent.drawContent()
-                                } else {
-                                    reusedClipPath.rewind()
-                                    reusedClipPath.addRoundRect(
-                                        RoundRect(
-                                            left = 0f,
-                                            top = 0f,
-                                            right = size.width,
-                                            bottom = size.height,
-                                            cornerRadius = CornerRadius(r, r)
-                                        )
-                                    )
-                                    clipPath(reusedClipPath) {
-                                        this@drawWithContent.drawContent()
-                                    }
-                                }
-                                if (cardAlpha > 0.002f) {
-                                    val stroke = 0.75.dp.toPx()
-                                    if (size.width > stroke && size.height > stroke) {
-                                        val half = stroke * 0.5f
-                                        val maxR = minOf(
-                                            size.width - stroke,
-                                            size.height - stroke
-                                        ) * 0.5f
-                                        val rimR = (r - half).coerceIn(0f, maxR)
-                                        val rimLayerAlpha = if (popupsStyle == GlassSurfaceStyle.SOLID) 1f else cardAlpha
-                                        if (customRimAlpha != null) {
-                                            drawRoundRect(
-                                                color = Color.White.copy(alpha = customRimAlpha),
-                                                topLeft = Offset(half, half),
-                                                size = Size(
-                                                    width = size.width - stroke,
-                                                    height = size.height - stroke
-                                                ),
-                                                cornerRadius = CornerRadius(rimR, rimR),
-                                                alpha = rimLayerAlpha,
-                                                style = Stroke(width = stroke)
-                                            )
-                                        } else if (popupsStyle == GlassSurfaceStyle.SOLID && !isDark) {
-                                            drawRoundRect(
-                                                color = Color.Black.copy(alpha = 0.09f),
-                                                topLeft = Offset(half, half),
-                                                size = Size(
-                                                    width = size.width - stroke,
-                                                    height = size.height - stroke
-                                                ),
-                                                cornerRadius = CornerRadius(rimR, rimR),
-                                                alpha = rimLayerAlpha,
-                                                style = Stroke(width = stroke)
-                                            )
-                                        } else {
-                                            drawRoundRect(
-                                                brush = rimBrush,
-                                                topLeft = Offset(half, half),
-                                                size = Size(
-                                                    width = size.width - stroke,
-                                                    height = size.height - stroke
-                                                ),
-                                                cornerRadius = CornerRadius(rimR, rimR),
-                                                alpha = rimLayerAlpha,
-                                                style = Stroke(width = stroke)
-                                            )
+                                    if (minDim.isFinite() && minDim > 2f) {
+                                        vibrancy()
+                                        if (blurPx.isFinite() && blurPx > 0.5f) {
+                                            blur(blurPx)
+                                        }
+                                        if (popupsStyle == GlassSurfaceStyle.LIQUID_GLASS) {
+                                            val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
+                                            val safeRefA = refAmountPx.coerceAtMost(minDim * 0.45f)
+                                            if (safeRefH.isFinite() && safeRefA.isFinite() &&
+                                                safeRefH > 0.5f && safeRefA > 0.5f
+                                            ) {
+                                                lens(
+                                                    refractionHeight = safeRefH,
+                                                    refractionAmount = safeRefA,
+                                                    depthEffect = true,
+                                                    chromaticAberration = false
+                                                )
+                                            }
                                         }
                                     }
+                                },
+                                highlight = { null },
+                                shadow = {
+                                    if (frameHolder.currentCardAlpha(animProgress.value) <= 0.002f) {
+                                        null
+                                    } else {
+                                        Shadow(
+                                            radius = 26.dp,
+                                            offset = DpOffset(0.dp, 12.dp),
+                                            color = shadowColor
+                                        )
+                                    }
+                                },
+                                layerBlock = {
+                                    alpha = frameHolder.currentCardAlpha(animProgress.value)
+                                },
+                                onDrawSurface = {
+                                    val customSurfaceTint = config.surfaceTintColor
+                                    if (customSurfaceTint != null) {
+                                        drawRect(customSurfaceTint)
+                                    } else {
+                                        drawRect(glassSurfaceTint)
+                                        drawRect(topSpecularWash)
+                                    }
+                                }
+                            )
+                    }
+
+                    // Measure and place the popup ONCE at its exact final resting size and
+                    // coordinates; all morph motion runs strictly on the GPU via graphicsLayer.
+                    Layout(
+                        content = {
+                            Box(
+                                modifier = cardSurfaceModifier
+                                    .drawWithContent {
+                                        val p = animProgress.value.coerceIn(0f, 1f)
+                                        val cardAlpha = frameHolder.currentCardAlpha(p)
+                                        val r = frameHolder.currentLocalCornerRadiusPx(p)
+                                        if (config.hideAnchorWhenOpen && anchorToHide != null) {
+                                            val nextTriggerAlpha = 1f - (p / 0.14f).coerceIn(0f, 1f)
+                                            if (frameHolder.lastTriggerHideAlpha != nextTriggerAlpha) {
+                                                frameHolder.lastTriggerHideAlpha = nextTriggerAlpha
+                                                anchorToHide.triggerHideAlpha = nextTriggerAlpha
+                                            }
+                                        }
+                                        if (popupsStyle == GlassSurfaceStyle.SOLID) {
+                                            this@drawWithContent.drawContent()
+                                        } else {
+                                            reusedClipPath.rewind()
+                                            reusedClipPath.addRoundRect(
+                                                RoundRect(
+                                                    left = 0f,
+                                                    top = 0f,
+                                                    right = size.width,
+                                                    bottom = size.height,
+                                                    cornerRadius = CornerRadius(r, r)
+                                                )
+                                            )
+                                            clipPath(reusedClipPath) {
+                                                this@drawWithContent.drawContent()
+                                            }
+                                        }
+                                        if (cardAlpha > 0.002f) {
+                                            val stroke = 0.75.dp.toPx()
+                                            if (size.width > stroke && size.height > stroke) {
+                                                val half = stroke * 0.5f
+                                                val maxR = minOf(
+                                                    size.width - stroke,
+                                                    size.height - stroke
+                                                ) * 0.5f
+                                                val rimR = (r - half).coerceIn(0f, maxR)
+                                                val rimLayerAlpha = if (popupsStyle == GlassSurfaceStyle.SOLID) 1f else cardAlpha
+                                                if (customRimAlpha != null) {
+                                                    drawRoundRect(
+                                                        color = Color.White.copy(alpha = customRimAlpha),
+                                                        topLeft = Offset(half, half),
+                                                        size = Size(
+                                                            width = size.width - stroke,
+                                                            height = size.height - stroke
+                                                        ),
+                                                        cornerRadius = CornerRadius(rimR, rimR),
+                                                        alpha = rimLayerAlpha,
+                                                        style = Stroke(width = stroke)
+                                                    )
+                                                } else if (popupsStyle == GlassSurfaceStyle.SOLID && !isDark) {
+                                                    drawRoundRect(
+                                                        color = Color.Black.copy(alpha = 0.09f),
+                                                        topLeft = Offset(half, half),
+                                                        size = Size(
+                                                            width = size.width - stroke,
+                                                            height = size.height - stroke
+                                                        ),
+                                                        cornerRadius = CornerRadius(rimR, rimR),
+                                                        alpha = rimLayerAlpha,
+                                                        style = Stroke(width = stroke)
+                                                    )
+                                                } else {
+                                                    drawRoundRect(
+                                                        brush = rimBrush,
+                                                        topLeft = Offset(half, half),
+                                                        size = Size(
+                                                            width = size.width - stroke,
+                                                            height = size.height - stroke
+                                                        ),
+                                                        cornerRadius = CornerRadius(rimR, rimR),
+                                                        alpha = rimLayerAlpha,
+                                                        style = Stroke(width = stroke)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                            ) {
+                                // Click absorber strictly BEHIND content so dead-padding taps inside
+                                // the card never leak through to Layer 1's dismiss scrim.
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {}
+                                        )
+                                )
+
+                                // Fixed-size menu content with asymmetric GPU alpha choreography.
+                                Box(
+                                    modifier = Modifier.graphicsLayer {
+                                        val p = animProgress.value.coerceIn(0f, 1f)
+                                        val contentAlpha = computeMorphContentAlpha(
+                                            progress = p,
+                                            isClosing = frameHolder.isClosing
+                                        )
+                                        alpha = if (contentAlpha.isFinite()) contentAlpha.coerceIn(0f, 1f) else 1f
+                                    }
+                                ) {
+                                    currentEntry.content(availableMaxHeightDp)
                                 }
                             }
+                        },
+                        modifier = Modifier.fillMaxSize()
                     ) { measurables, constraints ->
                         val liveHostCoords = hostHolder.coordinates?.takeIf { it.isAttached } ?: hostCoords
                         val hostW = if (constraints.hasBoundedWidth) {
@@ -1042,11 +1061,22 @@ fun IosLiquidGlassMorphMenuHost(
                         }
                         val hostSize = IntSize(hostW, hostH)
 
-                        val liveAnchorInHost = resolveLiveAnchorInHost(
-                            hostCoords = liveHostCoords,
-                            entry = currentEntry,
-                            isOpen = isOpen
-                        )
+                        // Freeze the anchor snapshot on first valid resolution so background
+                        // layout changes never perturb the morph trajectory mid-flight.
+                        val anchorForSession = if (frameHolder.anchorFrozen) {
+                            frameHolder.anchorInHost
+                        } else {
+                            val resolved = resolveLiveAnchorInHost(
+                                hostCoords = liveHostCoords,
+                                entry = currentEntry,
+                                isOpen = isOpen
+                            )
+                            if (resolved != null || currentEntry.anchor == null) {
+                                frameHolder.anchorInHost = resolved
+                                frameHolder.anchorFrozen = true
+                            }
+                            resolved
+                        }
                         val (liveSafeTop, liveSafeIme, liveSafeNav) = if (liveHostCoords != null) {
                             val hb = liveHostCoords.boundsInRoot()
                             val rootH = liveHostCoords.findRootCoordinates().size.height
@@ -1060,7 +1090,7 @@ fun IosLiquidGlassMorphMenuHost(
                         }
 
                         val pre = computeMorphTargetRect(
-                            anchorInHost = liveAnchorInHost,
+                            anchorInHost = anchorForSession,
                             menuSize = IntSize.Zero,
                             hostSize = hostSize,
                             imeBottomPx = liveSafeIme,
@@ -1076,7 +1106,7 @@ fun IosLiquidGlassMorphMenuHost(
                         val maxTargetW = (hostW - marginPx * 2).coerceAtLeast(0)
                         val maxTargetH = pre.maxAvailableHeightPx.coerceIn(1, hostH.coerceAtLeast(1))
 
-                        val contentPlaceable = measurables[1].measure(
+                        val cardPlaceable = measurables[0].measure(
                             Constraints(
                                 minWidth = 0,
                                 maxWidth = maxTargetW,
@@ -1086,8 +1116,8 @@ fun IosLiquidGlassMorphMenuHost(
                         )
 
                         val placement = computeMorphTargetRect(
-                            anchorInHost = liveAnchorInHost,
-                            menuSize = IntSize(contentPlaceable.width, contentPlaceable.height),
+                            anchorInHost = anchorForSession,
+                            menuSize = IntSize(cardPlaceable.width, cardPlaceable.height),
                             hostSize = hostSize,
                             imeBottomPx = liveSafeIme,
                             safeTopPx = liveSafeTop,
@@ -1100,7 +1130,6 @@ fun IosLiquidGlassMorphMenuHost(
                             isRtl = isRtl
                         )
 
-                        frameHolder.anchorInHost = liveAnchorInHost
                         frameHolder.placeAbove = placement.placeAbove
                         frameHolder.targetRect = Rect(
                             left = placement.offset.x.toFloat(),
@@ -1109,24 +1138,8 @@ fun IosLiquidGlassMorphMenuHost(
                             bottom = (placement.offset.y + placement.size.height).toFloat()
                         )
 
-                        val frame = frameHolder.currentFrame(animProgress.value)
-                        val curLeftInt = safeRoundToInt(frame.rect.left)
-                        val curTopInt = safeRoundToInt(frame.rect.top)
-                        val curRightInt = safeRoundToInt(frame.rect.right)
-                        val curBottomInt = safeRoundToInt(frame.rect.bottom)
-                        val curW = (curRightInt - curLeftInt).coerceIn(1, hostW.coerceAtLeast(1))
-                        val curH = (curBottomInt - curTopInt).coerceIn(1, hostH.coerceAtLeast(1))
-
-                        val nextOffset = IntOffset(curLeftInt, curTopInt)
-                        if (frameHolder.curOffsetState != nextOffset) {
-                            frameHolder.curOffsetState = nextOffset
-                        }
-
-                        val absorberPlaceable = measurables[0].measure(Constraints.fixed(curW, curH))
-
-                        layout(curW, curH) {
-                            absorberPlaceable.place(0, 0)
-                            contentPlaceable.place(0, 0)
+                        layout(hostW, hostH) {
+                            cardPlaceable.place(placement.offset.x, placement.offset.y)
                         }
                     }
                 }

@@ -24,20 +24,31 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.style.TextOverflow
+import com.ios27.appstore.ui.components.morphMenuAnchor
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -58,6 +69,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -82,8 +95,10 @@ import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.EditorialStory
 import com.ios27.appstore.data.repository.AppRepository
+import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.DownloadNetworkMode
 import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.data.updates.StoreSelfUpdateManager
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.ui.components.AccountSettingsSheet
 import com.ios27.appstore.ui.components.AvailableUpdatesSheet
@@ -122,9 +137,13 @@ import com.ios27.appstore.ui.shaders.LiquidGlassBackdrop
 import com.ios27.appstore.ui.shaders.LocalGlassContentTone
 import com.ios27.appstore.ui.shaders.LocalGlassScrollVelocity
 import com.ios27.appstore.ui.shaders.LocalHazeState
+import com.ios27.appstore.ui.shaders.frostedGlass
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.rounded.ArrowDownward
 import dev.chrisbanes.haze.ExperimentalHazeApi
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -207,6 +226,8 @@ fun AppNavigation(
     repository: AppRepository,
     initialDetailPackage: String? = null,
     deepLinkVersion: Long = 0L,
+    initialSearchQuery: String? = null,
+    searchDeepLinkVersion: Long = 0L,
     openUpdatesSheetVersion: Long = 0L,
 ) {
     val hazeState = rememberHazeState()
@@ -380,8 +401,10 @@ fun AppNavigation(
 
     val openAppDetail: (AppInfo) -> Unit = remember(navController, repository) {
         { app ->
-            repository.seedPreviewCache(app)
-            navController.navigate(Routes.detail(app.packageName))
+            runCatching {
+                repository.seedPreviewCache(app)
+                navController.navigate(Routes.detail(app.packageName))
+            }
         }
     }
     val openStoryCallback: (EditorialStory) -> Unit = remember(navController) { ::openStory }
@@ -401,10 +424,27 @@ fun AppNavigation(
             showAccount = false
             showInstalledSheet = false
             showUpdatesSheet = false
-            navController.navigate(Routes.detail(pkg)) {
-                launchSingleTop = true
-                restoreState = true
+            runCatching {
+                navController.navigate(Routes.detail(pkg)) {
+                    launchSingleTop = true
+                    restoreState = true
+                }
             }
+        }
+    }
+
+    var handledSearchDeepLinkVersion by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(initialSearchQuery, searchDeepLinkVersion) {
+        val q = initialSearchQuery
+        if (!q.isNullOrBlank() && searchDeepLinkVersion > 0L && searchDeepLinkVersion != handledSearchDeepLinkVersion) {
+            handledSearchDeepLinkVersion = searchDeepLinkVersion
+            showAccount = false
+            showInstalledSheet = false
+            showUpdatesSheet = false
+            if (currentRoute != Routes.TODAY) {
+                runCatching { navController.popBackStack(Routes.TODAY, inclusive = false) }
+            }
+            selectTabCallback(4)
         }
     }
 
@@ -447,11 +487,16 @@ fun AppNavigation(
         { isPhoneSearchActive = it }
     }
     val appContextMenuController = remember { AppContextMenuController() }
+    val activeDownloadsDockState = remember { com.ios27.appstore.ui.components.ActiveDownloadsDockState() }
+    LaunchedEffect(selectedTab) {
+        activeDownloadsDockState.activeTabIndex = selectedTab
+    }
     CompositionLocalProvider(
-        LocalHazeState provides hazeState,
+        LocalHazeState provides if (effectiveGlass.needsScreenHazeSource) hazeState else null,
         LocalUserAvatarModel provides avatarModel,
         LocalTabletChromeState provides tabletChromeState,
-        LocalAppContextMenuController provides appContextMenuController
+        LocalAppContextMenuController provides appContextMenuController,
+        com.ios27.appstore.ui.components.LocalActiveDownloadsDockState provides activeDownloadsDockState
     ) {
         SharedTransitionLayout {
             // Also publish the shared scope outside the graph so overlay
@@ -459,7 +504,20 @@ fun AppNavigation(
             CompositionLocalProvider(LocalSharedTransitionScope provides this@SharedTransitionLayout) {
                 CompositionLocalProvider(LocalGlassScrollVelocity provides glassVelocity) {
                     val navMorphController = rememberIosMorphMenuController()
+                    val activeNotification by com.ios27.appstore.ui.components.LiquidGlassNotificationManager.current.collectAsState()
+                    val storeUpdateState by StoreSelfUpdateManager.state.collectAsState()
+                    val isOnSearchTab = isTabDestination && selectedTab == 4
                     val hideDetailTopChrome = currentRoute == Routes.DETAIL && tabletChromeState.detailIsOverlayActive
+                    val showPersistentStoreUpdatePill = storeUpdateState.availableRelease != null &&
+                        !storeUpdateState.isCardVisible &&
+                        !areOverlaysOpen &&
+                        !hideDetailTopChrome &&
+                        !isOnSearchTab &&
+                        (!storeUpdateState.isPillDismissedForSession || storeUpdateState.isActiveTransfer)
+                    val isNotificationVisible = activeNotification != null ||
+                        showPersistentStoreUpdatePill ||
+                        storeUpdateState.isCardVisible
+                    var activeDownloadsTopCenterOccupied by remember { mutableStateOf(false) }
                     val hidePhoneTopBarForSearch = !layout.isTablet && selectedTab == 4 && isPhoneSearchActive
                     val showTopBarChrome = if (layout.useTopFloatingNavBar) {
                         !hideDetailTopChrome && (layout.isTablet || (isTabDestination && !hidePhoneTopBarForSearch))
@@ -471,7 +529,8 @@ fun AppNavigation(
                         !hideDetailTopChrome &&
                         ((showBottomTabBar && needsNavBackdrop) ||
                             (showTopBarChrome && (needsNavBackdrop || effectiveGlass.needsButtonsLiveBackdrop)) ||
-                            (navMorphController.isActive && effectiveGlass.needsPopupsLiveBackdrop))
+                            ((navMorphController.isActive || isNotificationVisible) && effectiveGlass.needsPopupsLiveBackdrop))
+                    Box(modifier = Modifier.fillMaxSize()) {
                     IosLiquidGlassMorphMenuHost(
                         backdrop = screenBackdrop,
                         controller = navMorphController,
@@ -486,16 +545,21 @@ fun AppNavigation(
                     // refraction source. Haze 2 supports nested glass, so the
                     // screens themselves are registered as the primary source:
                     // glass refracts the real scrolling content, not a flat fill.
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.background)
-                            .then(
-                                if (effectiveGlass.needsScreenHazeSource) Modifier.hazeSource(hazeState)
-                                else Modifier
-                            )
-                    ) {
-                        LiquidGlassBackdrop()
+                    if (effectiveGlass.needsScreenHazeSource) {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                                .hazeSource(hazeState)
+                        ) {
+                            LiquidGlassBackdrop()
+                        }
+                    } else {
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .background(MaterialTheme.colorScheme.background)
+                        )
                     }
                     NavHost(
                         navController = navController,
@@ -548,6 +612,8 @@ fun AppNavigation(
                                     onOpenInstalledApps = openInstalledAppsCallback,
                                     onOpenAvailableUpdates = openAvailableUpdatesCallback,
                                     onPhoneSearchActiveChanged = phoneSearchActiveChangedCallback,
+                                    deepLinkSearchQuery = initialSearchQuery,
+                                    deepLinkSearchVersion = searchDeepLinkVersion,
                                 )
                             }
                         }
@@ -745,32 +811,11 @@ fun AppNavigation(
                         }
                     }
 
-                    // Non-intrusive Snackbar for install failures (paid / DRM /
-                    // rate limited) and the missing unknown-sources permission.
-                    val snackbarHostState = remember { SnackbarHostState() }
-                    val snackbarScope = rememberCoroutineScope()
+                    // Route install / mirror / permission messages into the unified
+                    // floating Liquid Glass top notification pill.
                     LaunchedEffect(Unit) {
                         InstallManager.userMessage.collect { message ->
-                            snackbarScope.launch {
-                                snackbarHostState.showSnackbar(message)
-                            }
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .zIndex(4f)
-                            .navigationBarsPadding()
-                            .imePadding()
-                            .padding(bottom = if (showBottomTabBar) 76.dp else 24.dp)
-                    ) {
-                        SnackbarHost(hostState = snackbarHostState) { data ->
-                            Snackbar(
-                                snackbarData = data,
-                                shape = androidx.compose.foundation.shape.RoundedCornerShape(14.dp),
-                                containerColor = MaterialTheme.colorScheme.inverseSurface,
-                                contentColor = MaterialTheme.colorScheme.inverseOnSurface
-                            )
+                            com.ios27.appstore.ui.components.LiquidGlassNotificationManager.show(message)
                         }
                     }
 
@@ -830,7 +875,45 @@ fun AppNavigation(
 
                     GeoBlockAlertHost()
                     DownloadNetworkRestrictionHost()
+                    SignatureConflictAlertHost()
+                    DowngradeFallbackAlertHost()
+                    ActiveDownloadsIndicatorHost(
+                        isBrowseFeedTab = isTabDestination && selectedTab in 0..3 && !areOverlaysOpen,
+                        selectedTab = selectedTab,
+                        dockState = activeDownloadsDockState,
+                        onTopCenterOccupiedChanged = { activeDownloadsTopCenterOccupied = it }
+                    )
                 }
+                    }
+                    // In-window Liquid Glass Store Update card rendered above modal sheets
+                    // (zIndex 10f) and below the top notification pill (zIndex 30f).
+                    com.ios27.appstore.ui.components.StoreSelfUpdateCardHost(
+                        updateState = storeUpdateState,
+                        backdrop = screenBackdrop,
+                        backdropLive = navHostCapturesScreenBackdrop,
+                        modifier = Modifier.zIndex(25f)
+                    )
+                    // Global in-window Liquid Glass top notification pill rendered above
+                    // all screens, modal sheets (zIndex 10f), morph menus, and top bars.
+                    val notificationTopClearanceDp = when {
+                        areOverlaysOpen -> 0.dp
+                        showTopBarChrome && activeDownloadsTopCenterOccupied ->
+                            layout.activeTopNavBarClearance + 46.dp
+                        showTopBarChrome ->
+                            layout.activeTopNavBarClearance + 4.dp
+                        activeDownloadsTopCenterOccupied -> 44.dp
+                        else -> 0.dp
+                    }
+                    com.ios27.appstore.ui.components.LiquidGlassNotificationHost(
+                        backdrop = screenBackdrop,
+                        backdropLive = navHostCapturesScreenBackdrop,
+                        topClearanceDp = notificationTopClearanceDp,
+                        storeUpdateState = storeUpdateState,
+                        showPersistentStoreUpdatePill = showPersistentStoreUpdatePill,
+                        onOpenStoreUpdateCard = { StoreSelfUpdateManager.openUpdateCard() },
+                        onDismissStoreUpdatePill = { StoreSelfUpdateManager.dismissPillForSession() },
+                        modifier = Modifier.zIndex(30f)
+                    )
                     }
                 }
             }
@@ -1073,6 +1156,542 @@ private fun DownloadNetworkRestrictionHost() {
     }
 }
 
+@Composable
+private fun SignatureConflictAlertHost() {
+    val context = LocalContext.current
+    val conflictAlert by InstallManager.signatureConflictAlert.collectAsState()
+    var lastAlert by remember { mutableStateOf(conflictAlert) }
+    if (conflictAlert != null) {
+        lastAlert = conflictAlert
+    }
+    val morphController = LocalIosMorphMenuController.current
+    val isMorphActive = morphController?.isActive == true
+    LaunchedEffect(conflictAlert, isMorphActive) {
+        if (conflictAlert == null && !isMorphActive) {
+            lastAlert = null
+        }
+    }
+
+    val alert = conflictAlert ?: lastAlert ?: return
+    val isDark = LocalAppColors.current.isDark
+    val primaryText = if (isDark) Color.White else Color(0xFF000000)
+    val secondaryText = if (isDark) Color(0xFFD0D0D6) else Color(0xFF48484A)
+    val cancelBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val iosRed = Color(0xFFFF3B30)
+
+    IosLiquidGlassMorphMenu(
+        expanded = conflictAlert != null,
+        onDismissRequest = { InstallManager.dismissSignatureConflictAlert() },
+        anchor = null,
+        targetCornerRadiusDp = 26.dp,
+        edgeMarginDp = 24.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .widthIn(min = 260.dp, max = 336.dp)
+                .padding(horizontal = 22.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = stringResource(R.string.signature_conflict_title, alert.appName),
+                color = primaryText,
+                fontSize = 17.5.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = alert.message,
+                color = secondaryText,
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(18.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(iosRed)
+                    .clickable(role = Role.Button) {
+                        UpdatesRepository.ignoreUpdate(
+                            context = context,
+                            packageName = alert.packageName,
+                            title = alert.appName,
+                            iconUrl = alert.iconUrl
+                        )
+                        InstallManager.dismissSignatureConflictAlert()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.updates_ignore_action),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(44.dp)
+                    .clip(CircleShape)
+                    .background(cancelBg)
+                    .clickable(role = Role.Button) {
+                        InstallManager.dismissSignatureConflictAlert()
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.common_close),
+                    color = primaryText,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DowngradeFallbackAlertHost() {
+    val context = LocalContext.current
+    val fallbackApp by InstallManager.downgradeFallbackAlert.collectAsState()
+    val target = fallbackApp ?: return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { InstallManager.dismissDowngradeFallbackAlert() },
+        title = { Text(stringResource(R.string.downgrade_blocked_title)) },
+        text = {
+            Text(
+                text = stringResource(R.string.downgrade_blocked_message_fmt, target.name),
+                fontSize = 14.sp,
+                lineHeight = 20.sp
+            )
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(
+                onClick = {
+                    InstallManager.dismissDowngradeFallbackAlert()
+                    runCatching {
+                        val intent = android.content.Intent(android.content.Intent.ACTION_DELETE).apply {
+                            data = android.net.Uri.parse("package:${target.packageName}")
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        context.startActivity(intent)
+                    }
+                    InstallManager.startDownload(target, allowDowngrade = false)
+                }
+            ) {
+                Text(
+                    text = stringResource(R.string.downgrade_uninstall_and_install),
+                    color = Color(0xFFFF3B30),
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        },
+        dismissButton = {
+            androidx.compose.material3.TextButton(
+                onClick = { InstallManager.dismissDowngradeFallbackAlert() }
+            ) {
+                Text(stringResource(R.string.common_cancel))
+            }
+        }
+    )
+}
+
+@Composable
+private fun androidx.compose.foundation.layout.BoxScope.ActiveDownloadsIndicatorHost(
+    isBrowseFeedTab: Boolean,
+    selectedTab: Int,
+    dockState: com.ios27.appstore.ui.components.ActiveDownloadsDockState,
+    onTopCenterOccupiedChanged: (Boolean) -> Unit = {}
+) {
+    val progressMap by InstallManager.progressByPackage.collectAsState()
+    val pausedMap by InstallManager.pausedDownloads.collectAsState()
+    val layout = LocalAppWindowLayout.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val statusTopPx = with(density) {
+        androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(density).toFloat()
+    }
+    val downloadsAnchor = com.ios27.appstore.ui.components.rememberIosMorphMenuAnchor()
+    var showQueueMenu by remember { mutableStateOf(false) }
+    var isMinimizedToEdge by remember { mutableStateOf(false) }
+    var idleTimerNonce by remember { mutableLongStateOf(0L) }
+    var hostSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    var lastActivePackages by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val counts = remember(progressMap, pausedMap) {
+        var downloading = 0
+        var queued = 0
+        var paused = 0
+        var progressSum = 0f
+        var progressItems = 0
+        var hasIndeterminate = false
+        val seen = HashSet<String>()
+        progressMap.forEach { (pkg, p) ->
+            when (p.phase) {
+                com.ios27.appstore.installer.root.InstallPhase.DOWNLOADING,
+                com.ios27.appstore.installer.root.InstallPhase.CONNECTING,
+                com.ios27.appstore.installer.root.InstallPhase.INSTALLING -> {
+                    downloading++
+                    seen += pkg
+                    if (p.progress > 0f) {
+                        progressSum += p.progress.coerceIn(0f, 1f)
+                        progressItems++
+                    } else {
+                        hasIndeterminate = true
+                    }
+                }
+                com.ios27.appstore.installer.root.InstallPhase.QUEUED -> {
+                    queued++
+                    seen += pkg
+                }
+                com.ios27.appstore.installer.root.InstallPhase.PAUSED -> {
+                    paused++
+                    seen += pkg
+                    if (p.progress > 0f) {
+                        progressSum += p.progress.coerceIn(0f, 1f)
+                        progressItems++
+                    }
+                }
+                else -> Unit
+            }
+        }
+        pausedMap.forEach { (pkg, pausedState) ->
+            if (pkg !in seen) {
+                paused++
+                seen += pkg
+                if (pausedState.progress > 0f) {
+                    progressSum += pausedState.progress.coerceIn(0f, 1f)
+                    progressItems++
+                }
+            }
+        }
+        val avgProgress = when {
+            progressItems > 0 -> (progressSum / progressItems).coerceIn(0.02f, 1f)
+            hasIndeterminate -> -1f
+            else -> 0f
+        }
+        Pair(
+            Triple(downloading, queued, paused),
+            Pair(seen.toSet(), avgProgress)
+        )
+    }
+    val downloadingCount = counts.first.first
+    val queuedCount = counts.first.second
+    val totalActiveCount = downloadingCount + queuedCount + counts.first.third
+    val activePackages = counts.second.first
+    val aggregateProgress = counts.second.second
+
+    // Wake indicator smoothly when a brand-new download is added.
+    LaunchedEffect(activePackages) {
+        if (activePackages.isEmpty()) {
+            showQueueMenu = false
+            isMinimizedToEdge = false
+            lastActivePackages = emptySet()
+        } else {
+            val addedNew = activePackages.any { it !in lastActivePackages }
+            lastActivePackages = activePackages
+            if (addedNew) {
+                isMinimizedToEdge = false
+                idleTimerNonce += 1L
+            }
+        }
+    }
+
+    LaunchedEffect(isBrowseFeedTab) {
+        if (!isBrowseFeedTab) {
+            showQueueMenu = false
+        }
+    }
+
+    // 10-second idle auto-collapse into compact top-level Liquid Glass orb.
+    LaunchedEffect(totalActiveCount, showQueueMenu, idleTimerNonce) {
+        if (totalActiveCount > 0 && !showQueueMenu && !isMinimizedToEdge) {
+            kotlinx.coroutines.delay(10_000L)
+            if (!showQueueMenu && totalActiveCount > 0) {
+                isMinimizedToEdge = true
+            }
+        }
+    }
+
+    val isScrolled = dockState.isScrolled(selectedTab)
+    val slot = dockState.dockSlot(selectedTab)
+    val hasInlineSlot = !isScrolled && slot != null && !layout.isTablet &&
+        slot.rectInRoot.width > 0f && slot.rectInRoot.height > 0f
+    val useDockedInline = !isMinimizedToEdge && hasInlineSlot
+    val useDockedOrb = isMinimizedToEdge && hasInlineSlot
+    val useCompactInline = useDockedInline && slot != null && slot.compact
+    val occupiesTopCenterSlot = totalActiveCount > 0 && isBrowseFeedTab && !isMinimizedToEdge && !hasInlineSlot
+    SideEffect {
+        onTopCenterOccupiedChanged(occupiesTopCenterSlot)
+    }
+
+    val pillLabel = when {
+        useCompactInline -> "$totalActiveCount"
+        downloadingCount > 0 && queuedCount > 0 ->
+            stringResource(R.string.download_queue_active_and_queued_pill_fmt, downloadingCount, queuedCount)
+        else ->
+            stringResource(R.string.download_queue_active_pill_fmt, totalActiveCount)
+    }
+
+    // Compute exact target position & size across all 3 states in physical coordinates.
+    val circleSizePx = with(density) { 42.dp.toPx() }
+    val pillHeightPx = with(density) { 32.dp.toPx() }
+    val compactPillWidthPx = with(density) { 64.dp.toPx() }
+    val fullPillWidthPx = with(density) {
+        if (downloadingCount > 0 && queuedCount > 0) 208.dp.toPx() else 164.dp.toPx()
+    }
+    val edgeMarginPx = with(density) { 14.dp.toPx() }
+
+    val targetWidthPx = when {
+        isMinimizedToEdge -> circleSizePx
+        useCompactInline && slot != null -> compactPillWidthPx.coerceAtMost(slot.rectInRoot.width.coerceAtLeast(52f))
+        useDockedInline && slot != null -> fullPillWidthPx.coerceAtMost(slot.rectInRoot.width.coerceAtLeast(110f))
+        else -> fullPillWidthPx
+    }
+    val targetHeightPx = if (isMinimizedToEdge) circleSizePx else pillHeightPx
+    val hostW = hostSize.width.toFloat().coerceAtLeast(1f)
+
+    // Physical X: keep orb/pill docked beside the tab title until header clears the top zone; then glide to top-left edge.
+    val targetX = when {
+        (useDockedInline || useDockedOrb) && slot != null -> {
+            val maxX = (hostW - targetWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
+            if (isRtl) {
+                (slot.rectInRoot.right - targetWidthPx).coerceIn(edgeMarginPx, maxX)
+            } else {
+                slot.rectInRoot.left.coerceIn(edgeMarginPx, maxX)
+            }
+        }
+        isMinimizedToEdge -> edgeMarginPx
+        else -> ((hostW - targetWidthPx) * 0.5f).coerceAtLeast(edgeMarginPx)
+    }
+    val floatingTopY = statusTopPx + with(density) {
+        when {
+            layout.isTablet -> layout.activeTopNavBarClearance.toPx() + 10.dp.toPx()
+            selectedTab == 3 && isScrolled -> 56.dp.toPx() // Clear below Arcade compact sticky bar
+            else -> 10.dp.toPx()
+        }
+    }
+    // Physical Y: ALWAYS stay at the top bar level (never drop to middle of screen).
+    val targetY = when {
+        (useDockedInline || useDockedOrb) && slot != null ->
+            (slot.rectInRoot.center.y - targetHeightPx * 0.5f).coerceAtLeast(floatingTopY)
+        else -> floatingTopY
+    }
+
+    val springSpec = androidx.compose.animation.core.spring<Float>(dampingRatio = 0.84f, stiffness = 360f)
+    val animX by androidx.compose.animation.core.animateFloatAsState(targetValue = targetX, animationSpec = springSpec, label = "dlPillX")
+    val animY by androidx.compose.animation.core.animateFloatAsState(targetValue = targetY, animationSpec = springSpec, label = "dlPillY")
+    val animW by androidx.compose.animation.core.animateFloatAsState(targetValue = targetWidthPx, animationSpec = springSpec, label = "dlPillW")
+    val animH by androidx.compose.animation.core.animateFloatAsState(targetValue = targetHeightPx, animationSpec = springSpec, label = "dlPillH")
+    val animatedOrbProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = aggregateProgress.coerceIn(0f, 1f),
+        animationSpec = androidx.compose.animation.core.tween(durationMillis = 260),
+        label = "dlOrbProgress"
+    )
+    val orbSpinAngle = if (isMinimizedToEdge && aggregateProgress < 0f && totalActiveCount > 0 && isBrowseFeedTab) {
+        val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "dlOrbSpin")
+        val angle by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(
+                    durationMillis = 1200,
+                    easing = androidx.compose.animation.core.LinearEasing
+                ),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Restart
+            ),
+            label = "dlOrbSpinAngle"
+        )
+        angle
+    } else {
+        0f
+    }
+
+    val isDark = com.ios27.appstore.ui.theme.LocalAppColors.current.isDark
+
+    CompositionLocalProvider(
+        androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    if (coords.size != hostSize) hostSize = coords.size
+                }
+        ) {
+            if (totalActiveCount > 0 && isBrowseFeedTab && hostSize.width > 0) {
+                val widthDp = with(density) { animW.toDp() }
+                val heightDp = with(density) { animH.toDp() }
+                // Match Today's circular header glass buttons (neutral translucent frosted glass, no navy fill).
+                val orbGlassTint = if (isDark) {
+                    Color(0xFF262629).copy(alpha = 0.56f)
+                } else {
+                    Color(0xFFF5F7FA).copy(alpha = 0.68f)
+                }
+                val orbRimBrush = androidx.compose.ui.graphics.Brush.verticalGradient(
+                    colors = if (isDark) {
+                        listOf(
+                            Color.White.copy(alpha = 0.24f),
+                            Color.White.copy(alpha = 0.06f)
+                        )
+                    } else {
+                        listOf(
+                            Color.White.copy(alpha = 0.72f),
+                            Color.Black.copy(alpha = 0.08f)
+                        )
+                    }
+                )
+                val iosBlue = Color(0xFF0A84FF)
+                val ringTrackColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+                val orbIconTint = if (isDark) Color.White else iosBlue
+                Box(
+                    modifier = Modifier
+                        .offset { androidx.compose.ui.unit.IntOffset(animX.toInt(), animY.toInt()) }
+                        .size(width = widthDp, height = heightDp)
+                        .morphMenuAnchor(downloadsAnchor)
+                        .graphicsLayer { alpha = if (showQueueMenu) 0f else 1f }
+                        .shadow(
+                            elevation = when {
+                                isMinimizedToEdge -> 8.dp
+                                useDockedInline -> 3.dp
+                                else -> 10.dp
+                            },
+                            shape = CircleShape,
+                            clip = false,
+                            ambientColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.14f),
+                            spotColor = Color.Black.copy(alpha = if (isDark) 0.30f else 0.12f)
+                        )
+                        .clip(CircleShape)
+                        .then(
+                            if (isMinimizedToEdge) {
+                                Modifier
+                                    .frostedGlass(
+                                        cornerRadius = 21.dp,
+                                        tint = orbGlassTint,
+                                        blurRadius = 18.dp,
+                                        rimIntensity = 0f
+                                    )
+                                    .border(width = 0.75.dp, brush = orbRimBrush, shape = CircleShape)
+                            } else {
+                                Modifier.background(Color(0xFF007AFF))
+                            }
+                        )
+                        .clickable(role = Role.Button) {
+                            showQueueMenu = true
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isMinimizedToEdge) {
+                        // Razor-thin 2dp iOS Blue progress ring inset 4dp from outer glass rim.
+                        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+                            val strokePx = 2.dp.toPx()
+                            val insetPx = 4.dp.toPx()
+                            val arcSize = androidx.compose.ui.geometry.Size(
+                                (size.width - insetPx * 2f).coerceAtLeast(1f),
+                                (size.height - insetPx * 2f).coerceAtLeast(1f)
+                            )
+                            val topLeft = androidx.compose.ui.geometry.Offset(insetPx, insetPx)
+                            val stroke = androidx.compose.ui.graphics.drawscope.Stroke(
+                                width = strokePx,
+                                cap = androidx.compose.ui.graphics.StrokeCap.Round
+                            )
+                            drawArc(
+                                color = ringTrackColor,
+                                startAngle = 0f,
+                                sweepAngle = 360f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = stroke
+                            )
+                            if (aggregateProgress < 0f) {
+                                drawArc(
+                                    color = iosBlue,
+                                    startAngle = -90f + orbSpinAngle,
+                                    sweepAngle = 84f,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = stroke
+                                )
+                            } else if (animatedOrbProgress > 0.005f) {
+                                drawArc(
+                                    color = iosBlue,
+                                    startAngle = -90f,
+                                    sweepAngle = 360f * animatedOrbProgress,
+                                    useCenter = false,
+                                    topLeft = topLeft,
+                                    size = arcSize,
+                                    style = stroke
+                                )
+                            }
+                        }
+                        // Pure minimalist optically centered download arrow icon.
+                        Icon(
+                            imageVector = androidx.compose.material.icons.Icons.Rounded.ArrowDownward,
+                            contentDescription = stringResource(R.string.download_queue_title),
+                            tint = orbIconTint,
+                            modifier = Modifier.size(16.5.dp)
+                        )
+                    } else {
+                        androidx.compose.foundation.layout.Row(
+                            modifier = Modifier.padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = androidx.compose.material.icons.Icons.Rounded.Download,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = pillLabel,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            com.ios27.appstore.ui.components.IosLiquidGlassMorphMenu(
+                expanded = showQueueMenu && isBrowseFeedTab && totalActiveCount > 0,
+                onDismissRequest = {
+                    showQueueMenu = false
+                    idleTimerNonce += 1L
+                },
+                anchor = downloadsAnchor,
+                anchorCornerRadiusDp = if (isMinimizedToEdge) 21.dp else 16.dp,
+                targetCornerRadiusDp = 22.dp,
+                horizontalAlignment = if (isMinimizedToEdge) {
+                    com.ios27.appstore.ui.components.MorphMenuAlignment.Start
+                } else {
+                    com.ios27.appstore.ui.components.MorphMenuAlignment.Center
+                }
+            ) { maxHeightDp ->
+                com.ios27.appstore.ui.components.DownloadQueueMorphCardContent(
+                    onDismiss = {
+                        showQueueMenu = false
+                        idleTimerNonce += 1L
+                    },
+                    maxHeightDp = maxHeightDp
+                )
+            }
+        }
+    }
+}
+
 /**
  * Zero-teardown keep-alive tab container powered by a custom [Layout] composable.
  *
@@ -1097,6 +1716,8 @@ private fun TabKeepAliveContainer(
     onOpenInstalledApps: () -> Unit,
     onOpenAvailableUpdates: () -> Unit,
     onPhoneSearchActiveChanged: (Boolean) -> Unit = {},
+    deepLinkSearchQuery: String? = null,
+    deepLinkSearchVersion: Long = 0L,
 ) {
     val activeTab = selectedTab.coerceIn(0, 4)
     val effectiveMountedMask = mountedTabsMask or (1 shl activeTab)
@@ -1201,6 +1822,8 @@ private fun TabKeepAliveContainer(
                         onOpenShelf = onOpenShelf,
                         isTabActive = tabInteractable && isActive,
                         onActiveSearchChanged = onPhoneSearchActiveChanged,
+                        deepLinkQuery = deepLinkSearchQuery,
+                        deepLinkQueryVersion = deepLinkSearchVersion,
                     )
                 }
             }

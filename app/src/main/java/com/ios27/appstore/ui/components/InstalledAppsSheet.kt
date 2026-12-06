@@ -165,17 +165,19 @@ fun InstalledAppsSheet(
 
     val filtered = remember(installedApps, searchQuery, filterMode) {
         val q = searchQuery.trim()
-        installedApps.filter { item ->
-            val matchesFilter = when (filterMode) {
-                InstalledAppsFilter.ALL -> true
-                InstalledAppsFilter.APPS -> !item.isGame
-                InstalledAppsFilter.GAMES -> item.isGame
+        installedApps
+            .filter { item ->
+                val matchesFilter = when (filterMode) {
+                    InstalledAppsFilter.ALL -> true
+                    InstalledAppsFilter.APPS -> !item.isGame
+                    InstalledAppsFilter.GAMES -> item.isGame
+                }
+                val matchesQuery = q.isBlank() ||
+                    item.appName.contains(q, ignoreCase = true) ||
+                    item.packageName.contains(q, ignoreCase = true)
+                matchesFilter && matchesQuery
             }
-            val matchesQuery = q.isBlank() ||
-                item.appName.contains(q, ignoreCase = true) ||
-                item.packageName.contains(q, ignoreCase = true)
-            matchesFilter && matchesQuery
-        }
+            .distinctBy { it.packageName }
     }
 
     val listState = rememberLazyListState()
@@ -325,28 +327,32 @@ fun InstalledAppsSheet(
                                     }
                                 },
                                 onOpen = {
-                                    activeSourcePackage = null
-                                    pendingUninstallPackage = null
-                                    onDismiss()
-                                    onOpenApp(
-                                        AppInfo(
-                                            packageName = item.packageName,
-                                            name = item.appName,
-                                            versionName = item.versionName,
-                                            versionCode = item.versionCode,
-                                            sizeBytes = item.apkSizeBytes,
-                                            isInstalled = true,
-                                            installState = InstallState.OPEN
+                                    runCatching {
+                                        activeSourcePackage = null
+                                        pendingUninstallPackage = null
+                                        onDismiss()
+                                        onOpenApp(
+                                            AppInfo(
+                                                packageName = item.packageName,
+                                                name = item.appName,
+                                                versionName = item.versionName,
+                                                versionCode = item.versionCode,
+                                                sizeBytes = item.apkSizeBytes,
+                                                isInstalled = true,
+                                                installState = InstallState.OPEN
+                                            )
                                         )
-                                    )
+                                    }
                                 },
                                 onUninstallClick = {
-                                    activeSourcePackage = null
-                                    if (InstallerEngine.isSilentUninstallActive(context)) {
-                                        pendingUninstallPackage = item.packageName
-                                    } else {
-                                        pendingUninstallPackage = null
-                                        InstallerEngine.uninstallApp(context, item.packageName)
+                                    runCatching {
+                                        activeSourcePackage = null
+                                        if (InstallerEngine.isSilentUninstallActive(context)) {
+                                            pendingUninstallPackage = item.packageName
+                                        } else {
+                                            pendingUninstallPackage = null
+                                            InstallerEngine.uninstallApp(context, item.packageName)
+                                        }
                                     }
                                 },
                                 onDismissUninstallConfirm = {

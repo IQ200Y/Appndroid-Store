@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -77,9 +78,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ios27.appstore.R
+import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.AppVisibilityManager
 import com.ios27.appstore.data.settings.FilteredAppEntry
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
+import com.ios27.appstore.data.settings.IgnoredUpdatesManager
 import com.ios27.appstore.ui.theme.LocalAppColors
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -102,7 +105,8 @@ import kotlin.math.roundToInt
 
 internal enum class HiddenAppsTab(@StringRes val labelRes: Int) {
     HIDDEN(R.string.hidden_apps_tab_hidden),
-    MUTED(R.string.hidden_apps_tab_muted)
+    MUTED(R.string.hidden_apps_tab_muted),
+    IGNORED(R.string.hidden_apps_tab_ignored)
 }
 
 @Composable
@@ -116,9 +120,21 @@ internal fun HiddenAppsSettingsScreen(
     val context = LocalContext.current
     val isDark = LocalAppColors.current.isDark
     val visibility by AppVisibilityManager.state.collectAsState()
+    val ignoredEntries by IgnoredUpdatesManager.entries.collectAsState()
+
+    LaunchedEffect(Unit) {
+        IgnoredUpdatesManager.init(context)
+    }
+
     val entries = when (selectedTab) {
         HiddenAppsTab.HIDDEN -> visibility.hiddenApps
         HiddenAppsTab.MUTED -> visibility.mutedApps
+        HiddenAppsTab.IGNORED -> emptyList()
+    }
+    val isEmptyForTab = if (selectedTab == HiddenAppsTab.IGNORED) {
+        ignoredEntries.isEmpty()
+    } else {
+        entries.isEmpty()
     }
     val dateFormatter = remember(Locale.getDefault()) {
         DateFormat.getDateInstance(DateFormat.MEDIUM)
@@ -142,7 +158,7 @@ internal fun HiddenAppsSettingsScreen(
             Spacer(Modifier.height(16.dp))
         }
 
-        if (entries.isEmpty()) {
+        if (isEmptyForTab) {
             item(key = "hidden-apps-empty-${selectedTab.name}") {
                 Column(
                     modifier = Modifier
@@ -158,7 +174,11 @@ internal fun HiddenAppsSettingsScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.VisibilityOff,
+                            imageVector = if (selectedTab == HiddenAppsTab.IGNORED) {
+                                Icons.Rounded.NotificationsOff
+                            } else {
+                                Icons.Rounded.VisibilityOff
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(26.dp)
@@ -169,6 +189,7 @@ internal fun HiddenAppsSettingsScreen(
                         text = when (selectedTab) {
                             HiddenAppsTab.HIDDEN -> stringResource(R.string.hidden_apps_empty_hidden_title)
                             HiddenAppsTab.MUTED -> stringResource(R.string.hidden_apps_empty_muted_title)
+                            HiddenAppsTab.IGNORED -> stringResource(R.string.ignored_updates_empty_title)
                         },
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 17.sp,
@@ -180,12 +201,49 @@ internal fun HiddenAppsSettingsScreen(
                         text = when (selectedTab) {
                             HiddenAppsTab.HIDDEN -> stringResource(R.string.hidden_apps_empty_hidden_subtitle)
                             HiddenAppsTab.MUTED -> stringResource(R.string.hidden_apps_empty_muted_subtitle)
+                            HiddenAppsTab.IGNORED -> stringResource(R.string.ignored_updates_empty_subtitle)
                         },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         fontSize = 13.5.sp,
                         lineHeight = 18.sp,
                         textAlign = TextAlign.Center
                     )
+                }
+            }
+        } else if (selectedTab == HiddenAppsTab.IGNORED) {
+            itemsIndexed(
+                items = ignoredEntries,
+                key = { _, item -> "IGNORED:${item.packageName}" }
+            ) { index, item ->
+                val isFirst = index == 0
+                val isLast = index == ignoredEntries.lastIndex
+                val cardBg = if (isDark) Color(0xFF1C1C1E) else Color.White
+                val shape = when {
+                    isFirst && isLast -> RoundedCornerShape(22.dp)
+                    isFirst -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+                    isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                    else -> RoundedCornerShape(0.dp)
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(shape)
+                        .background(cardBg)
+                ) {
+                    IgnoredUpdateAppRow(
+                        entry = item,
+                        onRestore = {
+                            UpdatesRepository.unignoreUpdate(context, item.packageName)
+                        }
+                    )
+                    if (!isLast) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 74.dp, end = 16.dp),
+                            thickness = 0.5.dp,
+                            color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                        )
+                    }
                 }
             }
         } else {
@@ -220,6 +278,7 @@ internal fun HiddenAppsSettingsScreen(
                             when (selectedTab) {
                                 HiddenAppsTab.HIDDEN -> AppVisibilityManager.restoreHidden(context, item.packageName)
                                 HiddenAppsTab.MUTED -> AppVisibilityManager.restoreMuted(context, item.packageName)
+                                HiddenAppsTab.IGNORED -> Unit
                             }
                         }
                     )
@@ -448,27 +507,29 @@ private fun HiddenAppsSegmentedControl(
                 options.forEachIndexed { idx, option ->
                     val physicalSlotIdx = logicalToPhysicalSegmentIndex(idx, options.size, isRtl)
                     val isActiveSegment = pos.roundToInt().coerceIn(0, maxIndex) == physicalSlotIdx
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(CircleShape)
-                            .semantics {
-                                role = Role.Tab
-                                this.selected = option == selected
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(option.labelRes),
-                            color = if (isActiveSegment) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (isActiveSegment) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(CircleShape)
+                                .padding(horizontal = 6.dp)
+                                .semantics {
+                                    role = Role.Tab
+                                    this.selected = option == selected
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(option.labelRes),
+                                color = if (isActiveSegment) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 12.5.sp,
+                                fontWeight = if (isActiveSegment) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                 }
             }
         }

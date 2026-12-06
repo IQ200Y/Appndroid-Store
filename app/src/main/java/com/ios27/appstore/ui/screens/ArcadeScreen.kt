@@ -157,6 +157,10 @@ internal fun ArcadeScreenContent(
             }
         }
     }
+    val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
+    LaunchedEffect(dockState, showStickyTopBar, isCategoryFiltered) {
+        dockState?.updateTabScrolled(3, showStickyTopBar || isCategoryFiltered)
+    }
     val tabletBlurThresholdPx = with(density) { 40.dp.toPx() }
     val showStatusBarProgressiveBlur by remember(listState, showStickyTopBar, isCategoryFiltered, layout.isTablet, tabletBlurThresholdPx) {
         derivedStateOf {

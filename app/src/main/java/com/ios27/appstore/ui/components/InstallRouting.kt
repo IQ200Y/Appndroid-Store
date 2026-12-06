@@ -93,6 +93,9 @@ internal fun openPlayListing(context: Context, packageName: String) {
     try {
         context.startActivity(webIntent)
     } catch (_: Throwable) {
-        Toast.makeText(context, "Google Play is not available.", Toast.LENGTH_SHORT).show()
+        LiquidGlassNotificationManager.show(
+            message = "Google Play is not available.",
+            type = LiquidGlassNotificationType.Error
+        )
     }
 }

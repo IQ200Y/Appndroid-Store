@@ -2,7 +2,6 @@ package com.ios27.appstore.ui.components
 
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -29,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -37,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import com.ios27.appstore.R
 import com.ios27.appstore.installer.root.InstallerMode
 import com.ios27.appstore.installer.root.InstallerStatus
+import com.ios27.appstore.ui.theme.IosFontFamily
 import com.ios27.appstore.ui.theme.LocalAppColors
 
 private data class InstallerGuideSpec(
@@ -96,10 +96,12 @@ internal fun InstallerInfoMorphCardContent(
                 modifier = Modifier.weight(1f)
             )
 
-            InstallerStatusCapsule(
-                label = stringResource(statusPill.labelRes),
-                tint = statusPill.color,
-                isDark = isDark
+            Text(
+                text = stringResource(statusPill.labelRes),
+                color = statusPill.color,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
             )
         }
 
@@ -132,22 +134,19 @@ internal fun InstallerInfoMorphCardContent(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 1.dp)
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(IosBlue.copy(alpha = if (isDark) 0.24f else 0.14f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${index + 1}",
-                            color = IosBlue,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "${index + 1}.",
+                        color = IosBlue,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        style = TextStyle(
+                            fontFamily = IosFontFamily,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        modifier = Modifier.widthIn(min = 18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
                     Text(
                         text = stringResource(stepRes),
                         color = primaryText,
@@ -178,37 +177,6 @@ internal fun InstallerInfoMorphCardContent(
                 fontWeight = FontWeight.SemiBold
             )
         }
-    }
-}
-
-@Composable
-private fun InstallerStatusCapsule(
-    label: String,
-    tint: Color,
-    isDark: Boolean
-) {
-    Row(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(tint.copy(alpha = if (isDark) 0.22f else 0.13f))
-            .border(0.75.dp, tint.copy(alpha = 0.35f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Box(
-            modifier = Modifier
-                .size(5.5.dp)
-                .clip(CircleShape)
-                .background(tint)
-        )
-        Spacer(Modifier.width(4.dp))
-        Text(
-            text = label,
-            color = tint,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
     }
 }
 

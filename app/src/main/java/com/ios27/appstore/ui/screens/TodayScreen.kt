@@ -86,6 +86,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -235,6 +237,16 @@ fun TodayScreen(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBlurThresholdPx = with(density) { 8.dp.toPx() }
+    val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
+    val dockScrollThresholdPx = with(density) { 84.dp.toPx() }
+    val isHeaderScrolledOut by remember(listState, dockScrollThresholdPx) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > dockScrollThresholdPx
+        }
+    }
+    LaunchedEffect(dockState, isHeaderScrolledOut) {
+        dockState?.updateTabScrolled(0, isHeaderScrolledOut)
+    }
     val showStatusBlur by remember(listState, statusBlurThresholdPx) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 ||
@@ -900,6 +912,7 @@ private fun TodayLargeHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
             Text(
                 text = stringResource(R.string.tab_today),
                 style = AppTypography.largeTitle.copy(
@@ -914,10 +927,17 @@ private fun TodayLargeHeader(
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false,
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = 12.dp)
+                    .height(34.dp)
+                    .padding(horizontal = 8.dp)
+                    .onGloballyPositioned { coords ->
+                        dockState?.updateDockSlot(0, coords.boundsInRoot(), compact = true)
+                    }
             )
 
             CompositionLocalProvider(LocalMetaballOverlayOpen provides areOverlaysOpen) {

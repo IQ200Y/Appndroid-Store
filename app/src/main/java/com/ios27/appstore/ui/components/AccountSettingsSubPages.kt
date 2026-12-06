@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -77,7 +78,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -89,7 +92,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.ios27.appstore.R
@@ -133,9 +138,12 @@ internal fun LiquidGlassEffectsHubSubPage(
     onApplyPreset: (GlassSurfaceStyle) -> Unit,
     onUpdateLiquidGlassConfig: ((LiquidGlassConfig) -> LiquidGlassConfig) -> Unit,
     onUpdateNavBarConfig: ((LiquidGlassNavBarConfig) -> LiquidGlassNavBarConfig) -> Unit,
+    onMoveTab: (Int, Int) -> Unit,
+    onResetTabOrder: () -> Unit,
     scrollState: ScrollState = rememberScrollState()
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
     val isDark = LocalAppColors.current.isDark
     val haptics = LocalHapticFeedback.current
     val canvasBackground = if (isDark) Color(0xFF000000) else Color(0xFFF2F2F7)
@@ -143,11 +151,33 @@ internal fun LiquidGlassEffectsHubSubPage(
         DeviceGlassCapabilities.detect(context)
     }
 
+    val safeTabOrder = remember(tabOrder) {
+        (tabOrder + AppTab.DefaultOrder).distinct()
+    }
+    val tabOrderSummary = safeTabOrder.map { tab ->
+        when (tab) {
+            AppTab.TODAY -> stringResource(R.string.tab_today)
+            AppTab.GAMES -> stringResource(R.string.tab_games)
+            AppTab.APPS -> stringResource(R.string.tab_apps)
+            AppTab.ARCADE -> stringResource(R.string.tab_arcade)
+            AppTab.SEARCH -> stringResource(R.string.tab_search)
+        }
+    }.joinToString(" · ")
+
+    var navOrderExpanded by remember { mutableStateOf(false) }
+    val navOrderChevronRotation by animateFloatAsState(
+        targetValue = if (navOrderExpanded) 180f else 0f,
+        label = "NavOrderChevron"
+    )
+
     var barTuningExpanded by remember { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(
         targetValue = if (barTuningExpanded) 180f else 0f,
         label = "BarTuningChevron"
     )
+
+    var previewSlotTopInScrollPx by remember { mutableFloatStateOf(-1f) }
+    var navSectionEndInScrollPx by remember { mutableFloatStateOf(-1f) }
 
     val activePreset: GlassSurfaceStyle? = when {
         storedConfig.buttonsAndPillsStyle == GlassSurfaceStyle.LIQUID_GLASS &&
@@ -174,157 +204,216 @@ internal fun LiquidGlassEffectsHubSubPage(
     val navStyleMode = navBarConfig.styleMode
     val hasNavTuningSliders = navStyleMode != NavBarGlassStyle.SOLID
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(canvasBackground)
-            .verticalScroll(scrollState)
-            .padding(
-                top = topContentPadding + 6.dp,
-                start = 16.dp,
-                end = 16.dp,
-                bottom = bottomContentPadding
-            )
     ) {
-        // Quick Style Presets Pill Bar
-        IosSettingsSectionTitle(stringResource(R.string.glass_quick_style_presets))
-        GlassPresetPillBar(
-            activePreset = activePreset,
-            isDark = isDark,
-            onSelectPreset = { style ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onApplyPreset(style)
-            }
-        )
-
-        if (effectiveConfig.isFallbackActive) {
-            Spacer(Modifier.height(12.dp))
-            GlassFallbackStatusBanner(
-                reason = capabilities.reasonLabel,
-                isDark = isDark
-            )
-        }
-
-        if (effectiveConfig.isBatterySaverOverrideActive) {
-            Spacer(Modifier.height(12.dp))
-            BatterySaverGlassActiveBanner(isDark = isDark)
-        }
-
-        Spacer(Modifier.height(20.dp))
-
-        // Group 1: Navigation Bar
-        IosSettingsSectionTitle(stringResource(R.string.glass_navigation_bar))
-        RealisticLiquidGlassNavBarPreview(
-            navBarConfig = effectiveConfig.navBarConfig,
-            tabOrder = tabOrder,
-            interactive = true
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = stringResource(R.string.glass_tap_or_drag_try),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.Medium,
-            textAlign = TextAlign.Center,
-            modifier = Modifier.fillMaxWidth()
-        )
-        Spacer(Modifier.height(14.dp))
-
-        // Bar Position (Auto / Top / Bottom)
-        IosSettingsSectionTitle(stringResource(R.string.glass_nav_bar_position))
-        NavBarPositionPillBar(
-            selectedPosition = navBarConfig.barPosition,
-            isDark = isDark,
-            onSelectPosition = { pos ->
-                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onUpdateNavBarConfig { it.copy(barPosition = pos) }
-            }
-        )
-        Spacer(Modifier.height(14.dp))
-
-        // Tab Display (Auto / Icons & Labels / Icons Only / Labels Only)
-        IosSettingsSectionTitle(stringResource(R.string.glass_nav_tab_display))
-        IosSettingsCard {
-            NavBarDisplayModeRows(
-                displayMode = navBarConfig.displayMode,
-                onSelectDisplayMode = { mode ->
-                    onUpdateNavBarConfig { it.copy(displayMode = mode) }
-                }
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-
-        IosSettingsCard {
-            NavBarStyleModeRows(
-                styleMode = navStyleMode,
-                onSelectStyle = { mode ->
-                    onUpdateNavBarConfig { it.copy(styleMode = mode) }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(scrollState)
+                .padding(
+                    top = topContentPadding + 6.dp,
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = bottomContentPadding
+                )
+        ) {
+            // Quick Style Presets Pill Bar
+            IosSettingsSectionTitle(stringResource(R.string.glass_quick_style_presets))
+            GlassPresetPillBar(
+                activePreset = activePreset,
+                isDark = isDark,
+                onSelectPreset = { style ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onApplyPreset(style)
                 }
             )
 
-            IosSettingsDivider()
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { barTuningExpanded = !barTuningExpanded }
-                    .padding(horizontal = 16.dp, vertical = 11.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = stringResource(R.string.glass_bar_tuning_effects),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = stringResource(R.string.glass_bar_tuning_subtitle),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = if (barTuningExpanded) {
-                        stringResource(R.string.glass_collapse_bar_tuning)
-                    } else {
-                        stringResource(R.string.glass_expand_bar_tuning)
-                    },
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .rotate(chevronRotation)
+            if (effectiveConfig.isFallbackActive) {
+                Spacer(Modifier.height(12.dp))
+                GlassFallbackStatusBanner(
+                    reason = capabilities.reasonLabel,
+                    isDark = isDark
                 )
             }
 
-            AnimatedVisibility(
-                visible = barTuningExpanded,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    if (hasNavTuningSliders) {
+            if (effectiveConfig.isBatterySaverOverrideActive) {
+                Spacer(Modifier.height(12.dp))
+                BatterySaverGlassActiveBanner(isDark = isDark)
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Group 1: Navigation Bar (reserves exact in-flow space for the single sticky live preview)
+            IosSettingsSectionTitle(stringResource(R.string.glass_navigation_bar))
+            Spacer(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(184.dp)
+                    .onGloballyPositioned { coords ->
+                        previewSlotTopInScrollPx = coords.positionInParent().y
+                    }
+            )
+            Spacer(Modifier.height(14.dp))
+
+            // Bar Position (Auto / Top / Bottom)
+            IosSettingsSectionTitle(stringResource(R.string.glass_nav_bar_position))
+            NavBarPositionPillBar(
+                selectedPosition = navBarConfig.barPosition,
+                isDark = isDark,
+                onSelectPosition = { pos ->
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onUpdateNavBarConfig { it.copy(barPosition = pos) }
+                }
+            )
+            Spacer(Modifier.height(14.dp))
+
+            // Tab Display (Auto / Icons & Labels / Icons Only / Labels Only + inline Navigation Bar Order)
+            IosSettingsSectionTitle(stringResource(R.string.glass_nav_tab_display))
+            IosSettingsCard {
+                NavBarDisplayModeRows(
+                    displayMode = navBarConfig.displayMode,
+                    onSelectDisplayMode = { mode ->
+                        onUpdateNavBarConfig { it.copy(displayMode = mode) }
+                    }
+                )
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { navOrderExpanded = !navOrderExpanded }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_navigation_bar_order),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = tabOrderSummary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = stringResource(R.string.settings_navigation_bar_order),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(navOrderChevronRotation)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = navOrderExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         IosSettingsDivider()
-                        NavBarTuningSlidersContent(
+                        NavBarOrderInlineContent(
+                            tabOrder = safeTabOrder,
+                            onMoveTab = onMoveTab,
+                            onResetTabOrder = onResetTabOrder
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+
+            IosSettingsCard {
+                NavBarStyleModeRows(
+                    styleMode = navStyleMode,
+                    onSelectStyle = { mode ->
+                        onUpdateNavBarConfig { it.copy(styleMode = mode) }
+                    }
+                )
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { barTuningExpanded = !barTuningExpanded }
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.glass_bar_tuning_effects),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Spacer(Modifier.height(1.dp))
+                        Text(
+                            text = stringResource(R.string.glass_bar_tuning_subtitle),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = if (barTuningExpanded) {
+                            stringResource(R.string.glass_collapse_bar_tuning)
+                        } else {
+                            stringResource(R.string.glass_expand_bar_tuning)
+                        },
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .size(22.dp)
+                            .rotate(chevronRotation)
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = barTuningExpanded,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        if (hasNavTuningSliders) {
+                            IosSettingsDivider()
+                            NavBarTuningSlidersContent(
+                                navBarConfig = navBarConfig,
+                                onUpdateNavBarConfig = onUpdateNavBarConfig
+                            )
+                        }
+                        IosSettingsDivider()
+                        NavBarEffectsRowsContent(
                             navBarConfig = navBarConfig,
                             onUpdateNavBarConfig = onUpdateNavBarConfig
                         )
                     }
-                    IosSettingsDivider()
-                    NavBarEffectsRowsContent(
-                        navBarConfig = navBarConfig,
-                        onUpdateNavBarConfig = onUpdateNavBarConfig
-                    )
                 }
             }
-        }
 
-        Spacer(Modifier.height(22.dp))
+            // Section end marker: sticky Navigation Bar preview glides smoothly up past this point.
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .onGloballyPositioned { coords ->
+                        navSectionEndInScrollPx = coords.positionInParent().y
+                    }
+            )
+
+            Spacer(Modifier.height(21.dp))
 
         // Group 2: Buttons & Floating Pills
         IosSettingsSectionTitle(stringResource(R.string.glass_buttons_floating_pills))
@@ -421,6 +510,326 @@ internal fun LiquidGlassEffectsHubSubPage(
             else -> capabilities.reasonLabel
         }
         IosSettingsSectionFooter("${capabilities.formatHardwareSummary(context)} · $hardwareStatusText")
+        }
+
+        // Single live interactive Navigation Bar preview: sits in-flow at scroll 0, compacts & pins
+        // below the top header while scrolling Navigation Bar settings, and pushes up smoothly when
+        // lower sections scroll into view.
+        if (previewSlotTopInScrollPx >= 0f) {
+            val scrollY = scrollState.value.toFloat()
+            val topPadPx = with(density) { (topContentPadding + 6.dp).toPx() }
+            val pinnedTopPx = with(density) { (topContentPadding + 2.dp).toPx() }
+            val unpinnedTopPx = topPadPx + previewSlotTopInScrollPx - scrollY
+            val transitionDistPx = with(density) { 48.dp.toPx() }
+            val pinProgress = ((pinnedTopPx - unpinnedTopPx) / transitionDistPx).coerceIn(0f, 1f)
+            val previewHeightDp = lerp(156.dp, 114.dp, pinProgress)
+            val pinnedHeightPx = with(density) { (previewHeightDp + 14.dp).toPx() }
+            val sectionEndScreenY = if (navSectionEndInScrollPx >= 0f) {
+                topPadPx + navSectionEndInScrollPx - scrollY
+            } else {
+                Float.MAX_VALUE
+            }
+            val pushUpPx = ((pinnedTopPx + pinnedHeightPx) - sectionEndScreenY).coerceAtLeast(0f)
+            val finalTopPx = maxOf(unpinnedTopPx, pinnedTopPx) - pushUpPx
+            val captionAlpha = (1f - pinProgress * 1.45f).coerceIn(0f, 1f)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .offset { IntOffset(0, finalTopPx.roundToInt()) }
+                    .zIndex(2f)
+            ) {
+                if (pinProgress > 0.01f) {
+                    Column(modifier = Modifier.matchParentSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .background(canvasBackground.copy(alpha = 0.96f * pinProgress))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            canvasBackground.copy(alpha = 0.96f * pinProgress),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = if (pinProgress > 0.01f) 10.dp else 0.dp)
+                ) {
+                    RealisticLiquidGlassNavBarPreview(
+                        navBarConfig = effectiveConfig.navBarConfig,
+                        tabOrder = safeTabOrder,
+                        interactive = true,
+                        previewHeight = previewHeightDp
+                    )
+                    if (captionAlpha > 0.01f) {
+                        Spacer(Modifier.height(6.dp * captionAlpha))
+                        Text(
+                            text = stringResource(R.string.glass_tap_or_drag_try),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { alpha = captionAlpha }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NavBarOrderInlineContent(
+    tabOrder: List<AppTab>,
+    onMoveTab: (Int, Int) -> Unit,
+    onResetTabOrder: () -> Unit
+) {
+    val isDark = LocalAppColors.current.isDark
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val defaultRowHeightPx = with(density) { 50.dp.toPx() }
+    val currentOrder by rememberUpdatedState(tabOrder)
+    val currentOnMove by rememberUpdatedState(onMoveTab)
+
+    var draggedTabId by remember { mutableStateOf<Int?>(null) }
+    var activeDragIndex by remember { mutableIntStateOf(-1) }
+    var dragAccumulatedY by remember { mutableFloatStateOf(0f) }
+    var measuredRowHeightPx by remember { mutableFloatStateOf(defaultRowHeightPx) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        tabOrder.forEachIndexed { index, tab ->
+            key(tab.id) {
+                val currentIndex by rememberUpdatedState(index)
+                val isDraggingThis = draggedTabId == tab.id
+                val tabLabel = when (tab) {
+                    AppTab.TODAY -> stringResource(R.string.tab_today)
+                    AppTab.GAMES -> stringResource(R.string.tab_games)
+                    AppTab.APPS -> stringResource(R.string.tab_apps)
+                    AppTab.ARCADE -> stringResource(R.string.tab_arcade)
+                    AppTab.SEARCH -> stringResource(R.string.tab_search)
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (isDraggingThis) 2f else 0f)
+                        .graphicsLayer {
+                            translationY = if (isDraggingThis) dragAccumulatedY else 0f
+                            scaleX = if (isDraggingThis) 1.015f else 1f
+                            scaleY = if (isDraggingThis) 1.015f else 1f
+                        }
+                        .background(
+                            if (isDraggingThis) {
+                                if (isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)
+                            } else {
+                                Color.Transparent
+                            }
+                        )
+                        .onSizeChanged { size ->
+                            if (size.height > 0) measuredRowHeightPx = size.height.toFloat()
+                        }
+                        .padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .pointerInput(tab.id) {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        draggedTabId = tab.id
+                                        activeDragIndex = currentIndex
+                                        dragAccumulatedY = 0f
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val rowH = measuredRowHeightPx.coerceAtLeast(1f)
+                                        val lastIdx = currentOrder.lastIndex.coerceAtLeast(0)
+                                        var curIdx = activeDragIndex.coerceIn(0, lastIdx)
+                                        val minOffset = -(curIdx * rowH)
+                                        val maxOffset = ((lastIdx - curIdx) * rowH).coerceAtLeast(0f)
+                                        dragAccumulatedY = (dragAccumulatedY + dragAmount)
+                                            .coerceIn(minOffset, maxOffset)
+
+                                        while (dragAccumulatedY > rowH * 0.52f && curIdx < lastIdx) {
+                                            currentOnMove(curIdx, curIdx + 1)
+                                            curIdx += 1
+                                            activeDragIndex = curIdx
+                                            dragAccumulatedY = (dragAccumulatedY - rowH)
+                                                .coerceIn(-(curIdx * rowH), (lastIdx - curIdx) * rowH)
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                        while (dragAccumulatedY < -rowH * 0.52f && curIdx > 0) {
+                                            currentOnMove(curIdx, curIdx - 1)
+                                            curIdx -= 1
+                                            activeDragIndex = curIdx
+                                            dragAccumulatedY = (dragAccumulatedY + rowH)
+                                                .coerceIn(-(curIdx * rowH), (lastIdx - curIdx) * rowH)
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        draggedTabId = null
+                                        activeDragIndex = -1
+                                        dragAccumulatedY = 0f
+                                    },
+                                    onDragCancel = {
+                                        draggedTabId = null
+                                        activeDragIndex = -1
+                                        dragAccumulatedY = 0f
+                                    }
+                                )
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DragHandle,
+                            contentDescription = stringResource(R.string.nav_order_drag_cd, tabLabel),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.width(6.dp))
+
+                    Box(
+                        modifier = Modifier.size(24.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val glyphModifier = Modifier.size(18.dp)
+                        val glyphTint = MaterialTheme.colorScheme.onSurface
+                        when (tab) {
+                            AppTab.TODAY -> CalendarGlyph(glyphModifier, glyphTint)
+                            AppTab.GAMES -> RocketGlyph(glyphModifier, glyphTint)
+                            AppTab.APPS -> StackedDiamondsGlyph(glyphModifier, glyphTint)
+                            AppTab.ARCADE -> ArcadeGlyph(glyphModifier, glyphTint)
+                            AppTab.SEARCH -> SearchGlyph(glyphModifier, glyphTint)
+                        }
+                    }
+
+                    Spacer(Modifier.width(12.dp))
+
+                    Text(
+                        text = tabLabel,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    val canMoveUp = index > 0
+                    val canMoveDown = index < tabOrder.lastIndex
+
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = canMoveUp) {
+                                draggedTabId = null
+                                activeDragIndex = -1
+                                dragAccumulatedY = 0f
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMoveTab(index, index - 1)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowUp,
+                            contentDescription = stringResource(R.string.nav_order_move_up_cd, tabLabel),
+                            tint = if (canMoveUp) IosBlue
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+
+                    Spacer(Modifier.width(2.dp))
+
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .clickable(enabled = canMoveDown) {
+                                draggedTabId = null
+                                activeDragIndex = -1
+                                dragAccumulatedY = 0f
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onMoveTab(index, index + 1)
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = stringResource(R.string.nav_order_move_down_cd, tabLabel),
+                            tint = if (canMoveDown) IosBlue
+                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.28f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+                IosSettingsDivider(indented = true)
+            }
+        }
+
+        val resetOrderAnchor = rememberIosMorphMenuAnchor()
+        var showResetOrderConfirm by remember { mutableStateOf(false) }
+
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .morphMenuAnchor(resetOrderAnchor)
+                    .clickable { showResetOrderConfirm = true }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text(
+                    text = stringResource(R.string.nav_order_reset_button),
+                    color = IosBlue,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            MorphConfirmMenu(
+                expanded = showResetOrderConfirm,
+                title = stringResource(R.string.nav_order_reset_dialog_title),
+                message = stringResource(R.string.nav_order_reset_dialog_message),
+                confirmLabel = stringResource(R.string.common_reset),
+                destructive = true,
+                anchor = resetOrderAnchor,
+                anchorCornerRadiusDp = 18.dp,
+                horizontalAlignment = MorphMenuAlignment.Center,
+                preferAbove = true,
+                onDismiss = { showResetOrderConfirm = false },
+                onConfirm = {
+                    showResetOrderConfirm = false
+                    draggedTabId = null
+                    activeDragIndex = -1
+                    dragAccumulatedY = 0f
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onResetTabOrder()
+                }
+            )
+        }
     }
 }
 
@@ -1632,11 +2041,10 @@ internal fun CreditsSubPage(
     fun openExternalUrl(url: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
         runCatching { context.startActivity(intent) }.onFailure {
-            Toast.makeText(
-                context,
-                context.getString(R.string.common_unable_open_link),
-                Toast.LENGTH_SHORT
-            ).show()
+            LiquidGlassNotificationManager.show(
+                message = context.getString(R.string.common_unable_open_link),
+                type = LiquidGlassNotificationType.Error
+            )
         }
     }
 
@@ -1842,7 +2250,8 @@ private fun RealisticLiquidGlassNavBarPreview(
     tabOrder: List<AppTab> = AppTab.DefaultOrder,
     modifier: Modifier = Modifier,
     initialSelectedTabId: Int = AppTab.TODAY.id,
-    interactive: Boolean = true
+    interactive: Boolean = true,
+    previewHeight: Dp = 156.dp
 ) {
     val isDark = LocalAppColors.current.isDark
     val previewBackdrop = rememberLayerBackdrop()
@@ -1856,7 +2265,7 @@ private fun RealisticLiquidGlassNavBarPreview(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(156.dp)
+            .height(previewHeight)
             .graphicsLayer { clip = false }
     ) {
         Box(

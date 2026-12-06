@@ -3251,10 +3251,9 @@ private fun openPromoVideoExternally(context: Context, rawUrl: String) {
         context.startActivity(intent)
     } catch (_: Throwable) {
         val locCtx = AppLanguageManager.createLocalizedContext(context)
-        Toast.makeText(
-            context,
-            locCtx.getString(R.string.detail_trailer_unavailable),
-            Toast.LENGTH_SHORT
-        ).show()
+        LiquidGlassNotificationManager.show(
+            message = locCtx.getString(R.string.detail_trailer_unavailable),
+            type = LiquidGlassNotificationType.Error
+        )
     }
 }

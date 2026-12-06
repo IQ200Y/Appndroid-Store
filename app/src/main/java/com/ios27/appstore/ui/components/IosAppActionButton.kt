@@ -382,11 +382,10 @@ fun IosAppActionButton(
                         InstallerEngine.clearDownloadError(app.packageName)
                     }
                     if (fullFree) {
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.action_toast_free_deal),
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        LiquidGlassNotificationManager.show(
+                            message = context.getString(R.string.action_toast_free_deal),
+                            type = LiquidGlassNotificationType.Success
+                        )
                     }
                     when {
                         InstallerEngine.needsShizukuPermissionPrompt(context) -> {

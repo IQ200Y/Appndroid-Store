@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -91,7 +90,7 @@ fun MirrorPickerPopup(
         val cappedMaxHeight = minOf((maxHeightDp - 4.dp).coerceAtLeast(160.dp), 320.dp)
         Column(
             modifier = Modifier
-                .widthIn(min = 282.dp, max = 312.dp)
+                .width(296.dp)
                 .heightIn(max = cappedMaxHeight)
         ) {
             Row(

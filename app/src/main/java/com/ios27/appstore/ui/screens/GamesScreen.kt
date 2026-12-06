@@ -84,6 +84,8 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -289,6 +291,16 @@ internal fun GamesScreenContent(
         }
         val visibleIndieWeLove = remember(uiState.indieGamesWeLove, visibility) {
             visibility.filterDiscovery(uiState.indieGamesWeLove).toImmutableList()
+        }
+        val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
+        val dockScrollThresholdPx = with(density) { 84.dp.toPx() }
+        val isHeaderScrolledOut by remember(listState, dockScrollThresholdPx) {
+            derivedStateOf {
+                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > dockScrollThresholdPx
+            }
+        }
+        LaunchedEffect(dockState, isHeaderScrolledOut) {
+            dockState?.updateTabScrolled(1, isHeaderScrolledOut)
         }
         IosPullToRefreshBox(
             isRefreshing = uiState.isRefreshing,
@@ -538,6 +550,7 @@ private fun GamesLargeHeader(
     @Suppress("UNUSED_PARAMETER") onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -560,8 +573,16 @@ private fun GamesLargeHeader(
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
+            overflow = TextOverflow.Ellipsis
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .padding(start = 12.dp)
+                .onGloballyPositioned { coords ->
+                    dockState?.updateDockSlot(1, coords.boundsInRoot(), compact = false)
+                }
         )
     }
 }

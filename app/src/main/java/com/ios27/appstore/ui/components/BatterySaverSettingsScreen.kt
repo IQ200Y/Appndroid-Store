@@ -3,7 +3,6 @@ package com.ios27.appstore.ui.components
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -14,11 +13,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -30,13 +29,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -45,6 +45,7 @@ import com.ios27.appstore.R
 import com.ios27.appstore.data.settings.BatterySaverActivationReason
 import com.ios27.appstore.data.settings.BatterySaverManager
 import com.ios27.appstore.data.settings.BatterySaverSettings
+import com.ios27.appstore.ui.theme.IosFontFamily
 import com.ios27.appstore.ui.theme.LocalAppColors
 import kotlin.math.roundToInt
 
@@ -68,12 +69,11 @@ fun BatterySaverSettingsScreen(
     val runtime by BatterySaverManager.state.collectAsState()
     val settings = runtime.settings
 
-    val statusTint = if (runtime.isActive) {
-        if (isDark) Color(0xFFFFD60A) else Color(0xFFFF9F0A)
-    } else if (runtime.isCharging) {
-        colors.green
-    } else {
-        colors.blue
+    val statusTint = when {
+        runtime.isActive -> if (isDark) Color(0xFFFFD60A) else Color(0xFFFF9F0A)
+        runtime.isCharging -> colors.green
+        runtime.batteryPercent in 1..15 -> Color(0xFFFF453A)
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     val statusTitle = if (runtime.isActive) {
@@ -89,12 +89,10 @@ fun BatterySaverSettingsScreen(
             stringResource(R.string.battery_saver_reason_low_battery_fmt, settings.thresholdPercent)
         BatterySaverActivationReason.SYSTEM_POWER_SAVE ->
             stringResource(R.string.battery_saver_reason_system)
-        BatterySaverActivationReason.NONE -> if (runtime.isCharging) {
-            stringResource(R.string.battery_saver_status_charging_fmt, runtime.batteryPercent)
-        } else if (settings.autoEnabled) {
-            stringResource(R.string.battery_saver_status_auto_ready_fmt, runtime.batteryPercent, settings.thresholdPercent)
-        } else {
-            stringResource(R.string.battery_saver_status_off_fmt, runtime.batteryPercent)
+        BatterySaverActivationReason.NONE -> when {
+            runtime.isCharging -> stringResource(R.string.battery_saver_sub_charging)
+            settings.autoEnabled -> stringResource(R.string.battery_saver_sub_auto_ready_fmt, settings.thresholdPercent)
+            else -> stringResource(R.string.battery_saver_sub_off)
         }
     }
 
@@ -110,7 +108,7 @@ fun BatterySaverSettingsScreen(
                 bottom = bottomContentPadding
             )
     ) {
-        // Live Status Card
+        // Minimalist native iOS grouped status card (no icon circles or percentage pills).
         IosSettingsCard {
             Row(
                 modifier = Modifier
@@ -118,33 +116,25 @@ fun BatterySaverSettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(statusTint.copy(alpha = if (isDark) 0.22f else 0.14f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = if (runtime.isCharging) {
-                            Icons.Rounded.BatteryChargingFull
-                        } else {
-                            Icons.Rounded.BatterySaver
-                        },
-                        contentDescription = null,
-                        tint = statusTint,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
+                Icon(
+                    imageVector = when {
+                        runtime.isCharging -> Icons.Rounded.BatteryChargingFull
+                        runtime.isActive -> Icons.Rounded.BatterySaver
+                        else -> Icons.Rounded.BatteryStd
+                    },
+                    contentDescription = null,
+                    tint = statusTint,
+                    modifier = Modifier.size(22.dp)
+                )
                 Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = statusTitle,
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 16.sp,
+                        lineHeight = 20.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = 2
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -154,21 +144,19 @@ fun BatterySaverSettingsScreen(
                         lineHeight = 17.sp
                     )
                 }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(statusTint.copy(alpha = 0.16f))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = "${runtime.batteryPercent}%",
-                        color = statusTint,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
-                }
+                Spacer(Modifier.width(12.dp))
+                Text(
+                    text = "${runtime.batteryPercent}%",
+                    color = statusTint,
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                    style = TextStyle(
+                        fontFamily = IosFontFamily,
+                        fontFeatureSettings = "tnum",
+                        textDirection = TextDirection.Ltr
+                    ),
+                    maxLines = 1
+                )
             }
         }
 

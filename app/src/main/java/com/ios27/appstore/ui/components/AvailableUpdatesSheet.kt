@@ -25,6 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -72,7 +74,10 @@ fun AvailableUpdatesSheet(
     val context = LocalContext.current
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
 
-    val updates by UpdatesRepository.availableUpdates.collectAsState()
+    val rawUpdates by UpdatesRepository.availableUpdates.collectAsState()
+    val updates = remember(rawUpdates) {
+        rawUpdates.distinctBy { it.packageName }
+    }
     val isChecking by UpdatesRepository.isChecking.collectAsState()
     val isOnline by NetworkMonitor.isOnline.collectAsState()
 
@@ -283,9 +288,19 @@ fun AvailableUpdatesSheet(
                                     expandedNotesPackages + item.packageName
                                 }
                             },
+                            onIgnoreUpdate = {
+                                UpdatesRepository.ignoreUpdate(
+                                    context = context,
+                                    packageName = item.packageName,
+                                    title = item.title,
+                                    iconUrl = item.iconUrl ?: item.playApp.iconUrl
+                                )
+                            },
                             onOpen = {
-                                onDismiss()
-                                onOpenApp(item.playApp)
+                                runCatching {
+                                    onDismiss()
+                                    onOpenApp(item.playApp)
+                                }
                             }
                         )
                     }
@@ -300,9 +315,12 @@ private fun AvailableUpdateRow(
     item: AppUpdateItem,
     notesExpanded: Boolean,
     onToggleNotes: () -> Unit,
+    onIgnoreUpdate: () -> Unit,
     onOpen: () -> Unit
 ) {
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    var showOverflowMenu by remember(item.packageName) { mutableStateOf(false) }
+    val overflowAnchor = rememberIosMorphMenuAnchor()
     val versionSummary = buildString {
         if (item.installedVersionName.isNotBlank() && item.newVersionName.isNotBlank()) {
             append("v${item.installedVersionName} → v${item.newVersionName}")
@@ -350,12 +368,61 @@ private fun AvailableUpdateRow(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(8.dp))
             IosAppActionButton(
                 app = item.playApp,
                 modifier = Modifier.wrapContentWidth(unbounded = false),
                 variant = IosActionButtonVariant.SECONDARY_PILL
             )
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .morphMenuAnchor(overflowAnchor)
+                    .clip(CircleShape)
+                    .clickable(role = Role.Button) { showOverflowMenu = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = stringResource(R.string.updates_more_actions_cd),
+                    tint = mutedColor,
+                    modifier = Modifier.size(18.dp)
+                )
+                IosLiquidGlassMorphMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                    anchor = overflowAnchor,
+                    anchorCornerRadiusDp = 15.dp,
+                    targetCornerRadiusDp = 18.dp,
+                    horizontalAlignment = MorphMenuAlignment.End
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clickable(role = Role.Button) {
+                                showOverflowMenu = false
+                                onIgnoreUpdate()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsOff,
+                            contentDescription = null,
+                            tint = IosRed,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.updates_ignore_action),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
 
         if (item.whatsNew.isNotBlank()) {

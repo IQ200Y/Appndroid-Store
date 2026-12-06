@@ -338,7 +338,9 @@ fun IosExpandableSheetOverlay(
         val captureSheetBackdrop = !sheetMorphController.isActive &&
             ((visible && (glassConfig.needsButtonsLiveBackdrop || glassConfig.needsPopupsLiveBackdrop)) ||
                 (modalActive && glassConfig.needsPopupsLiveBackdrop))
-        val activeHeaderBackdrop = if (sheetMorphController.isActive) popupBackdrop else sheetBackdrop
+        // Never pass popupBackdrop into descendants of Box(Modifier.layerBackdrop(popupBackdrop))
+        // because drawing a LayerBackdrop into itself causes an immediate cyclic RenderNode crash.
+        val headerGlassActive = visible && !sheetMorphController.isActive
 
         IosLiquidGlassMorphMenuHost(
             backdrop = popupBackdrop,
@@ -501,7 +503,7 @@ fun IosExpandableSheetOverlay(
                                         modifier = Modifier.size(40.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        leadingAction(activeHeaderBackdrop)
+                                        leadingAction(sheetBackdrop)
                                     }
                                 } else {
                                     Spacer(Modifier.size(40.dp))
@@ -525,13 +527,13 @@ fun IosExpandableSheetOverlay(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (trailingAction != null) {
-                                        trailingAction(activeHeaderBackdrop)
+                                        trailingAction(sheetBackdrop)
                                     } else {
                                         IosSheetGlassCircleButton(
                                             icon = Icons.Rounded.Close,
                                             contentDescription = stringResource(R.string.common_close),
-                                            backdrop = activeHeaderBackdrop,
-                                            isActive = visible,
+                                            backdrop = sheetBackdrop,
+                                            isActive = headerGlassActive,
                                             onClick = onDismiss
                                         )
                                     }
@@ -541,7 +543,7 @@ fun IosExpandableSheetOverlay(
                     }
 
                     if (modalOverlay != null) {
-                        modalOverlay(activeHeaderBackdrop)
+                        modalOverlay(sheetBackdrop)
                     }
                 }
             }

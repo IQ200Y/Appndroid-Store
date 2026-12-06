@@ -52,16 +52,14 @@ fun GamesScreen(
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onOpenStory: (EditorialStory) -> Unit = {},
-    isTabActive: Boolean = true,
-    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    isTabActive: Boolean = true
 ) = GamesScreenContent(
     repository = repository,
     catalogSize = catalogSize,
     onOpenApp = onOpenApp,
     onOpenAccount = onOpenAccount,
     onOpenShelf = onOpenShelf,
-    isTabActive = isTabActive,
-    listState = listState
+    isTabActive = isTabActive
 )
 
 @Composable
@@ -72,8 +70,7 @@ fun ArcadeScreen(
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit = {},
     onOpenStory: (EditorialStory) -> Unit = {},
-    isTabActive: Boolean = true,
-    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    isTabActive: Boolean = true
 ) = ArcadeScreenContent(
     repository = repository,
     catalogSize = catalogSize,
@@ -81,8 +78,7 @@ fun ArcadeScreen(
     onOpenAccount = onOpenAccount,
     onOpenShelf = onOpenShelf,
     onOpenStory = onOpenStory,
-    isTabActive = isTabActive,
-    listState = listState
+    isTabActive = isTabActive
 )
 
 @Composable
@@ -93,16 +89,14 @@ fun AppsScreen(
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onOpenStory: (EditorialStory) -> Unit = {},
-    isTabActive: Boolean = true,
-    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
+    isTabActive: Boolean = true
 ) = AppsScreenContent(
     repository = repository,
     catalogSize = catalogSize,
     onOpenApp = onOpenApp,
     onOpenAccount = onOpenAccount,
     onOpenShelf = onOpenShelf,
-    isTabActive = isTabActive,
-    listState = listState
+    isTabActive = isTabActive
 )
 
 /**

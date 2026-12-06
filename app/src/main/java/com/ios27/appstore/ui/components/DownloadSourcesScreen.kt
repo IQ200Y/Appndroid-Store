@@ -138,11 +138,10 @@ internal fun DownloadSourcesScreen(
                         .fillMaxWidth()
                         .clickable {
                             if (!autoMode && isSelected && enabledSources.size <= 1) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.settings_sources_at_least_one),
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                                LiquidGlassNotificationManager.show(
+                                    message = context.getString(R.string.settings_sources_at_least_one),
+                                    type = LiquidGlassNotificationType.Warning
+                                )
                             } else {
                                 onToggleSource(source)
                             }
@@ -231,6 +230,10 @@ internal fun DownloadSourcesScreen(
                 }
             }
         }
+
+        Spacer(Modifier.height(22.dp))
+
+        RepositoriesSourcesSections()
     }
 }
 

@@ -99,6 +99,16 @@ internal fun AppsScreenContent(
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBlurThresholdPx = with(density) { 8.dp.toPx() }
+    val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
+    val dockScrollThresholdPx = with(density) { 84.dp.toPx() }
+    val isHeaderScrolledOut by remember(listState, dockScrollThresholdPx) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > dockScrollThresholdPx
+        }
+    }
+    LaunchedEffect(dockState, isHeaderScrolledOut) {
+        dockState?.updateTabScrolled(2, isHeaderScrolledOut)
+    }
     val showStatusBlur by remember(listState, statusBlurThresholdPx) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 ||

@@ -66,6 +66,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
@@ -224,6 +226,7 @@ fun AppsLargeHeader(
     @Suppress("UNUSED_PARAMETER") onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dockState = LocalActiveDownloadsDockState.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -242,8 +245,16 @@ fun AppsLargeHeader(
                         androidx.compose.ui.unit.LayoutDirection.Rtl
                 ) 0.sp else (-0.5).sp
             ),
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.weight(1f)
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .padding(start = 12.dp)
+                .onGloballyPositioned { coords ->
+                    dockState?.updateDockSlot(2, coords.boundsInRoot(), compact = false)
+                }
         )
     }
 }

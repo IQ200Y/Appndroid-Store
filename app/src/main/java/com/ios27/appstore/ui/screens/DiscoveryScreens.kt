@@ -55,6 +55,7 @@ fun DeveloperPortfolioScreen(
     onOpenApp: (AppInfo) -> Unit,
     onBack: () -> Unit
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var loadedDeveloper by remember { mutableStateOf<String?>(null) }
@@ -67,10 +68,6 @@ fun DeveloperPortfolioScreen(
             apps = emptyList()
             loadedDeveloper = null
         }
-        if (!isOnline) {
-            loading = false
-            return@LaunchedEffect
-        }
         if (loadedDeveloper == developer &&
             apps.isNotEmpty() &&
             retryNonce == lastCompletedRetryNonce
@@ -79,15 +76,24 @@ fun DeveloperPortfolioScreen(
             return@LaunchedEffect
         }
         loading = true
-        apps = try {
-            withTimeoutOrNull(DEVELOPER_TIMEOUT_MS) {
-                repository.appsByDeveloper(developer)
-            }.orEmpty()
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Throwable) {
+        val fdroidApps = runCatching {
+            com.ios27.appstore.data.repos.FdroidRepositoryManager.getEnabledAppsByDeveloper(context, developer)
+        }.getOrDefault(emptyList())
+        val playApps = if (isOnline) {
+            try {
+                withTimeoutOrNull(DEVELOPER_TIMEOUT_MS) {
+                    repository.appsByDeveloper(developer)
+                }.orEmpty()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        } else {
             emptyList()
         }
+        val fdroidPkgs = fdroidApps.mapTo(HashSet(fdroidApps.size)) { it.packageName }
+        apps = fdroidApps + playApps.filterNot { it.packageName in fdroidPkgs }
         loadedDeveloper = developer
         lastCompletedRetryNonce = retryNonce
         loading = false

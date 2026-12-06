@@ -555,11 +555,10 @@ fun SignInSheet(
                                             GooglePlayAuthManager.clearAuthErrorIfNeeded()
                                         } else {
                                             GooglePlayAuthManager.continueAnonymously(context)
-                                            Toast.makeText(
-                                                context,
-                                                context.getString(R.string.signin_continuing_anonymous),
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                            LiquidGlassNotificationManager.show(
+                                                message = context.getString(R.string.signin_continuing_anonymous),
+                                                type = LiquidGlassNotificationType.Info
+                                            )
                                         }
                                         onDismiss()
                                     }

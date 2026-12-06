@@ -70,6 +70,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
@@ -272,6 +274,7 @@ fun ArcadeHeroHeader(
 
         // Floating large title on Phone only; Tablet uses persistent TabletTopNavigationBar
         if (!layout.isTablet) {
+            val dockState = LocalActiveDownloadsDockState.current
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -302,8 +305,16 @@ fun ArcadeHeroHeader(
                     color = Color.White,
                     maxLines = 1,
                     softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(34.dp)
+                        .padding(start = 12.dp)
+                        .onGloballyPositioned { coords ->
+                            dockState?.updateDockSlot(3, coords.boundsInRoot(), compact = false)
+                        }
                 )
             }
         }

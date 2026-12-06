@@ -209,7 +209,9 @@ fun SearchScreen(
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit,
     isTabActive: Boolean = true,
-    onActiveSearchChanged: (Boolean) -> Unit = {}
+    onActiveSearchChanged: (Boolean) -> Unit = {},
+    deepLinkQuery: String? = null,
+    deepLinkQueryVersion: Long = 0L
 ) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
@@ -234,6 +236,16 @@ fun SearchScreen(
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val view = LocalView.current
+
+    var lastHandledDeepLinkQueryVersion by remember { mutableStateOf(0L) }
+    LaunchedEffect(deepLinkQuery, deepLinkQueryVersion) {
+        val q = deepLinkQuery?.trim().orEmpty()
+        if (q.isNotEmpty() && deepLinkQueryVersion > 0L && deepLinkQueryVersion != lastHandledDeepLinkQueryVersion) {
+            lastHandledDeepLinkQueryVersion = deepLinkQueryVersion
+            onActiveSearchChanged(true)
+            viewModel.onSubmitQuery(q)
+        }
+    }
 
     LaunchedEffect(isTabActive, colors.isDark) {
         if (!isTabActive) return@LaunchedEffect
@@ -280,11 +292,10 @@ fun SearchScreen(
             runCatching {
                 voiceLauncher.launch(intent)
             }.onFailure {
-                Toast.makeText(
-                    context,
-                    voiceUnavailableMsg,
-                    Toast.LENGTH_SHORT
-                ).show()
+                com.ios27.appstore.ui.components.LiquidGlassNotificationManager.show(
+                    message = voiceUnavailableMsg,
+                    type = com.ios27.appstore.ui.components.LiquidGlassNotificationType.Error
+                )
             }
         }
     }
@@ -500,7 +511,8 @@ fun SearchScreen(
                         viewModel.onCancelSearch()
                     },
                     onVoiceClick = launchVoiceSearch,
-                    onOpenApp = onOpenApp
+                    onOpenApp = onOpenApp,
+                    onSelectFdroidOnly = viewModel::setFdroidFilterOnly
                 )
             }
 
@@ -1539,7 +1551,8 @@ private fun SearchResultsContent(
     onClearToTyping: () -> Unit,
     onCancelSearch: () -> Unit,
     onVoiceClick: () -> Unit,
-    onOpenApp: (AppInfo) -> Unit
+    onOpenApp: (AppInfo) -> Unit,
+    onSelectFdroidOnly: (Boolean) -> Unit = {}
 ) {
     val layout = LocalAppWindowLayout.current
     val visibility by AppVisibilityManager.state.collectAsState()
@@ -1592,6 +1605,53 @@ private fun SearchResultsContent(
                     }
                 )
             ) {
+                if (uiState.hasFdroidReposEnabled) {
+                    item(key = "search-source-filter", contentType = "search-source-filter") {
+                        TabletCenteredContainer {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = layout.horizontalPadding, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val allSelected = !uiState.fdroidFilterOnly
+                                val pillBgAll = if (allSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
+                                val pillFgAll = if (allSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                                val pillBgFd = if (!allSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
+                                val pillFgFd = if (!allSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(pillBgAll)
+                                        .clickable { onSelectFdroidOnly(false) }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.search_filter_all_sources),
+                                        color = pillFgAll,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(pillBgFd)
+                                        .clickable { onSelectFdroidOnly(true) }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.search_filter_fdroid_only),
+                                        color = pillFgFd,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 when {
                     uiState.isSearching && visibleResults.isEmpty() -> {
                         if (layout.isTablet) {

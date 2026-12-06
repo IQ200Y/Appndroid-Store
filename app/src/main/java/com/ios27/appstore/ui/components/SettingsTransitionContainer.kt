@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.DraggableState
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -270,8 +271,8 @@ fun IosSettingsPageFrame(
 
                 if (trailingAction != null) {
                     Box(
-                        modifier = Modifier.size(40.dp),
-                        contentAlignment = Alignment.Center
+                        modifier = Modifier.defaultMinSize(minWidth = 40.dp, minHeight = 40.dp),
+                        contentAlignment = Alignment.CenterEnd
                     ) {
                         trailingAction(sheetBackdrop)
                     }

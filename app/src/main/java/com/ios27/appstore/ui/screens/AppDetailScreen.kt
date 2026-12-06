@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
@@ -399,7 +400,14 @@ fun AppDetailScreen(
 
     val hasWhatsNew = uiState.whatsNewChangelog.isNotBlank()
     val hasEditorsNote = !uiState.editorialNote.isNullOrBlank()
+    val requiredMinApi = remember(uiState.minAndroidVersion, uiState.compatibilityExpanded) {
+        com.ios27.appstore.installer.root.ApkCompatibilityValidator.parseMinAndroidApiFromText(
+            uiState.minAndroidVersion.ifBlank { uiState.compatibilityExpanded }
+        )
+    }
+    val isIncompatibleAndroid = requiredMinApi != null && requiredMinApi > Build.VERSION.SDK_INT
     val ratingsItemIndex = 2 +
+        (if (isIncompatibleAndroid) 1 else 0) +
         (if (hasWhatsNew) 1 else 0) +
         (if (showPreviewSection) 1 else 0) +
         1 +
@@ -530,6 +538,63 @@ fun AppDetailScreen(
                                         )
                                     }
                                 )
+                            }
+                        }
+
+                        // 2b. Non-intrusive Android compatibility warning banner
+                        if (isIncompatibleAndroid && requiredMinApi != null) {
+                            item(key = "detail-incompat-banner", contentType = "detail-incompat-banner") {
+                                TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
+                                    val requiredVer = com.ios27.appstore.installer.root.ApkCompatibilityValidator
+                                        .apiLevelToAndroidVersion(requiredMinApi)
+                                    val currentVer = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() }
+                                        ?: com.ios27.appstore.installer.root.ApkCompatibilityValidator
+                                            .apiLevelToAndroidVersion(Build.VERSION.SDK_INT)
+                                    val bannerBg = if (palette.isDark) {
+                                        Color(0xFF3A2412)
+                                    } else {
+                                        Color(0xFFFFF4E5)
+                                    }
+                                    val bannerTint = if (palette.isDark) {
+                                        Color(0xFFFFB74D)
+                                    } else {
+                                        Color(0xFFB45309)
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(bannerBg)
+                                            .border(
+                                                width = 0.75.dp,
+                                                color = bannerTint.copy(alpha = 0.35f),
+                                                shape = RoundedCornerShape(14.dp)
+                                            )
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ReportProblem,
+                                            contentDescription = null,
+                                            tint = bannerTint,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(
+                                                R.string.detail_incompatible_android_banner_fmt,
+                                                requiredVer,
+                                                currentVer
+                                            ),
+                                            color = bannerTint,
+                                            fontSize = 13.sp,
+                                            lineHeight = 18.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -1312,7 +1377,133 @@ private fun DetailHeroHeader(
             )
         }
 
-        if (showAppMirrorSelector || showGoToPlayButton) {
+        val headerContext = LocalContext.current
+        var fdroidMatches by remember(uiState.packageName) {
+            mutableStateOf<List<Pair<com.ios27.appstore.data.repos.FdroidAppEntity, com.ios27.appstore.data.repos.FdroidRepoEntity>>>(emptyList())
+        }
+        var selectedFdroidIdx by remember(uiState.packageName) { mutableIntStateOf(0) }
+        LaunchedEffect(uiState.packageName, uiState.appInfo.source) {
+            fdroidMatches = runCatching {
+                com.ios27.appstore.data.repos.FdroidRepositoryManager
+                    .findAllEnabledMatchesForPackage(headerContext, uiState.packageName)
+            }.getOrDefault(emptyList())
+            val matchingIdx = fdroidMatches.indexOfFirst { (entity, _) ->
+                uiState.appInfo.source.equals(
+                    "${com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX}${entity.repoId}",
+                    ignoreCase = true
+                )
+            }
+            selectedFdroidIdx = if (matchingIdx >= 0) matchingIdx else 0
+        }
+        val isFdroidSourceApp = uiState.appInfo.source.startsWith(
+            com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX,
+            ignoreCase = true
+        ) || (fdroidMatches.isNotEmpty() && !uiState.appInfo.source.equals("play", ignoreCase = true))
+
+        if (isFdroidSourceApp && fdroidMatches.isNotEmpty()) {
+            val activePair = fdroidMatches[selectedFdroidIdx.coerceIn(0, fdroidMatches.lastIndex)]
+            val activeEntity = activePair.first
+            val activeRepo = activePair.second
+            val pillBg = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
+            val pillFg = if (palette.isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1C1C1E)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF007AFF).copy(alpha = 0.14f))
+                        .then(
+                            if (fdroidMatches.size > 1) {
+                                Modifier.clickable(role = Role.Button) {
+                                    selectedFdroidIdx = (selectedFdroidIdx + 1) % fdroidMatches.size
+                                }
+                            } else Modifier
+                        )
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = activeRepo.name,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF007AFF),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (fdroidMatches.size > 1) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = Color(0xFF007AFF),
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+                if (activeEntity.license.isNotBlank()) {
+                    Row(
+                        modifier = Modifier
+                            .height(28.dp)
+                            .clip(CircleShape)
+                            .background(pillBg)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = activeEntity.license,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = pillFg,
+                            maxLines = 1
+                        )
+                    }
+                }
+                val externalUrl = if (activeRepo.baseUrl.contains("f-droid.org", ignoreCase = true)) {
+                    "https://f-droid.org/packages/${uiState.packageName}/"
+                } else {
+                    activeRepo.baseUrl.removeSuffix("/repo")
+                }
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .clickable(role = Role.Button) {
+                            runCatching {
+                                headerContext.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(externalUrl))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                )
+                            }
+                        }
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = if (activeRepo.baseUrl.contains("f-droid.org", ignoreCase = true)) {
+                            "F-Droid"
+                        } else {
+                            stringResource(R.string.detail_source_link)
+                        },
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = pillFg,
+                        maxLines = 1
+                    )
+                    ArrowOutwardGlyph(
+                        tint = pillFg,
+                        modifier = Modifier.size(12.dp)
+                    )
+                }
+            }
+        } else if (showAppMirrorSelector || showGoToPlayButton) {
             val pillBg = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
             val pillFg = if (palette.isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1C1C1E)
             Row(
@@ -3494,6 +3685,19 @@ private fun DetailInformationSection(
     } else {
         StoreCopyLocalizer.localizedMinVersionText(uiState.minAndroidVersion)
     }
+    val requiredCompatApi = remember(uiState.minAndroidVersion, uiState.compatibilityExpanded) {
+        com.ios27.appstore.installer.root.ApkCompatibilityValidator.parseMinAndroidApiFromText(
+            uiState.minAndroidVersion.ifBlank { uiState.compatibilityExpanded }
+        )
+    }
+    val isCompatUnsupported = requiredCompatApi != null && requiredCompatApi > Build.VERSION.SDK_INT
+    val primaryDeviceAbi = remember { Build.SUPPORTED_ABIS.firstOrNull().orEmpty() }
+    val compatibilityDetailWithAbi = if (primaryDeviceAbi.isNotBlank()) {
+        val abiLine = stringResource(R.string.detail_device_abi_fmt, primaryDeviceAbi)
+        if (localizedCompatExpanded.isNotBlank()) "$localizedCompatExpanded\n$abiLine" else abiLine
+    } else {
+        localizedCompatExpanded
+    }
     val localizedPrimaryLang = StoreCopyLocalizer.localizedLanguageName(uiState.languagesSummary)
     val languagesSummaryValue = if (uiState.additionalLanguagesCount > 0) {
         stringResource(
@@ -3523,6 +3727,7 @@ private fun DetailInformationSection(
     val policyUrl = uiState.privacyPolicyUrl
     val reportProblemAnchor = rememberIosMorphMenuAnchor()
     var showReportConfirm by remember(uiState.packageName) { mutableStateOf(false) }
+    var showVersionHistory by remember(uiState.packageName) { mutableStateOf(false) }
 
     val cells = buildList<@Composable () -> Unit> {
         add {
@@ -3559,12 +3764,26 @@ private fun DetailInformationSection(
         add {
             InfoExpandableRow(
                 label = stringResource(R.string.detail_compatibility),
-                value = stringResource(R.string.detail_works_on_device),
-                expandedContent = localizedCompatExpanded,
+                value = if (isCompatUnsupported) {
+                    stringResource(R.string.detail_not_compatible)
+                } else {
+                    stringResource(R.string.detail_works_on_device)
+                },
+                expandedContent = compatibilityDetailWithAbi,
                 canExpand = true,
                 expanded = compatibilityExpanded,
                 onToggle = { compatibilityExpanded = !compatibilityExpanded },
                 palette = palette,
+                horizontalPadding = cellHPad
+            )
+        }
+        add {
+            InfoKeyValueRow(
+                label = stringResource(R.string.version_history_title),
+                value = uiState.versionName.takeIf { it.isNotBlank() }?.let { "v$it" }
+                    ?: stringResource(R.string.version_history_view_all),
+                palette = palette,
+                onClick = { showVersionHistory = true },
                 horizontalPadding = cellHPad
             )
         }
@@ -3757,6 +3976,13 @@ private fun DetailInformationSection(
         }
 
         Spacer(Modifier.height(10.dp))
+    }
+
+    if (showVersionHistory) {
+        com.ios27.appstore.ui.components.VersionHistoryDialogSheet(
+            app = uiState.appInfo,
+            onDismiss = { showVersionHistory = false }
+        )
     }
 }
 
@@ -4692,7 +4918,10 @@ private fun shareAppListing(context: Context, packageName: String, appTitle: Str
     try {
         context.startActivity(Intent.createChooser(intent, locCtx.getString(R.string.detail_share_item_cd, label)))
     } catch (_: Throwable) {
-        Toast.makeText(context, locCtx.getString(R.string.common_unable_to_share), Toast.LENGTH_SHORT).show()
+        com.ios27.appstore.ui.components.LiquidGlassNotificationManager.show(
+            message = locCtx.getString(R.string.common_unable_to_share),
+            type = com.ios27.appstore.ui.components.LiquidGlassNotificationType.Error
+        )
     }
 }
 
@@ -4732,7 +4961,10 @@ private fun openExternalUrl(context: Context, rawUrl: String) {
         context.startActivity(intent)
     } catch (_: Throwable) {
         val locCtx = AppLanguageManager.createLocalizedContext(context)
-        Toast.makeText(context, locCtx.getString(R.string.common_no_browser_link), Toast.LENGTH_SHORT).show()
+        com.ios27.appstore.ui.components.LiquidGlassNotificationManager.show(
+            message = locCtx.getString(R.string.common_no_browser_link),
+            type = com.ios27.appstore.ui.components.LiquidGlassNotificationType.Error
+        )
     }
 }
 

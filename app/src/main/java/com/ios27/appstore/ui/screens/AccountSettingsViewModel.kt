@@ -39,6 +39,7 @@ import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.installer.root.InstallerEngine
 import com.ios27.appstore.installer.root.InstallerMode
 import com.ios27.appstore.installer.root.InstallerStatus
+import com.ios27.appstore.installer.root.RootPackageInstaller
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,6 +74,9 @@ class AccountSettingsViewModel(
 
     private val _isTestingSources = MutableStateFlow(false)
     val isTestingSources: StateFlow<Boolean> = _isTestingSources.asStateFlow()
+
+    private val _downloadedApksBytes = MutableStateFlow(0L)
+    val downloadedApksBytes: StateFlow<Long> = _downloadedApksBytes.asStateFlow()
 
     private var sourceTestJob: Job? = null
     private var lastAutoSyncedAccount: String? = null
@@ -290,6 +294,10 @@ class AccountSettingsViewModel(
         SettingsRepository.setAutoUpdateAppsEnabled(appContext, enabled)
     }
 
+    fun setIncludeSideloadedUpdates(enabled: Boolean) {
+        SettingsRepository.setIncludeSideloadedUpdates(appContext, enabled)
+    }
+
     fun setShowGoToPlayButton(enabled: Boolean) {
         SettingsRepository.setShowGoToPlayButton(appContext, enabled)
     }
@@ -335,6 +343,34 @@ class AccountSettingsViewModel(
 
     fun refreshInstallerStatus() {
         InstallerEngine.refreshStatusAsync(appContext)
+    }
+
+    fun setAutoDeleteApksAfterInstall(enabled: Boolean) {
+        SettingsRepository.setAutoDeleteApksAfterInstall(appContext, enabled)
+    }
+
+    fun setMaxConcurrentDownloads(limit: Int) {
+        SettingsRepository.setMaxConcurrentDownloads(appContext, limit)
+    }
+
+    fun refreshDownloadedApksSize() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _downloadedApksBytes.value = RootPackageInstaller.calculateDownloadedApksBytes(appContext)
+        }
+    }
+
+    fun clearDownloadedApks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val freed = RootPackageInstaller.clearDownloadedApks(appContext)
+            _downloadedApksBytes.value = RootPackageInstaller.calculateDownloadedApksBytes(appContext)
+            val localizedCtx = AppLanguageManager.createLocalizedContext(appContext)
+            val msg = if (freed > 0L) {
+                localizedCtx.getString(R.string.settings_clear_downloaded_apks_toast)
+            } else {
+                localizedCtx.getString(R.string.settings_clear_downloaded_apks_empty_toast)
+            }
+            InstallManager.notifyUser(msg)
+        }
     }
 
     fun grantShizukuPermission() {

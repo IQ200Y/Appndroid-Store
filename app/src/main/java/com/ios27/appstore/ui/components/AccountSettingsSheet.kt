@@ -113,6 +113,7 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ios27.appstore.BuildConfig
 import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.remote.play.PlayAuthState
@@ -122,9 +123,11 @@ import com.ios27.appstore.data.settings.AppSettingsState
 import com.ios27.appstore.data.settings.AppVisibilityManager
 import com.ios27.appstore.data.settings.BatterySaverManager
 import com.ios27.appstore.data.settings.DownloadNetworkMode
+import com.ios27.appstore.data.settings.IgnoredUpdatesManager
 import com.ios27.appstore.data.settings.PurchasesUiState
 import com.ios27.appstore.data.settings.StoreRegionMode
 import com.ios27.appstore.data.settings.StoredPlayAccount
+import com.ios27.appstore.data.updates.StoreSelfUpdateManager
 import com.ios27.appstore.installer.root.InstallerMode
 import com.ios27.appstore.installer.root.InstallerStatus
 import com.ios27.appstore.ui.screens.AccountSettingsViewModel
@@ -143,13 +146,13 @@ internal enum class SettingsRoute(val depth: Int, val titleRes: Int) {
     Main(0, R.string.settings_account),
     LiquidGlassHub(1, R.string.settings_liquid_glass_effects),
     BatterySaver(1, R.string.battery_saver_title),
-    TabOrder(1, R.string.settings_navigation_bar_order),
     AppIcon(1, R.string.app_icon_title),
     PurchasedApps(1, R.string.settings_purchased),
     HiddenApps(1, R.string.hidden_and_muted_apps_title),
     StoreCurrency(1, R.string.settings_store_currency),
     LimitDownloadSpeed(1, R.string.settings_limit_download_speed),
     DownloadSources(1, R.string.settings_download_sources),
+    DownloadQueue(1, R.string.download_queue_title),
     Credits(1, R.string.settings_credits)
 }
 
@@ -201,6 +204,7 @@ fun AccountSettingsSheet(
     val purchasesState by viewModel.purchasesState.collectAsState()
     val authState by viewModel.authState.collectAsState()
     val installerStatus by viewModel.installerStatus.collectAsState()
+    val downloadedApksBytes by viewModel.downloadedApksBytes.collectAsState()
     val savedAccounts by viewModel.savedAccounts.collectAsState()
     val activeAccountId by viewModel.activeAccountId.collectAsState()
     val accountCountryName by viewModel.accountCountryName.collectAsState()
@@ -233,6 +237,7 @@ fun AccountSettingsSheet(
     LaunchedEffect(visible) {
         if (visible) {
             viewModel.refreshInstallerStatus()
+            viewModel.refreshDownloadedApksSize()
             settleJob?.cancel()
             dismissDragPx.snapTo(0f)
             presentation.animateTo(
@@ -462,6 +467,7 @@ fun AccountSettingsSheet(
         }
 
         val visibility by AppVisibilityManager.state.collectAsState()
+        val ignoredUpdates by IgnoredUpdatesManager.entries.collectAsState()
         val batterySaverState by BatterySaverManager.state.collectAsState()
         var hiddenAppsTab by rememberSaveable { mutableStateOf(HiddenAppsTab.HIDDEN) }
 
@@ -471,10 +477,10 @@ fun AccountSettingsSheet(
         val currencyListState = rememberLazyListState()
         val liquidGlassHubScrollState = rememberScrollState()
         val batterySaverScrollState = rememberScrollState()
-        val tabOrderScrollState = rememberScrollState()
         val appIconScrollState = rememberScrollState()
         val speedLimitScrollState = rememberScrollState()
         val downloadSourcesScrollState = rememberScrollState()
+        val downloadQueueScrollState = rememberScrollState()
         val creditsScrollState = rememberScrollState()
 
         val mainScrolled by remember {
@@ -568,18 +574,22 @@ fun AccountSettingsSheet(
                             .clickable(interactionSource = null, indication = null) {}
                             .then(if (!layout.isTablet) Modifier.nestedScroll(sheetNestedScroll) else Modifier)
                     ) { route ->
-                        val isScrolled = when (route) {
-                            SettingsRoute.Main -> mainScrolled
-                            SettingsRoute.LiquidGlassHub -> liquidGlassHubScrollState.value > 2
-                            SettingsRoute.BatterySaver -> batterySaverScrollState.value > 2
-                            SettingsRoute.TabOrder -> tabOrderScrollState.value > 2
-                            SettingsRoute.AppIcon -> appIconScrollState.value > 2
-                            SettingsRoute.PurchasedApps -> purchasedScrolled
-                            SettingsRoute.HiddenApps -> hiddenAppsScrolled
-                            SettingsRoute.StoreCurrency -> currencyScrolled
-                            SettingsRoute.LimitDownloadSpeed -> speedLimitScrollState.value > 2
-                            SettingsRoute.DownloadSources -> downloadSourcesScrollState.value > 2
-                            SettingsRoute.Credits -> creditsScrollState.value > 2
+                        val isScrolled by remember(route) {
+                            derivedStateOf {
+                                when (route) {
+                                    SettingsRoute.Main -> mainScrolled
+                                    SettingsRoute.LiquidGlassHub -> liquidGlassHubScrollState.value > 2
+                                    SettingsRoute.BatterySaver -> batterySaverScrollState.value > 2
+                                    SettingsRoute.AppIcon -> appIconScrollState.value > 2
+                                    SettingsRoute.PurchasedApps -> purchasedScrolled
+                                    SettingsRoute.HiddenApps -> hiddenAppsScrolled
+                                    SettingsRoute.StoreCurrency -> currencyScrolled
+                                    SettingsRoute.LimitDownloadSpeed -> speedLimitScrollState.value > 2
+                                    SettingsRoute.DownloadSources -> downloadSourcesScrollState.value > 2
+                                    SettingsRoute.DownloadQueue -> downloadQueueScrollState.value > 2
+                                    SettingsRoute.Credits -> creditsScrollState.value > 2
+                                }
+                            }
                         }
 
                         val trailingAction: (@Composable (com.kyant.backdrop.Backdrop) -> Unit)? = when (route) {
@@ -619,21 +629,14 @@ fun AccountSettingsSheet(
                             }
 
                             SettingsRoute.HiddenApps -> { _ ->
-                                val hasEntriesForTab = when (hiddenAppsTab) {
-                                    HiddenAppsTab.HIDDEN -> visibility.hiddenApps.isNotEmpty()
-                                    HiddenAppsTab.MUTED -> visibility.mutedApps.isNotEmpty()
-                                }
-                                if (hasEntriesForTab) {
+                                if (hiddenAppsTab == HiddenAppsTab.IGNORED && ignoredUpdates.isNotEmpty()) {
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
                                             .background(IosRed.copy(alpha = 0.14f))
                                             .clickable {
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                when (hiddenAppsTab) {
-                                                    HiddenAppsTab.HIDDEN -> AppVisibilityManager.clearAllHidden(context)
-                                                    HiddenAppsTab.MUTED -> AppVisibilityManager.clearAllMuted(context)
-                                                }
+                                                IgnoredUpdatesManager.clearAll(context)
                                             }
                                             .padding(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
@@ -642,7 +645,36 @@ fun AccountSettingsSheet(
                                             color = IosRed,
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+
+                            SettingsRoute.DownloadQueue -> { _ ->
+                                val progressMap by com.ios27.appstore.installer.root.InstallManager.progressByPackage.collectAsState()
+                                val hasFinished = remember(progressMap) {
+                                    progressMap.values.any { isFinishedQueuePhase(it.phase) }
+                                }
+                                if (hasFinished) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(IosRed.copy(alpha = 0.14f))
+                                            .clickable {
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                com.ios27.appstore.installer.root.InstallManager.clearFinishedDownloads()
+                                            }
+                                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.common_clear),
+                                            color = IosRed,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
                                 }
@@ -700,6 +732,16 @@ fun AccountSettingsSheet(
                                         onSetAutoUpdateAppsEnabled = {
                                             viewModel.setAutoUpdateAppsEnabled(it)
                                         },
+                                        onSetAutoDeleteApksAfterInstall = {
+                                            viewModel.setAutoDeleteApksAfterInstall(it)
+                                        },
+                                        downloadedApksBytes = downloadedApksBytes,
+                                        onClearDownloadedApks = {
+                                            viewModel.clearDownloadedApks()
+                                        },
+                                        onSetIncludeSideloadedUpdates = {
+                                            viewModel.setIncludeSideloadedUpdates(it)
+                                        },
                                         onSetShowGoToPlayButton = { viewModel.setShowGoToPlayButton(it) },
                                         onSetShowAppMirrorSelector = { viewModel.setShowAppMirrorSelector(it) },
                                         onSetDownloadNotificationsEnabled = {
@@ -742,6 +784,8 @@ fun AccountSettingsSheet(
                                         onUpdateNavBarConfig = { transform ->
                                             viewModel.updateNavBarConfig(transform)
                                         },
+                                        onMoveTab = { from, to -> viewModel.moveTab(from, to) },
+                                        onResetTabOrder = { viewModel.resetTabOrder() },
                                         scrollState = liquidGlassHubScrollState
                                     )
                                     val resetGlassToast = stringResource(R.string.settings_reset_glass_toast)
@@ -760,11 +804,10 @@ fun AccountSettingsSheet(
                                             showResetGlassHubConfirm = false
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             viewModel.resetAllGlassDefaults()
-                                            Toast.makeText(
-                                                context,
-                                                resetGlassToast,
-                                                Toast.LENGTH_SHORT
-                                            ).show()
+                                            LiquidGlassNotificationManager.show(
+                                                message = resetGlassToast,
+                                                type = LiquidGlassNotificationType.Success
+                                            )
                                         }
                                     )
                                 }
@@ -774,18 +817,6 @@ fun AccountSettingsSheet(
                                         topContentPadding = topContentPadding,
                                         bottomContentPadding = effectiveBottomContentPadding,
                                         scrollState = batterySaverScrollState
-                                    )
-                                }
-
-                                SettingsRoute.TabOrder -> {
-                                    TabOrderSubPage(
-                                        topContentPadding = topContentPadding,
-                                        bottomContentPadding = effectiveBottomContentPadding,
-                                        navBarConfig = settingsState.navBarConfig,
-                                        tabOrder = settingsState.tabOrder,
-                                        onMoveTab = { from, to -> viewModel.moveTab(from, to) },
-                                        onResetTabOrder = { viewModel.resetTabOrder() },
-                                        scrollState = tabOrderScrollState
                                     )
                                 }
 
@@ -870,6 +901,16 @@ fun AccountSettingsSheet(
                                     )
                                 }
 
+                                SettingsRoute.DownloadQueue -> {
+                                    DownloadQueueScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        maxConcurrentDownloads = settingsState.maxConcurrentDownloads,
+                                        onSetMaxConcurrentDownloads = { viewModel.setMaxConcurrentDownloads(it) },
+                                        scrollState = downloadQueueScrollState
+                                    )
+                                }
+
                                 SettingsRoute.Credits -> {
                                     CreditsSubPage(
                                         topContentPadding = topContentPadding,
@@ -921,6 +962,10 @@ private fun AccountSettingsMainContent(
     onSetAppLanguage: (String) -> Unit,
     onSetDownloadNetworkMode: (DownloadNetworkMode) -> Unit,
     onSetAutoUpdateAppsEnabled: (Boolean) -> Unit,
+    onSetAutoDeleteApksAfterInstall: (Boolean) -> Unit,
+    downloadedApksBytes: Long,
+    onClearDownloadedApks: () -> Unit,
+    onSetIncludeSideloadedUpdates: (Boolean) -> Unit,
     onSetShowGoToPlayButton: (Boolean) -> Unit,
     onSetShowAppMirrorSelector: (Boolean) -> Unit,
     onSetDownloadNotificationsEnabled: (Boolean) -> Unit,
@@ -1079,17 +1124,15 @@ private fun AccountSettingsMainContent(
                                 val localizedCtx = AppLanguageManager.createLocalizedContext(context)
                                 if (authState is PlayAuthState.SignedIn) {
                                     onSyncGoogleAvatar()
-                                    Toast.makeText(
-                                        localizedCtx,
-                                        localizedCtx.getString(R.string.settings_syncing_google_photo_toast),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    LiquidGlassNotificationManager.show(
+                                        message = localizedCtx.getString(R.string.settings_syncing_google_photo_toast),
+                                        type = LiquidGlassNotificationType.Info
+                                    )
                                 } else {
-                                    Toast.makeText(
-                                        localizedCtx,
-                                        localizedCtx.getString(R.string.settings_sign_in_google_first_toast),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
+                                    LiquidGlassNotificationManager.show(
+                                        message = localizedCtx.getString(R.string.settings_sign_in_google_first_toast),
+                                        type = LiquidGlassNotificationType.Warning
+                                    )
                                 }
                             },
                             onRemoveCustomPhoto = {
@@ -1408,14 +1451,6 @@ private fun AccountSettingsMainContent(
 
                 IosSettingsDivider()
 
-                IosSettingsRow(
-                    title = stringResource(R.string.settings_navigation_bar_order),
-                    showChevron = true,
-                    onClick = { onNavigate(SettingsRoute.TabOrder) }
-                )
-
-                IosSettingsDivider()
-
                 val activeAppIcon by AppIconManager.current.collectAsState()
                 val appIconContext = LocalContext.current
                 LaunchedEffect(Unit) { AppIconManager.refresh(appIconContext) }
@@ -1472,7 +1507,10 @@ private fun AccountSettingsMainContent(
                 IosSettingsDivider()
 
                 val visibilityState by AppVisibilityManager.state.collectAsState()
-                val hiddenMutedCount = visibilityState.hiddenApps.size + visibilityState.mutedApps.size
+                val ignoredUpdatesList by IgnoredUpdatesManager.entries.collectAsState()
+                val hiddenMutedCount = visibilityState.hiddenApps.size +
+                    visibilityState.mutedApps.size +
+                    ignoredUpdatesList.size
                 IosSettingsRow(
                     title = stringResource(R.string.hidden_and_muted_apps_title),
                     showChevron = true,
@@ -1499,6 +1537,40 @@ private fun AccountSettingsMainContent(
                         }
                     } else null
                 )
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { clip = false }
+                        .clickable {
+                            onSetIncludeSideloadedUpdates(!settingsState.includeSideloadedUpdates)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_include_sideloaded_updates_title),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_include_sideloaded_updates_subtitle),
+                            color = mutedColor,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    IosLiquidGlassSwitch(
+                        checked = settingsState.includeSideloadedUpdates,
+                        onCheckedChange = onSetIncludeSideloadedUpdates
+                    )
+                }
 
                 IosSettingsDivider()
 
@@ -1681,6 +1753,29 @@ private fun AccountSettingsMainContent(
 
                 IosSettingsDivider()
 
+                val progressMap by com.ios27.appstore.installer.root.InstallManager.progressByPackage.collectAsState()
+                val pausedMap by com.ios27.appstore.installer.root.InstallManager.pausedDownloads.collectAsState()
+                val activeQueueCount = remember(progressMap, pausedMap) {
+                    val activePkgs = HashSet<String>()
+                    progressMap.forEach { (pkg, prog) ->
+                        if (prog.phase == com.ios27.appstore.installer.root.InstallPhase.DOWNLOADING ||
+                            prog.phase == com.ios27.appstore.installer.root.InstallPhase.CONNECTING ||
+                            prog.phase == com.ios27.appstore.installer.root.InstallPhase.QUEUED ||
+                            prog.phase == com.ios27.appstore.installer.root.InstallPhase.PAUSED
+                        ) activePkgs += pkg
+                    }
+                    activePkgs += pausedMap.keys
+                    activePkgs.size
+                }
+                IosSettingsRow(
+                    title = stringResource(R.string.download_queue_title),
+                    trailingText = if (activeQueueCount > 0) activeQueueCount.toString() else null,
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.DownloadQueue) }
+                )
+
+                IosSettingsDivider()
+
                 val selectedDownloadNetworkLabel = when (settingsState.downloadNetworkMode) {
                     DownloadNetworkMode.ANY_NETWORK -> stringResource(R.string.settings_download_network_auto)
                     DownloadNetworkMode.WIFI_ONLY -> stringResource(R.string.settings_download_network_wifi)
@@ -1788,6 +1883,62 @@ private fun AccountSettingsMainContent(
                     modifier = Modifier
                         .fillMaxWidth()
                         .graphicsLayer { clip = false }
+                        .clickable {
+                            onSetAutoDeleteApksAfterInstall(!settingsState.autoDeleteApksAfterInstall)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_auto_delete_apks_title),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.settings_auto_delete_apks_subtitle),
+                            color = mutedColor,
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    IosLiquidGlassSwitch(
+                        checked = settingsState.autoDeleteApksAfterInstall,
+                        onCheckedChange = onSetAutoDeleteApksAfterInstall
+                    )
+                }
+
+                IosSettingsDivider()
+
+                val formattedApkCacheSize = remember(downloadedApksBytes) {
+                    when {
+                        downloadedApksBytes <= 0L -> "0 MB"
+                        downloadedApksBytes < 1024L * 1024L -> {
+                            val kb = (downloadedApksBytes / 1024L).coerceAtLeast(1L)
+                            "$kb KB"
+                        }
+                        else -> {
+                            val mb = downloadedApksBytes.toDouble() / (1024.0 * 1024.0)
+                            String.format(java.util.Locale.US, "%.1f MB", mb)
+                        }
+                    }
+                }
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_clear_downloaded_apks_title),
+                    trailingText = formattedApkCacheSize,
+                    showChevron = false,
+                    onClick = onClearDownloadedApks
+                )
+
+                IosSettingsDivider()
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { clip = false }
                         .clickable { onSetShowGoToPlayButton(!settingsState.showGoToPlayButton) }
                         .padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -1840,22 +1991,15 @@ private fun AccountSettingsMainContent(
                 trailing = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(engineBadge.tint.copy(alpha = 0.14f))
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = stringResource(engineBadge.labelRes),
-                                color = engineBadge.tint,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
+                        Text(
+                            text = stringResource(engineBadge.labelRes),
+                            color = engineBadge.tint,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
                         if (engineBadge.showGrantButton) {
                             Box(
                                 modifier = Modifier
@@ -2042,8 +2186,66 @@ private fun AccountSettingsMainContent(
             Spacer(Modifier.height(22.dp))
         }
 
+        // ---- Section 5b: Data & Backup (SAF JSON Export / Import) ----
+        item(key = "sec-backup", contentType = "settings-section") {
+            val backupScope = rememberCoroutineScope()
+            val exportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri != null) {
+                    backupScope.launch {
+                        val res = com.ios27.appstore.data.settings.StoreBackupManager.exportToUri(context, uri)
+                        val (msg, type) = when (res) {
+                            is com.ios27.appstore.data.settings.BackupOperationResult.Success ->
+                                context.getString(R.string.backup_export_success) to LiquidGlassNotificationType.Success
+                            is com.ios27.appstore.data.settings.BackupOperationResult.Error ->
+                                context.getString(R.string.backup_export_failed) to LiquidGlassNotificationType.Error
+                        }
+                        LiquidGlassNotificationManager.show(message = msg, type = type)
+                    }
+                }
+            }
+            val importLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    backupScope.launch {
+                        val res = com.ios27.appstore.data.settings.StoreBackupManager.importFromUri(context, uri)
+                        val (msg, type) = when (res) {
+                            is com.ios27.appstore.data.settings.BackupOperationResult.Success ->
+                                context.getString(R.string.backup_import_success) to LiquidGlassNotificationType.Success
+                            is com.ios27.appstore.data.settings.BackupOperationResult.Error ->
+                                context.getString(R.string.backup_import_invalid) to LiquidGlassNotificationType.Error
+                        }
+                        LiquidGlassNotificationManager.show(message = msg, type = type, durationMs = 3600L)
+                    }
+                }
+            }
+            IosSettingsSectionTitle(stringResource(R.string.backup_section_title))
+            IosSettingsCard {
+                IosSettingsRow(
+                    title = stringResource(R.string.backup_export_title),
+                    showChevron = true,
+                    onClick = {
+                        runCatching { exportLauncher.launch("appndroid-store-backup.json") }
+                    }
+                )
+                IosSettingsDivider()
+                IosSettingsRow(
+                    title = stringResource(R.string.backup_import_title),
+                    showChevron = true,
+                    onClick = {
+                        runCatching { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                    }
+                )
+            }
+            IosSettingsSectionFooter(stringResource(R.string.backup_section_footer))
+            Spacer(Modifier.height(22.dp))
+        }
+
         // ---- Section 6: About & Credits ----
         item(key = "sec-credits", contentType = "settings-section") {
+            val selfUpdateState by StoreSelfUpdateManager.state.collectAsState()
             IosSettingsSectionTitle(stringResource(R.string.settings_about))
             IosSettingsCard {
                 IosSettingsRow(
@@ -2051,6 +2253,98 @@ private fun AccountSettingsMainContent(
                     showChevron = true,
                     onClick = { onNavigate(SettingsRoute.Credits) }
                 )
+
+                IosSettingsDivider()
+
+                val pendingStoreRelease = selfUpdateState.availableRelease
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_check_store_updates),
+                    trailingText = if (selfUpdateState.isChecking) {
+                        stringResource(R.string.store_update_checking)
+                    } else null,
+                    showChevron = !selfUpdateState.isChecking,
+                    onClick = {
+                        when {
+                            selfUpdateState.isChecking -> Unit
+                            pendingStoreRelease != null -> StoreSelfUpdateManager.openUpdateCard()
+                            else -> StoreSelfUpdateManager.checkForStoreUpdateAsync(context, manual = true)
+                        }
+                    },
+                    trailingContent = when {
+                        selfUpdateState.isChecking -> {
+                            {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.store_update_checking),
+                                        color = mutedColor,
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1
+                                    )
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        color = IosBlue,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        pendingStoreRelease != null -> {
+                            {
+                                val badgeText = if (selfUpdateState.isDownloading) {
+                                    "${(selfUpdateState.downloadProgress * 100f).toInt().coerceIn(0, 100)}%"
+                                } else {
+                                    pendingStoreRelease.tagName
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(IosBlue.copy(alpha = if (isDark) 0.22f else 0.14f))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = badgeText,
+                                        color = IosBlue,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                        else -> null
+                    }
+                )
+            }
+            val feedbackMsg = selfUpdateState.feedbackMessage
+            LaunchedEffect(selfUpdateState.feedbackToken) {
+                if (selfUpdateState.feedbackToken > 0L && !feedbackMsg.isNullOrBlank()) {
+                    kotlinx.coroutines.delay(6_000L)
+                    StoreSelfUpdateManager.clearFeedback()
+                }
+            }
+            if (!feedbackMsg.isNullOrBlank()) {
+                val tint = if (selfUpdateState.feedbackIsError) IosRed else IosGreen
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(tint.copy(alpha = 0.14f))
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = feedbackMsg,
+                        color = tint,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             Spacer(Modifier.height(12.dp))
         }
@@ -2070,7 +2364,14 @@ private fun AccountSettingsMainContent(
                 maxLines = 1,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 8.dp)
+                    .clickable(
+                        interactionSource = null,
+                        indication = null
+                    ) {
+                        StoreSelfUpdateManager.checkForStoreUpdateAsync(context, manual = true)
+                    }
+                    .padding(vertical = 4.dp)
+                    .padding(bottom = 4.dp)
             )
         }
     }
@@ -2771,7 +3072,7 @@ private fun resolveDisplayAppVersion(context: Context): String {
             pm.getPackageInfo(context.packageName, 0)
         }
         info.versionName?.trim()?.takeIf { it.isNotEmpty() }
-    }.getOrNull() ?: "2.0.0"
+    }.getOrNull() ?: BuildConfig.VERSION_NAME
     val normalized = versionName.removePrefix("v").removePrefix("V")
     return "v$normalized"
 }
