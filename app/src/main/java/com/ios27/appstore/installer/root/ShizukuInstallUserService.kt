@@ -29,11 +29,18 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
     }
 
     override fun createInstallSession(installerPackage: String?): String {
-        val installer = installerPackage?.trim().orEmpty().ifEmpty { INSTALLER_VENDING }
-        if (!SAFE_TOKEN.matches(installer)) {
-            return "ERR:Invalid installer package"
+        val raw = installerPackage?.trim().orEmpty()
+        val allowDowngrade = raw.startsWith("downgrade:")
+        val installer = if (allowDowngrade) raw.removePrefix("downgrade:").trim() else raw
+        val flags = if (allowDowngrade) arrayOf("-r", "-d") else arrayOf("-r")
+        if (installer.isNotEmpty() && SAFE_TOKEN.matches(installer)) {
+            val withInstaller = runPmCommand("pm", "install-create", "-i", installer, *flags)
+            if (withInstaller.startsWith("OK:")) {
+                return withInstaller
+            }
         }
-        return runPmCommand("pm", "install-create", "-i", installer, "-r")
+        // Safe automatic fallback without -i if a device rejects the installer package flag.
+        return runPmCommand("pm", "install-create", *flags)
     }
 
     override fun writeInstallSplit(

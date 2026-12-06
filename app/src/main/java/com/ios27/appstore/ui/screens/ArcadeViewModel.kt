@@ -946,6 +946,16 @@ internal class ArcadeTabDiskStore(
         deleteLegacySnapshots()
     }
 
+    fun snapshotAgeMs(): Long = runCatching {
+        val file = storeFile
+        if (!file.exists() || !file.isFile) return Long.MAX_VALUE
+        val raw = file.readText(Charsets.UTF_8)
+        if (raw.isBlank()) return Long.MAX_VALUE
+        val root = JsonParser.parseString(raw).asJsonObject
+        val savedAt = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        if (savedAt <= 0L) Long.MAX_VALUE else (System.currentTimeMillis() - savedAt).coerceAtLeast(0L)
+    }.getOrDefault(Long.MAX_VALUE)
+
     fun load(): ArcadeCuratedUiState? = runCatching {
         deleteLegacySnapshots()
         val file = storeFile
@@ -1456,7 +1466,9 @@ internal class ArcadeViewModel(
                 .debounce(300L)
                 .collect { catalog ->
                     localCatalog = catalog
-                    if (liveState.editorsPicks.isEmpty() || _uiState.value.heroBanners.isEmpty()) {
+                    if (loadJob?.isActive != true &&
+                        (liveState.editorsPicks.isEmpty() || _uiState.value.heroBanners.isEmpty())
+                    ) {
                         recomputeAndEmit(isRefreshing = _uiState.value.isRefreshing)
                     }
                 }
@@ -1553,10 +1565,7 @@ internal class ArcadeViewModel(
         val loadId = ++activeLoadId
         loadJob = viewModelScope.launch {
             try {
-                if (!NetworkMonitor.isOnline.value) {
-                    _uiState.update { it.copy(isRefreshing = false) }
-                    return@launch
-                }
+                // Always hydrate valid disk cache FIRST (even before NetworkMonitor settles or offline).
                 if (!forceRefresh && _uiState.value.editorsApps.isEmpty()) {
                     val disk = withContext(Dispatchers.IO) { diskStore.load() }
                     if (disk != null) {
@@ -1566,6 +1575,10 @@ internal class ArcadeViewModel(
                         (repository as? PlayAppRepository)?.cacheArcadeState(resolvedDisk)
                         warmVisibleIcons(resolvedDisk)
                     }
+                }
+                if (!NetworkMonitor.isOnline.value) {
+                    _uiState.update { it.copy(isRefreshing = false) }
+                    return@launch
                 }
                 if (forceRefresh) {
                     (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = false)
@@ -1720,22 +1733,53 @@ internal class ArcadeViewModel(
                         }
                     }
                     return@launch
-                } else if (hydratedFromMemory &&
-                    _uiState.value.editorsApps.isNotEmpty() &&
+                }
+
+                val hasVisibleArcadeCache = _uiState.value.editorsApps.isNotEmpty() &&
                     _uiState.value.heroBanners.isNotEmpty()
-                ) {
-                    // Warm cache hit from repository/ViewModel: ensure icons/palettes are warm with 0ms reload
+                val diskAgeMs = withContext(Dispatchers.IO) { diskStore.snapshotAgeMs() }
+
+                // Fresh cache (< 30 min) or in-memory hit: keep visible Arcade feed 100% calm.
+                if (hasVisibleArcadeCache && (hydratedFromMemory || diskAgeMs < 30L * 60L * 1000L)) {
                     warmVisibleIcons(_uiState.value)
                     return@launch
                 }
 
-                val hasFullVisibleCache = _uiState.value.editorsApps.isNotEmpty() &&
-                    _uiState.value.sportsApps.isNotEmpty() &&
-                    _uiState.value.heroBanners.isNotEmpty()
+                if (!hasVisibleArcadeCache) {
+                    // Cold launch with empty shimmer: single-flight Wave 1 bounded by 4.5s
+                    // so Arcade renders ONCE cleanly without premature partial swaps.
+                    val remainingW1Gate = Semaphore(4)
+                    val fetchedW1 = withTimeoutOrNull(4_500L) {
+                        withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val streamD = async { remainingW1Gate.withPermit { safeGameFeed("arcade") } }
+                                val editorsD = async { remainingW1Gate.withPermit { safeGameFeed("editors_picks_games") } }
+                                val topArcadeD = async { remainingW1Gate.withPermit { safeGameFeed("top_arcade_games") } }
+                                val newFreeD = async { remainingW1Gate.withPermit { safeGameFeed("new_free_games") } }
+                                val classicsD = async { remainingW1Gate.withPermit { safeGameFeed("arcade_collection:classics") } }
+                                val actionD = async { remainingW1Gate.withPermit { safeGameFeed("category:GAME:Action") } }
+                                val puzzleD = async { remainingW1Gate.withPermit { safeGameFeed("arcade_collection:puzzle") } }
+                                val grossingD = async { remainingW1Gate.withPermit { safeGameFeed("top_grossing_games") } }
+                                val multiD = async { remainingW1Gate.withPermit { safeGameFeed("arcade_collection:multiplayer") } }
+                                val racingD = async { remainingW1Gate.withPermit { safeGameFeed("category:GAME:Racing") } }
+                                val strategyD = async { remainingW1Gate.withPermit { safeGameFeed("category:GAME:Strategy") } }
 
-                if (!hasFullVisibleCache) {
-                    // Phase 1: fast 3-RPC chart/stream slice (~1-2s cold) before heavier composite & category shelves.
-                    val fastPools = withContext(Dispatchers.IO) {
+                                Wave1Pools(
+                                    arcadeStream = streamD.await(),
+                                    editorsPicks = editorsD.await(),
+                                    topArcade = topArcadeD.await(),
+                                    newFree = newFreeD.await(),
+                                    classics = classicsD.await(),
+                                    action = actionD.await(),
+                                    puzzle = puzzleD.await(),
+                                    grossing = grossingD.await(),
+                                    multiplayer = multiD.await(),
+                                    racing = racingD.await(),
+                                    strategy = strategyD.await()
+                                )
+                            }
+                        }
+                    } ?: withContext(Dispatchers.IO) {
                         coroutineScope {
                             val grossingD = async { safeGameFeed("top_grossing_games") }
                             val streamD = async { safeGameFeed("arcade") }
@@ -1749,157 +1793,116 @@ internal class ArcadeViewModel(
                             )
                         }
                     }
-                    if (fastPools != Wave1Pools()) {
-                        lastWave1 = fastPools
-                        liveState = withContext(Dispatchers.Default) {
-                            ArcadeCurator.buildLiveState(lastWave1, lastWave2)
-                        }
-                        val fastCurated = recomputeAndEmit(isRefreshing = false)
-                        warmVisibleIcons(fastCurated)
-                    }
-
-                    // Phase 2: remaining Wave 1 editorial, collection & category feeds (including all 5 Explore Collections genres).
-                    val remainingW1Gate = Semaphore(4)
-                    val remainingW1 = withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val editorsD = async { remainingW1Gate.withPermit { safeGameFeed("editors_picks_games") } }
-                            val topArcadeD = async { remainingW1Gate.withPermit { safeGameFeed("top_arcade_games") } }
-                            val newFreeD = async { remainingW1Gate.withPermit { safeGameFeed("new_free_games") } }
-                            val classicsD = async { remainingW1Gate.withPermit { safeGameFeed("arcade_collection:classics") } }
-                            val actionD = async { remainingW1Gate.withPermit { safeGameFeed("category:GAME:Action") } }
-                            val puzzleD = async { remainingW1Gate.withPermit { safeGameFeed("arcade_collection:puzzle") } }
-                            val multiD = async { remainingW1Gate.withPermit { safeGameFeed("arcade_collection:multiplayer") } }
-                            val racingD = async { remainingW1Gate.withPermit { safeGameFeed("category:GAME:Racing") } }
-                            val strategyD = async { remainingW1Gate.withPermit { safeGameFeed("category:GAME:Strategy") } }
-
-                            lastWave1.copy(
-                                editorsPicks = editorsD.await().ifEmpty { lastWave1.editorsPicks },
-                                topArcade = topArcadeD.await().ifEmpty { lastWave1.topArcade },
-                                newFree = newFreeD.await(),
-                                classics = classicsD.await(),
-                                action = actionD.await(),
-                                puzzle = puzzleD.await(),
-                                multiplayer = multiD.await(),
-                                racing = racingD.await(),
-                                strategy = strategyD.await()
-                            )
-                        }
-                    }
-                    lastWave1 = remainingW1
+                    lastWave1 = fetchedW1
                     liveState = withContext(Dispatchers.Default) {
                         ArcadeCurator.buildLiveState(lastWave1, lastWave2)
                     }
-                    if (_uiState.value.editorsApps.isEmpty()) {
-                        val initialCurated = recomputeAndEmit(isRefreshing = false)
-                        warmVisibleIcons(initialCurated)
-                    }
-
-                    // Run lightweight 64x64 probing -> emit complete curated state ONCE -> then fetch Wave 2 gently.
-                    runEnrichmentAndPaletteWarmup(liveState, _uiState.value, emitEvenIfNoNewProbes = true)
-                    warmVisibleIcons(_uiState.value)
-
-                    val wave2Gate = Semaphore(3)
-                    val wave2 = withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val cardD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Card") } }
-                            val adventureD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Adventure") } }
-                            val sportsD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Sports") } }
-                            val familyD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Family", allowEducational = true) } }
-                            val casualD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Casual") } }
-                            val cozyD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:cozy") } }
-                            val updatedD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:updated") } }
-                            val wordD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Word") } }
-
-                            Wave2Pools(
-                                card = cardD.await(),
-                                adventure = adventureD.await(),
-                                sports = sportsD.await(),
-                                family = familyD.await(),
-                                casual = casualD.await(),
-                                cozy = cozyD.await(),
-                                updated = updatedD.await(),
-                                word = wordD.await()
-                            )
-                        }
-                    }
-                    lastWave2 = wave2
-                    liveState = withContext(Dispatchers.Default) {
-                        ArcadeCurator.buildLiveState(lastWave1, lastWave2)
-                    }
-                    recomputeAndEmit(isRefreshing = false, persistIfVerified = true)
+                    val initialCurated = recomputeAndEmit(isRefreshing = false, persistIfVerified = true)
                     hydratedFromMemory = true
-                } else {
-                    // Warm SWR path: keep full disk snapshot UI intact while silently refreshing live data.
-                    val wave1Gate = Semaphore(4)
-                    val wave1 = withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val streamD = async { wave1Gate.withPermit { safeGameFeed("arcade") } }
-                            val editorsD = async { wave1Gate.withPermit { safeGameFeed("editors_picks_games") } }
-                            val topArcadeD = async { wave1Gate.withPermit { safeGameFeed("top_arcade_games") } }
-                            val newFreeD = async { wave1Gate.withPermit { safeGameFeed("new_free_games") } }
-                            val classicsD = async { wave1Gate.withPermit { safeGameFeed("arcade_collection:classics") } }
-                            val actionD = async { wave1Gate.withPermit { safeGameFeed("category:GAME:Action") } }
-                            val puzzleD = async { wave1Gate.withPermit { safeGameFeed("arcade_collection:puzzle") } }
-                            val grossingD = async { wave1Gate.withPermit { safeGameFeed("top_grossing_games") } }
-                            val multiD = async { wave1Gate.withPermit { safeGameFeed("arcade_collection:multiplayer") } }
-                            val racingD = async { wave1Gate.withPermit { safeGameFeed("category:GAME:Racing") } }
-                            val strategyD = async { wave1Gate.withPermit { safeGameFeed("category:GAME:Strategy") } }
+                    warmVisibleIcons(initialCurated)
 
-                            Wave1Pools(
-                                arcadeStream = streamD.await(),
-                                editorsPicks = editorsD.await(),
-                                topArcade = topArcadeD.await(),
-                                newFree = newFreeD.await(),
-                                classics = classicsD.await(),
-                                action = actionD.await(),
-                                puzzle = puzzleD.await(),
-                                grossing = grossingD.await(),
-                                multiplayer = multiD.await(),
-                                racing = racingD.await(),
-                                strategy = strategyD.await()
-                            )
-                        }
-                    }
-                    if (wave1 != Wave1Pools()) {
-                        lastWave1 = wave1
-                        liveState = withContext(Dispatchers.Default) {
-                            ArcadeCurator.buildLiveState(lastWave1, lastWave2)
-                        }
-                        runEnrichmentAndPaletteWarmup(liveState, _uiState.value, emitEvenIfNoNewProbes = true)
-                    }
+                    // Quietly warm Wave 2 & palettes in background without yanking visible heroes.
+                    enrichJob = viewModelScope.launch {
+                        val wave2Gate = Semaphore(3)
+                        val wave2 = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val cardD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Card") } }
+                                val adventureD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Adventure") } }
+                                val sportsD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Sports") } }
+                                val familyD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Family", allowEducational = true) } }
+                                val casualD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Casual") } }
+                                val cozyD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:cozy") } }
+                                val updatedD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:updated") } }
+                                val wordD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Word") } }
 
-                    val wave2Gate = Semaphore(3)
-                    val wave2 = withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val cardD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Card") } }
-                            val adventureD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Adventure") } }
-                            val sportsD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Sports") } }
-                            val familyD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Family", allowEducational = true) } }
-                            val casualD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Casual") } }
-                            val cozyD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:cozy") } }
-                            val updatedD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:updated") } }
-                            val wordD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Word") } }
-
-                            Wave2Pools(
-                                card = cardD.await(),
-                                adventure = adventureD.await(),
-                                sports = sportsD.await(),
-                                family = familyD.await(),
-                                casual = casualD.await(),
-                                cozy = cozyD.await(),
-                                updated = updatedD.await(),
-                                word = wordD.await()
-                            )
+                                Wave2Pools(
+                                    card = cardD.await(),
+                                    adventure = adventureD.await(),
+                                    sports = sportsD.await(),
+                                    family = familyD.await(),
+                                    casual = casualD.await(),
+                                    cozy = cozyD.await(),
+                                    updated = updatedD.await(),
+                                    word = wordD.await()
+                                )
+                            }
                         }
-                    }
-                    if (wave2 != Wave2Pools()) {
+                        ensureActive()
                         lastWave2 = wave2
+                        liveState = withContext(Dispatchers.Default) {
+                            ArcadeCurator.buildLiveState(lastWave1, lastWave2)
+                        }
+                        recomputeAndEmit(isRefreshing = false, persistIfVerified = true, emitToUi = false)
                     }
-                    liveState = withContext(Dispatchers.Default) {
-                        ArcadeCurator.buildLiveState(lastWave1, lastWave2)
+                    return@launch
+                } else {
+                    // Stale visible cache (>= 30 min): keep visible Arcade cards untouched and refresh
+                    // quietly into disk cache for next launch or explicit pull-to-refresh.
+                    enrichJob = viewModelScope.launch {
+                        val wave1Gate = Semaphore(4)
+                        val wave1 = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val streamD = async { wave1Gate.withPermit { safeGameFeed("arcade") } }
+                                val editorsD = async { wave1Gate.withPermit { safeGameFeed("editors_picks_games") } }
+                                val topArcadeD = async { wave1Gate.withPermit { safeGameFeed("top_arcade_games") } }
+                                val newFreeD = async { wave1Gate.withPermit { safeGameFeed("new_free_games") } }
+                                val classicsD = async { wave1Gate.withPermit { safeGameFeed("arcade_collection:classics") } }
+                                val actionD = async { wave1Gate.withPermit { safeGameFeed("category:GAME:Action") } }
+                                val puzzleD = async { wave1Gate.withPermit { safeGameFeed("arcade_collection:puzzle") } }
+                                val grossingD = async { wave1Gate.withPermit { safeGameFeed("top_grossing_games") } }
+                                val multiD = async { wave1Gate.withPermit { safeGameFeed("arcade_collection:multiplayer") } }
+                                val racingD = async { wave1Gate.withPermit { safeGameFeed("category:GAME:Racing") } }
+                                val strategyD = async { wave1Gate.withPermit { safeGameFeed("category:GAME:Strategy") } }
+
+                                Wave1Pools(
+                                    arcadeStream = streamD.await(),
+                                    editorsPicks = editorsD.await(),
+                                    topArcade = topArcadeD.await(),
+                                    newFree = newFreeD.await(),
+                                    classics = classicsD.await(),
+                                    action = actionD.await(),
+                                    puzzle = puzzleD.await(),
+                                    grossing = grossingD.await(),
+                                    multiplayer = multiD.await(),
+                                    racing = racingD.await(),
+                                    strategy = strategyD.await()
+                                )
+                            }
+                        }
+                        ensureActive()
+                        if (wave1 != Wave1Pools()) lastWave1 = wave1
+                        val wave2Gate = Semaphore(3)
+                        val wave2 = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val cardD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Card") } }
+                                val adventureD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Adventure") } }
+                                val sportsD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Sports") } }
+                                val familyD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Family", allowEducational = true) } }
+                                val casualD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Casual") } }
+                                val cozyD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:cozy") } }
+                                val updatedD = async { wave2Gate.withPermit { safeGameFeed("arcade_collection:updated") } }
+                                val wordD = async { wave2Gate.withPermit { safeGameFeed("category:GAME:Word") } }
+
+                                Wave2Pools(
+                                    card = cardD.await(),
+                                    adventure = adventureD.await(),
+                                    sports = sportsD.await(),
+                                    family = familyD.await(),
+                                    casual = casualD.await(),
+                                    cozy = cozyD.await(),
+                                    updated = updatedD.await(),
+                                    word = wordD.await()
+                                )
+                            }
+                        }
+                        ensureActive()
+                        if (wave2 != Wave2Pools()) lastWave2 = wave2
+                        liveState = withContext(Dispatchers.Default) {
+                            ArcadeCurator.buildLiveState(lastWave1, lastWave2)
+                        }
+                        recomputeAndEmit(isRefreshing = false, persistIfVerified = true, emitToUi = false)
                     }
-                    recomputeAndEmit(isRefreshing = false, persistIfVerified = true)
-                    hydratedFromMemory = true
+                    return@launch
                 }
             } finally {
                 if (loadId == activeLoadId) {
@@ -2131,7 +2134,8 @@ internal class ArcadeViewModel(
 
     private suspend fun recomputeAndEmit(
         isRefreshing: Boolean,
-        persistIfVerified: Boolean = false
+        persistIfVerified: Boolean = false,
+        emitToUi: Boolean = true
     ): ArcadeCuratedUiState {
         val prevState = _uiState.value
         val gamesTabExcluded = currentGamesTabShowcasePackages()
@@ -2192,14 +2196,18 @@ internal class ArcadeViewModel(
         }
         val installed = InstalledPackageMonitor.currentInstalledVersions()
         val resolvedCurated = if (installed != null) curated.withInstallSnapshot(installed) else curated
-        _uiState.value = resolvedCurated
+        if (emitToUi) {
+            _uiState.value = resolvedCurated
+        }
         if (!isRefreshing &&
             resolvedCurated.editorsApps.isNotEmpty() &&
             resolvedCurated.spotlightGame != null &&
             resolvedCurated.featuredCarouselCards.isNotEmpty() &&
             resolvedCurated.popularShowcases.isNotEmpty()
         ) {
-            (repository as? PlayAppRepository)?.cacheArcadeState(resolvedCurated)
+            if (emitToUi) {
+                (repository as? PlayAppRepository)?.cacheArcadeState(resolvedCurated)
+            }
             val allCollectionsHaveArt = resolvedCurated.exploreCollections.isNotEmpty() &&
                 resolvedCurated.exploreCollections.all { !it.artworkUrl.isNullOrBlank() }
             if (lastWave1 != Wave1Pools() &&

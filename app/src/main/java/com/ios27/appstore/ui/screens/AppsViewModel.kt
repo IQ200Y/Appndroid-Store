@@ -514,7 +514,7 @@ internal object AppsCurator {
             return commitShelf(finalOrder)
         }
 
-        // Section 3: Essential Apps (9-12) — strictly excludes featured Hero+Events and topFree leads
+        // Section 3: Essential Apps (9-12), excluding featured Hero+Events and topFree leads
         val topFreeLead = w1.topFree.take(6).mapTo(HashSet()) { it.packageName }
         val essentialPreferred = w1.essential.filterNot {
             it.packageName in featuredEditorialPkgs || it.packageName in topFreeLead
@@ -561,7 +561,7 @@ internal object AppsCurator {
             minCount = 9
         )
 
-        // Section 8: Our Latest Finds (9) — strictly excludes featured Hero+Events
+        // Section 8: Our Latest Finds (9), excluding featured Hero+Events
         val latestFinds = pickShelf(
             primary = w1.latestFinds,
             secondary = w1.homeStream,
@@ -588,7 +588,7 @@ internal object AppsCurator {
             allowPaidMix = true
         )
 
-        // Section 11: Popular Apps (9 mainstream apps) — strictly excludes featured Hero+Events
+        // Section 11: Popular Apps (9 mainstream apps), excluding featured Hero+Events
         val popular = pickShelf(
             primary = w2.popular,
             secondary = w1.topFree,
@@ -1683,6 +1683,7 @@ internal class AppsViewModel(
     private var shownHeroPkgs: List<String> = emptyList()
     private var shownEventPkgs: List<String> = emptyList()
     private var lastDiskDaySeed: Long = daySeed
+    private var lastDiskSavedAtMs: Long = 0L
     private var hydratedFromMemory: Boolean = false
 
     private val _uiState = MutableStateFlow(initInitialState())
@@ -1757,6 +1758,7 @@ internal class AppsViewModel(
         enrichJob?.cancel()
         activeFetchJob?.cancel()
         hydratedFromMemory = false
+        lastDiskSavedAtMs = 0L
         wave1 = AppsWave1Pools()
         wave2 = AppsWave2Pools()
         localCatalog = emptyList()
@@ -1801,6 +1803,7 @@ internal class AppsViewModel(
 
     private suspend fun hydrateEditorialFromDiskCache() {
         val loaded = withContext(Dispatchers.IO) { diskStore.load() } ?: return
+        lastDiskSavedAtMs = loaded.savedAtMs
         matchedApplePool = loaded.matchedEditorial
         lastDiskDaySeed = loaded.lastDaySeed
         shownHeroPkgs = loaded.shownHeroPkgs
@@ -1888,7 +1891,7 @@ internal class AppsViewModel(
                 .debounce(300L)
                 .collect { catalog ->
                     localCatalog = catalog
-                    if (_uiState.value.essentialApps.isEmpty()) {
+                    if (loadJob?.isActive != true && _uiState.value.essentialApps.isEmpty()) {
                         recomputeAndEmit(isRefreshing = _uiState.value.isRefreshing)
                     }
                 }
@@ -1906,12 +1909,13 @@ internal class AppsViewModel(
         val loadId = ++activeLoadId
         loadJob = viewModelScope.launch {
             try {
+                // Always hydrate valid disk cache FIRST (even before NetworkMonitor settles or offline).
+                if (!forceRefresh && (_uiState.value.heroes.isEmpty() || _uiState.value.essentialApps.isEmpty())) {
+                    hydrateEditorialFromDiskCache()
+                }
                 if (!NetworkMonitor.isOnline.value) {
                     _uiState.update { it.copy(isRefreshing = false, isHeroLoading = false) }
                     return@launch
-                }
-                if (!forceRefresh && (_uiState.value.heroes.isEmpty() || _uiState.value.essentialApps.isEmpty())) {
-                    hydrateEditorialFromDiskCache()
                 }
                 if (forceRefresh) {
                     (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = false)
@@ -2119,253 +2123,113 @@ internal class AppsViewModel(
                         runPaletteAndFallbackWarmup(finalCurated)
                     }
                     return@launch
-                } else if (hydratedFromMemory &&
-                    _uiState.value.essentialApps.isNotEmpty() &&
-                    _uiState.value.heroes.isNotEmpty()
-                ) {
-                    warmVisibleIcons(_uiState.value)
-                    return@launch
                 }
 
                 val existingVisibleState = _uiState.value
-                val hasFullVisibleCache = existingVisibleState.essentialApps.isNotEmpty() &&
-                    existingVisibleState.freshlyUpdatedApps.isNotEmpty() &&
+                val hasVisibleAppsContent = existingVisibleState.essentialApps.isNotEmpty() &&
                     existingVisibleState.heroes.isNotEmpty()
+                val cacheAgeMs = if (lastDiskSavedAtMs > 0L) {
+                    (System.currentTimeMillis() - lastDiskSavedAtMs).coerceAtLeast(0L)
+                } else {
+                    Long.MAX_VALUE
+                }
+
+                // Fresh cache (< 30 min) or in-memory hit: keep visible feed 100% calm (zero rug-pull).
+                if (hasVisibleAppsContent && (hydratedFromMemory || cacheAgeMs < FEED_CACHE_TTL_MS)) {
+                    warmVisibleIcons(existingVisibleState)
+                    return@launch
+                }
 
                 val playRepo = repository as? PlayAppRepository
 
-                if (!hasFullVisibleCache) {
-                    // Launch pure Apple HTTP fetch immediately in parallel with fast Play RPCs (no playIo contention).
-                    val appleRawJob = async(Dispatchers.IO) {
-                        try {
-                            appleSource.fetchFeed(false)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
-                            AppleEditorialFeed()
-                        }
+                if (!hasVisibleAppsContent) {
+                    // Cold launch with empty shimmer: single-flight parallel Wave 1 + Apple editorial
+                    // bounded by 4.5s so Apps renders cleanly in a single pass.
+                    val fetchSupervisor = SupervisorJob(viewModelScope.coroutineContext[Job])
+                    activeFetchJob = fetchSupervisor
+                    val fetchScope = CoroutineScope(viewModelScope.coroutineContext + fetchSupervisor)
+
+                    val essentialRef = AtomicReference<List<AppInfo>?>(null)
+                    val topFreeRef = AtomicReference<List<AppInfo>?>(null)
+                    val missedRef = AtomicReference<List<AppInfo>?>(null)
+                    val latestRef = AtomicReference<List<AppInfo>?>(null)
+                    val editorsRef = AtomicReference<List<AppInfo>?>(null)
+                    val homeRef = AtomicReference<List<AppInfo>?>(null)
+                    val freshMatchedRef = AtomicReference<MatchedAppleEditorial?>(null)
+
+                    val wave1Gate = Semaphore(6)
+                    val essentialD = fetchScope.async(Dispatchers.IO) {
+                        wave1Gate.withPermit { safeAppFeed("apps_shelf:essential") }.also { if (it.isNotEmpty()) essentialRef.set(it) }
                     }
-
-                    // Phase 1: fast 2-RPC non-composite feeds (`top_free`, `today`) = ~0.8-1.5s!
-                    val fastPools = withContext(Dispatchers.IO) {
-                        coroutineScope {
-                            val topFreeD = async { safeAppFeed("top_free") }
-                            val homeD = async { safeAppFeed("today") }
-                            AppsWave1Pools(
-                                topFree = topFreeD.await(),
-                                homeStream = homeD.await()
-                            )
-                        }
+                    val topFreeD = fetchScope.async(Dispatchers.IO) {
+                        wave1Gate.withPermit { safeAppFeed("top_free") }.also { if (it.isNotEmpty()) topFreeRef.set(it) }
                     }
-                    if (fastPools != AppsWave1Pools()) {
-                        wave1 = AppsWave1Pools(
-                            essential = wave1.essential,
-                            topFree = fastPools.topFree.ifEmpty { wave1.topFree },
-                            missed = wave1.missed,
-                            latestFinds = wave1.latestFinds,
-                            editorsChoice = wave1.editorsChoice,
-                            homeStream = fastPools.homeStream.ifEmpty { wave1.homeStream }
-                        )
+                    val missedD = fetchScope.async(Dispatchers.IO) {
+                        wave1Gate.withPermit { safeAppFeed("apps_shelf:missed") }.also { if (it.isNotEmpty()) missedRef.set(it) }
                     }
-
-                    // Populate quick verified landscape artwork for up to 5 showcase candidates if Apple hasn't already landed.
-                    if (_uiState.value.heroes.isEmpty() && verifiedLandscapePhotoMap.size < 5) {
-                        val quickCandidates = (wave1.topFree + wave1.homeStream + wave1.essential + wave1.editorsChoice)
-                            .asSequence()
-                            .filter {
-                                isNonGameAppEligible(it) && (
-                                    !it.featureGraphicUrl.isNullOrBlank() ||
-                                        !it.featuredImageUrl.isNullOrBlank() ||
-                                        it.screenshots.isNotEmpty()
-                                    )
-                            }
-                            .distinctBy { it.packageName }
-                            .take(8)
-                            .toList()
-                        val quickPatch = withTimeoutOrNull(1200L) {
-                            withContext(Dispatchers.IO) {
-                                coroutineScope {
-                                    quickCandidates.map { app ->
-                                        async {
-                                            val clean = ArtworkMediaMetrics.verifyCleanEditorialArt(
-                                                context = appContext,
-                                                app = app
-                                            )?.url
-                                            app.packageName to clean
-                                        }
-                                    }.awaitAll().mapNotNull { (pkg, url) -> url?.let { pkg to it } }.toMap()
-                                }
-                            }
-                        }.orEmpty()
-                        if (quickPatch.isNotEmpty()) {
-                            verifiedLandscapePhotoMap = verifiedLandscapePhotoMap + quickPatch
-                        }
+                    val latestD = fetchScope.async(Dispatchers.IO) {
+                        wave1Gate.withPermit { safeAppFeed("apps_shelf:latest_finds") }.also { if (it.isNotEmpty()) latestRef.set(it) }
                     }
-
-                    val fastCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = true)
-                    warmVisibleIcons(fastCurated)
-                    persistEditorialSnapshot(fastCurated)
-
-                    // Phase 2: launch composite Wave 1 shelves and Apple cross-matching concurrently;
-                    // emit whichever completes first immediately via Channel.
-                    val readyChannel = Channel<String>(Channel.UNLIMITED)
-                    val compositeW1Job = async(Dispatchers.IO) {
-                        try {
-                            val gate = Semaphore(4)
-                            coroutineScope {
-                                val essentialD = async { gate.withPermit { safeAppFeed("apps_shelf:essential") } }
-                                val missedD = async { gate.withPermit { safeAppFeed("apps_shelf:missed") } }
-                                val latestD = async { gate.withPermit { safeAppFeed("apps_shelf:latest_finds") } }
-                                val editorsD = async { gate.withPermit { safeAppFeed("apps_shelf:editors_choice") } }
-
-                                AppsWave1Pools(
-                                    essential = essentialD.await(),
-                                    topFree = wave1.topFree,
-                                    missed = missedD.await(),
-                                    latestFinds = latestD.await(),
-                                    editorsChoice = editorsD.await(),
-                                    homeStream = wave1.homeStream
+                    val editorsD = fetchScope.async(Dispatchers.IO) {
+                        wave1Gate.withPermit { safeAppFeed("apps_shelf:editors_choice") }.also { if (it.isNotEmpty()) editorsRef.set(it) }
+                    }
+                    val homeD = fetchScope.async(Dispatchers.IO) {
+                        wave1Gate.withPermit { safeAppFeed("today") }.also { if (it.isNotEmpty()) homeRef.set(it) }
+                    }
+                    val editorialD = fetchScope.async(Dispatchers.IO) {
+                        val fetchedFeed = runCatching { appleSource.fetchFeed(false) }
+                            .getOrDefault(AppleEditorialFeed())
+                        appleFeed = fetchedFeed
+                        if (!fetchedFeed.heroes.isEmpty() || !fetchedFeed.events.isEmpty()) {
+                            withTimeoutOrNull(900L) { topFreeD.await() }
+                            val poolSnapshot = (
+                                essentialRef.get().orEmpty() + topFreeRef.get().orEmpty() +
+                                    homeRef.get().orEmpty() + editorsRef.get().orEmpty() + localCatalog
                                 )
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
-                            wave1
-                        } finally {
-                            readyChannel.trySend("compositeW1")
-                        }
-                    }
-
-                    val editorialJob = async(Dispatchers.IO) {
-                        try {
-                            val fetchedFeed = appleRawJob.await()
-                            appleFeed = fetchedFeed
-                            if (!fetchedFeed.heroes.isEmpty() || !fetchedFeed.events.isEmpty()) {
-                                val poolSnapshot = (wave1.essential + wave1.topFree + wave1.missed +
-                                    wave1.latestFinds + wave1.editorsChoice + wave1.homeStream +
-                                    localCatalog)
-                                    .filter { isNonGameAppEligible(it) }
-                                    .distinctBy { it.packageName }
+                                .filter { isNonGameAppEligible(it) }
+                                .distinctBy { it.packageName }
+                            runCatching {
                                 crossMatcher.resolveAll(
                                     feed = fetchedFeed,
                                     existingPool = poolSnapshot,
                                     searchPlay = { query -> playRepo?.searchPlayAppsForCrossMatch(query).orEmpty() },
                                     lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) }
                                 )
-                            } else {
-                                MatchedAppleEditorial()
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
-                            MatchedAppleEditorial()
-                        } finally {
-                            readyChannel.trySend("editorial")
-                        }
-                    }
-
-                    repeat(2) {
-                        when (readyChannel.receive()) {
-                            "compositeW1" -> {
-                                val w1Full = compositeW1Job.await()
-                                if (w1Full != AppsWave1Pools()) {
-                                    wave1 = wave1.copy(
-                                        essential = w1Full.essential.ifEmpty { wave1.essential },
-                                        missed = w1Full.missed.ifEmpty { wave1.missed },
-                                        latestFinds = w1Full.latestFinds.ifEmpty { wave1.latestFinds },
-                                        editorsChoice = w1Full.editorsChoice.ifEmpty { wave1.editorsChoice }
-                                    )
-                                    val w1Curated = recomputeAndEmit(isRefreshing = false)
-                                    warmVisibleIcons(w1Curated)
-                                    persistEditorialSnapshot(w1Curated)
-                                }
-                            }
-                            "editorial" -> {
-                                val freshMatched = editorialJob.await()
-                                if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
-                                    val mergedPool = AppsCurator.mergeMatchedPools(freshMatched, matchedApplePool)
-                                    matchedApplePool = mergedPool
-
-                                    val shouldRotate = lastDiskDaySeed != daySeed
-                                    val rotated = AppsCurator.rotateAppleEditorialPool(
-                                        pool = mergedPool,
-                                        daySeed = daySeed,
-                                        forceRotateUnshown = shouldRotate,
-                                        previousShownHeroPkgs = shownHeroPkgs,
-                                        previousShownEventPkgs = shownEventPkgs
-                                    )
-                                    activeAppleEditorial = rotated.rotatedEditorial
-                                    shownHeroPkgs = rotated.nextShownHeroPkgs
-                                    shownEventPkgs = rotated.nextShownEventPkgs
-                                    lastDiskDaySeed = daySeed
-
-                                    val editorialCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false)
-                                    warmVisibleIcons(editorialCurated)
-                                    persistEditorialSnapshot(editorialCurated)
-                                } else {
-                                    recomputeAndEmit(isRefreshing = false, isHeroLoading = false)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Warm SWR path: keep full disk snapshot UI intact while refreshing live data in background.
-                    val editorialJob = async(Dispatchers.IO) {
-                        val fetchedFeed = runCatching { appleSource.fetchFeed(false) }
-                            .getOrDefault(AppleEditorialFeed())
-                        appleFeed = fetchedFeed
-                        if (!fetchedFeed.heroes.isEmpty() || !fetchedFeed.events.isEmpty()) {
-                            val poolSnapshot = (wave1.essential + wave1.topFree + wave1.missed +
-                                wave1.latestFinds + wave1.editorsChoice + wave1.homeStream +
-                                wave2.freshlyUpdated + wave2.popular + wave2.aiApps +
-                                wave2.popCulture + wave2.betterDay + wave2.fitness + localCatalog)
-                                .filter { isNonGameAppEligible(it) }
-                                .distinctBy { it.packageName }
-                            crossMatcher.resolveAll(
-                                feed = fetchedFeed,
-                                existingPool = poolSnapshot,
-                                searchPlay = { query -> playRepo?.searchPlayAppsForCrossMatch(query).orEmpty() },
-                                lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) }
-                            )
+                            }.getOrDefault(MatchedAppleEditorial()).also { freshMatchedRef.set(it) }
                         } else {
-                            MatchedAppleEditorial()
+                            MatchedAppleEditorial().also { freshMatchedRef.set(it) }
                         }
                     }
 
-                    val wave1Gate = Semaphore(6)
-                    val w1Result = withContext(Dispatchers.IO) {
+                    withTimeoutOrNull(COLD_LOAD_BUDGET_MS) {
                         coroutineScope {
-                            val essentialD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:essential") } }
-                            val topFreeD = async { wave1Gate.withPermit { safeAppFeed("top_free") } }
-                            val missedD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:missed") } }
-                            val latestD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:latest_finds") } }
-                            val editorsD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:editors_choice") } }
-                            val homeD = async { wave1Gate.withPermit { safeAppFeed("today") } }
-
-                            AppsWave1Pools(
-                                essential = essentialD.await(),
-                                topFree = topFreeD.await(),
-                                missed = missedD.await(),
-                                latestFinds = latestD.await(),
-                                editorsChoice = editorsD.await(),
-                                homeStream = homeD.await()
-                            )
+                            launch { essentialD.await() }
+                            launch { topFreeD.await() }
+                            launch { missedD.await() }
+                            launch { latestD.await() }
+                            launch { editorsD.await() }
+                            launch { homeD.await() }
+                            launch { editorialD.await() }
                         }
                     }
-                    if (w1Result != AppsWave1Pools()) {
-                        wave1 = w1Result
-                    }
 
-                    val freshMatched = editorialJob.await()
-                    if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
+                    wave1 = AppsWave1Pools(
+                        essential = essentialRef.get() ?: wave1.essential,
+                        topFree = topFreeRef.get() ?: wave1.topFree,
+                        missed = missedRef.get() ?: wave1.missed,
+                        latestFinds = latestRef.get() ?: wave1.latestFinds,
+                        editorsChoice = editorsRef.get() ?: wave1.editorsChoice,
+                        homeStream = homeRef.get() ?: wave1.homeStream
+                    )
+
+                    val freshMatched = freshMatchedRef.get()
+                    if (freshMatched != null && (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty())) {
                         val mergedPool = AppsCurator.mergeMatchedPools(freshMatched, matchedApplePool)
                         matchedApplePool = mergedPool
-
-                        val shouldRotate = lastDiskDaySeed != daySeed
                         val rotated = AppsCurator.rotateAppleEditorialPool(
                             pool = mergedPool,
                             daySeed = daySeed,
-                            forceRotateUnshown = shouldRotate,
+                            forceRotateUnshown = lastDiskDaySeed != daySeed,
                             previousShownHeroPkgs = shownHeroPkgs,
                             previousShownEventPkgs = shownEventPkgs
                         )
@@ -2374,35 +2238,160 @@ internal class AppsViewModel(
                         shownEventPkgs = rotated.nextShownEventPkgs
                         lastDiskDaySeed = daySeed
                     }
-                }
 
-                delay(40L)
-                val wave2Gate = Semaphore(4)
-                wave2 = withContext(Dispatchers.IO) {
-                    coroutineScope {
-                        val freshD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:freshly_updated") } }
-                        val popD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:popular") } }
-                        val aiD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:ai_apps") } }
-                        val cultD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:pop_culture") } }
-                        val dayD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:better_day") } }
-                        val fitD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:fitness") } }
+                    val initialCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false)
+                    hydratedFromMemory = true
+                    warmVisibleIcons(initialCurated)
+                    persistEditorialSnapshot(initialCurated)
 
-                        AppsWave2Pools(
-                            freshlyUpdated = freshD.await(),
-                            popular = popD.await(),
-                            aiApps = aiD.await(),
-                            popCulture = cultD.await(),
-                            betterDay = dayD.await(),
-                            fitness = fitD.await()
+                    // Quietly finish Wave 2 / any slow Wave 1 fetches into disk cache ONLY
+                    // (never yank the already-rendered Apps feed out from under the user).
+                    enrichJob = viewModelScope.launch {
+                        val bgEssential = if (essentialRef.get() == null) runCatching { essentialD.await() }.getOrNull() else null
+                        val bgTopFree = if (topFreeRef.get() == null) runCatching { topFreeD.await() }.getOrNull() else null
+                        val bgMissed = if (missedRef.get() == null) runCatching { missedD.await() }.getOrNull() else null
+                        val bgLatest = if (latestRef.get() == null) runCatching { latestD.await() }.getOrNull() else null
+                        val bgEditors = if (editorsRef.get() == null) runCatching { editorsD.await() }.getOrNull() else null
+                        val bgHome = if (homeRef.get() == null) runCatching { homeD.await() }.getOrNull() else null
+                        ensureActive()
+
+                        wave1 = AppsWave1Pools(
+                            essential = bgEssential?.takeIf { it.isNotEmpty() } ?: wave1.essential,
+                            topFree = bgTopFree?.takeIf { it.isNotEmpty() } ?: wave1.topFree,
+                            missed = bgMissed?.takeIf { it.isNotEmpty() } ?: wave1.missed,
+                            latestFinds = bgLatest?.takeIf { it.isNotEmpty() } ?: wave1.latestFinds,
+                            editorsChoice = bgEditors?.takeIf { it.isNotEmpty() } ?: wave1.editorsChoice,
+                            homeStream = bgHome?.takeIf { it.isNotEmpty() } ?: wave1.homeStream
                         )
-                    }
-                }
+                        if (freshMatchedRef.get() == null) {
+                            val bgMatched = runCatching { editorialD.await() }.getOrNull()
+                            ensureActive()
+                            if (bgMatched != null && (bgMatched.heroes.isNotEmpty() || bgMatched.events.isNotEmpty())) {
+                                val mergedPool = AppsCurator.mergeMatchedPools(bgMatched, matchedApplePool)
+                                matchedApplePool = mergedPool
+                                activeAppleEditorial = mergedPool
+                            }
+                        }
 
-                val finalCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false)
-                hydratedFromMemory = true
-                warmVisibleIcons(finalCurated)
-                persistEditorialSnapshot(finalCurated)
-                launchPaletteAndFallbackWarmup(finalCurated)
+                        val wave2Gate = Semaphore(4)
+                        wave2 = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val freshD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:freshly_updated") } }
+                                val popD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:popular") } }
+                                val aiD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:ai_apps") } }
+                                val cultD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:pop_culture") } }
+                                val dayD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:better_day") } }
+                                val fitD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:fitness") } }
+
+                                AppsWave2Pools(
+                                    freshlyUpdated = freshD.await().ifEmpty { wave2.freshlyUpdated },
+                                    popular = popD.await().ifEmpty { wave2.popular },
+                                    aiApps = aiD.await().ifEmpty { wave2.aiApps },
+                                    popCulture = cultD.await().ifEmpty { wave2.popCulture },
+                                    betterDay = dayD.await().ifEmpty { wave2.betterDay },
+                                    fitness = fitD.await().ifEmpty { wave2.fitness }
+                                )
+                            }
+                        }
+                        val quietCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false, emitToUi = false)
+                        persistEditorialSnapshot(quietCurated)
+                        warmPaletteFor(initialCurated)
+                    }
+                    return@launch
+                } else {
+                    // Stale visible cache (>= 30 min): keep visible cards untouched and refresh
+                    // quietly into disk cache for next launch or explicit pull-to-refresh.
+                    enrichJob = viewModelScope.launch {
+                        val editorialJob = async(Dispatchers.IO) {
+                            val fetchedFeed = runCatching { appleSource.fetchFeed(false) }
+                                .getOrDefault(AppleEditorialFeed())
+                            appleFeed = fetchedFeed
+                            if (!fetchedFeed.heroes.isEmpty() || !fetchedFeed.events.isEmpty()) {
+                                val poolSnapshot = (wave1.essential + wave1.topFree + wave1.missed +
+                                    wave1.latestFinds + wave1.editorsChoice + wave1.homeStream +
+                                    wave2.freshlyUpdated + wave2.popular + wave2.aiApps +
+                                    wave2.popCulture + wave2.betterDay + wave2.fitness + localCatalog)
+                                    .filter { isNonGameAppEligible(it) }
+                                    .distinctBy { it.packageName }
+                                runCatching {
+                                    crossMatcher.resolveAll(
+                                        feed = fetchedFeed,
+                                        existingPool = poolSnapshot,
+                                        searchPlay = { query -> playRepo?.searchPlayAppsForCrossMatch(query).orEmpty() },
+                                        lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) }
+                                    )
+                                }.getOrDefault(MatchedAppleEditorial())
+                            } else {
+                                MatchedAppleEditorial()
+                            }
+                        }
+
+                        val wave1Gate = Semaphore(6)
+                        val w1Result = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val essentialD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:essential") } }
+                                val topFreeD = async { wave1Gate.withPermit { safeAppFeed("top_free") } }
+                                val missedD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:missed") } }
+                                val latestD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:latest_finds") } }
+                                val editorsD = async { wave1Gate.withPermit { safeAppFeed("apps_shelf:editors_choice") } }
+                                val homeD = async { wave1Gate.withPermit { safeAppFeed("today") } }
+
+                                AppsWave1Pools(
+                                    essential = essentialD.await(),
+                                    topFree = topFreeD.await(),
+                                    missed = missedD.await(),
+                                    latestFinds = latestD.await(),
+                                    editorsChoice = editorsD.await(),
+                                    homeStream = homeD.await()
+                                )
+                            }
+                        }
+                        ensureActive()
+                        if (w1Result != AppsWave1Pools()) {
+                            wave1 = w1Result
+                        }
+                        val freshMatched = editorialJob.await()
+                        ensureActive()
+                        if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
+                            val mergedPool = AppsCurator.mergeMatchedPools(freshMatched, matchedApplePool)
+                            matchedApplePool = mergedPool
+                            val rotated = AppsCurator.rotateAppleEditorialPool(
+                                pool = mergedPool,
+                                daySeed = daySeed,
+                                forceRotateUnshown = lastDiskDaySeed != daySeed,
+                                previousShownHeroPkgs = shownHeroPkgs,
+                                previousShownEventPkgs = shownEventPkgs
+                            )
+                            activeAppleEditorial = rotated.rotatedEditorial
+                            shownHeroPkgs = rotated.nextShownHeroPkgs
+                            shownEventPkgs = rotated.nextShownEventPkgs
+                            lastDiskDaySeed = daySeed
+                        }
+                        val wave2Gate = Semaphore(4)
+                        wave2 = withContext(Dispatchers.IO) {
+                            coroutineScope {
+                                val freshD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:freshly_updated") } }
+                                val popD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:popular") } }
+                                val aiD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:ai_apps") } }
+                                val cultD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:pop_culture") } }
+                                val dayD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:better_day") } }
+                                val fitD = async { wave2Gate.withPermit { safeAppFeed("apps_shelf:fitness") } }
+
+                                AppsWave2Pools(
+                                    freshlyUpdated = freshD.await().ifEmpty { wave2.freshlyUpdated },
+                                    popular = popD.await().ifEmpty { wave2.popular },
+                                    aiApps = aiD.await().ifEmpty { wave2.aiApps },
+                                    popCulture = cultD.await().ifEmpty { wave2.popCulture },
+                                    betterDay = dayD.await().ifEmpty { wave2.betterDay },
+                                    fitness = fitD.await().ifEmpty { wave2.fitness }
+                                )
+                            }
+                        }
+                        val quietCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false, emitToUi = false)
+                        persistEditorialSnapshot(quietCurated)
+                    }
+                    return@launch
+                }
             } finally {
                 if (loadId == activeLoadId) {
                     _uiState.update { state ->
@@ -2502,10 +2491,12 @@ internal class AppsViewModel(
         ) {
             return
         }
+        val nowMs = System.currentTimeMillis()
+        lastDiskSavedAtMs = nowMs
         withContext(Dispatchers.IO) {
             diskStore.save(
                 AppsEditorialDiskStore.Snapshot(
-                    savedAtMs = System.currentTimeMillis(),
+                    savedAtMs = nowMs,
                     lastDaySeed = daySeed,
                     shownHeroPkgs = shownHeroPkgs,
                     shownEventPkgs = shownEventPkgs,
@@ -2540,7 +2531,8 @@ internal class AppsViewModel(
 
     private suspend fun recomputeAndEmit(
         isRefreshing: Boolean,
-        isHeroLoading: Boolean = _uiState.value.isHeroLoading
+        isHeroLoading: Boolean = _uiState.value.isHeroLoading,
+        emitToUi: Boolean = true
     ): AppsCuratedUiState {
         val prevState = _uiState.value
         val curatedRaw = withContext(Dispatchers.Default) {
@@ -2594,9 +2586,11 @@ internal class AppsViewModel(
         if (installed != null) {
             curated = curated.withInstallSnapshot(installed)
         }
-        _uiState.value = curated
-        if (!isRefreshing && curated.essentialApps.isNotEmpty()) {
-            (repository as? PlayAppRepository)?.cacheAppsState(curated)
+        if (emitToUi) {
+            _uiState.value = curated
+            if (!isRefreshing && curated.essentialApps.isNotEmpty()) {
+                (repository as? PlayAppRepository)?.cacheAppsState(curated)
+            }
         }
         return curated
     }
@@ -2681,6 +2675,8 @@ internal class AppsViewModel(
 
     companion object {
         private const val REFRESH_BUDGET_MS = 3_800L
+        private const val COLD_LOAD_BUDGET_MS = 4_500L
+        private const val FEED_CACHE_TTL_MS = 30L * 60L * 1000L
 
         fun factory(
             application: Application,

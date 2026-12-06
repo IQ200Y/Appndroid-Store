@@ -60,11 +60,34 @@ object RootPackageInstaller {
 
     /** Pure-JVM-testable implementation of [collectApkFiles] parameterized on [cacheDir]. */
     internal fun collectApkFilesInto(cacheDir: File, source: File): List<File> {
-        if (!source.exists()) throw IOException("File not found: ${source.absolutePath}")
-        // A plain APK is itself a ZIP archive, so the PK magic check alone would
-        // misclassify it as a split bundle. The extension is authoritative.
-        if (source.name.endsWith(".apk", ignoreCase = true)) return listOf(source)
-        if (!isZip(source)) return listOf(source)
+        if (!source.exists() || source.length() <= 0L) {
+            throw IOException("File not found or empty: ${source.absolutePath}")
+        }
+        if (!isZip(source)) {
+            throw IOException("Downloaded file is not a valid APK or bundle archive")
+        }
+
+        // Inspect actual ZIP contents rather than trusting the filename extension alone:
+        // mirrors sometimes serve .xapk/.apks/.apkm split bundles under a .apk filename.
+        var hasRootManifest = false
+        var hasNestedApks = false
+        ZipFile(source).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                if (entry.name == "AndroidManifest.xml") {
+                    hasRootManifest = true
+                } else if (entry.name.endsWith(".apk", ignoreCase = true)) {
+                    hasNestedApks = true
+                }
+                if (hasRootManifest) break
+            }
+        }
+        if (hasRootManifest) return listOf(source)
+        if (!hasNestedApks) {
+            throw IOException("Archive contains neither AndroidManifest.xml nor split APK entries")
+        }
 
         val outDir = File(
             cacheDir,
@@ -82,8 +105,14 @@ object RootPackageInstaller {
             if (entries.isEmpty()) throw IOException("Bundle contains no *.apk entries")
 
             entries.sortedWith(
-                compareBy<ZipEntry> { it.name.contains("config.", ignoreCase = true) }
-                    .thenBy { it.name.lowercase() }
+                compareBy<ZipEntry> { entry ->
+                    val leaf = entry.name.substringAfterLast('/').substringAfterLast('\\').lowercase()
+                    when {
+                        leaf == "base.apk" -> 0
+                        !leaf.contains("config.") && !leaf.startsWith("split_") -> 1
+                        else -> 2
+                    }
+                }.thenBy { it.name.lowercase() }
             ).forEachIndexed { index, entry ->
                 val baseSegment = entry.name.substringAfterLast('/').substringAfterLast('\\')
                 var name = sanitizeName(baseSegment)
@@ -117,8 +146,9 @@ object RootPackageInstaller {
         context: Context,
         packageName: String,
         apkFiles: List<File>,
+        allowDowngrade: Boolean = false,
         onProgress: (Float) -> Unit = {}
-    ): InstallSubmission = InstallerEngine.install(context, packageName, apkFiles, onProgress)
+    ): InstallSubmission = InstallerEngine.install(context, packageName, apkFiles, allowDowngrade, onProgress)
 
     /**
      * Uninstalls [packageName] via [InstallerEngine]. Asynchronous Standard
@@ -187,6 +217,62 @@ object RootPackageInstaller {
                 }
             }
         }
+    }
+
+    /** Returns total disk bytes occupied by cached/downloaded APK and bundle files. */
+    fun calculateDownloadedApksBytes(context: Context): Long {
+        val cacheDir = context.applicationContext.cacheDir ?: return 0L
+        var total = 0L
+        for (dirName in listOf("play_downloads", "installer_bundles", "store_updates")) {
+            val dir = File(cacheDir, dirName)
+            if (dir.exists()) {
+                dir.walkTopDown().forEach { f ->
+                    if (f.isFile) total += f.length().coerceAtLeast(0L)
+                }
+            }
+        }
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && isDownloadedPackageFile(f.name)) {
+                total += f.length().coerceAtLeast(0L)
+            }
+        }
+        return total
+    }
+
+    /** Deletes cached/downloaded APK and bundle files off the main thread and returns bytes freed. */
+    fun clearDownloadedApks(context: Context): Long {
+        val cacheDir = context.applicationContext.cacheDir ?: return 0L
+        var freed = 0L
+        for (dirName in listOf("play_downloads", "installer_bundles", "store_updates")) {
+            val dir = File(cacheDir, dirName)
+            if (dir.exists()) {
+                dir.walkBottomUp().forEach { f ->
+                    if (f == dir) return@forEach
+                    val size = if (f.isFile) f.length().coerceAtLeast(0L) else 0L
+                    if (runCatching { f.delete() }.getOrDefault(false)) {
+                        freed += size
+                    }
+                }
+            }
+        }
+        cacheDir.listFiles()?.forEach { f ->
+            if (f.isFile && isDownloadedPackageFile(f.name)) {
+                val size = f.length().coerceAtLeast(0L)
+                if (runCatching { f.delete() }.getOrDefault(false)) {
+                    freed += size
+                }
+            }
+        }
+        return freed
+    }
+
+    private fun isDownloadedPackageFile(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.endsWith(".apk") ||
+            lower.endsWith(".apks") ||
+            lower.endsWith(".xapk") ||
+            lower.endsWith(".apkm") ||
+            lower.endsWith(".part")
     }
 
     internal fun installWithPackageInstaller(

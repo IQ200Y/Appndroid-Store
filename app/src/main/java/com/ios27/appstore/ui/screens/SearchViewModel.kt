@@ -90,6 +90,8 @@ data class SearchUiState(
     val recentSearches: ImmutableList<String> = emptyImmutableList(),
     val results: ImmutableList<SearchResultItem> = emptyImmutableList(),
     val isSearching: Boolean = false,
+    val fdroidFilterOnly: Boolean = false,
+    val hasFdroidReposEnabled: Boolean = false,
     val drillDownTile: SearchBrowseTile? = null,
     val drillDownApps: ImmutableList<AppInfo> = emptyImmutableList(),
     val isLoadingDrillDown: Boolean = false
@@ -128,6 +130,34 @@ class SearchViewModel(
     init {
         if (initialSuggested.isNotEmpty()) {
             warmSuggestedIcons(initialSuggested)
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            com.ios27.appstore.data.repos.FdroidRepositoryManager
+                .observeRepos(appContext)
+                .collect { repos ->
+                    val anyEnabled = repos.any { it.enabled }
+                    val wasFdroidOnly = _uiState.value.fdroidFilterOnly
+                    _uiState.update { state ->
+                        state.copy(
+                            hasFdroidReposEnabled = anyEnabled,
+                            fdroidFilterOnly = if (anyEnabled) state.fdroidFilterOnly else false
+                        )
+                    }
+                    if (!anyEnabled && wasFdroidOnly) {
+                        val submitted = _uiState.value.submittedQuery.trim()
+                        if (submitted.isNotBlank()) {
+                            onSubmitQuery(submitted)
+                        } else {
+                            _uiState.update {
+                                it.copy(
+                                    mode = SearchMode.IdleBrowse,
+                                    results = emptyImmutableList(),
+                                    isSearching = false
+                                )
+                            }
+                        }
+                    }
+                }
         }
         warmBrowseTileIcons(baseTiles)
         loadInitialData()
@@ -268,12 +298,8 @@ class SearchViewModel(
                 _uiState.update { it.copy(recentSearches = recents.toImmutableList()) }
             }
 
-            if (!NetworkMonitor.isOnline.value) {
-                _uiState.update { it.copy(isLoadingSuggested = false) }
-                return@launch
-            }
-
-            if (!forceRefresh) {
+            // Always hydrate valid disk snapshot FIRST (even before NetworkMonitor settles or offline).
+            if (!forceRefresh && _uiState.value.suggestedApps.isEmpty()) {
                 val diskSuggested = runCatching { searchRepository.loadSuggestedDiskSnapshot() }
                     .getOrNull()
                 if (!diskSuggested.isNullOrEmpty()) {
@@ -291,19 +317,32 @@ class SearchViewModel(
                 }
             }
 
+            if (!NetworkMonitor.isOnline.value) {
+                _uiState.update { it.copy(isLoadingSuggested = false) }
+                return@launch
+            }
+
+            val hasVisibleSuggested = _uiState.value.suggestedApps.isNotEmpty()
             val currentTiles = _uiState.value.browseTiles
             val needsTileIcons = forceRefresh || currentTiles.any {
                 it.kind == SearchBrowseTileKind.COLLECTION_DUAL_ICON && it.collectionIconUrls.size < 2
             }
 
-            val suggestedDeferred = async {
-                try {
-                    searchRepository.loadSuggestedApps(forceRefresh = forceRefresh)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    emptyList()
+            // If Suggested apps are already hydrated from cache and this isn't an explicit refresh,
+            // keep visible Suggested list calm (only fill missing tile icons if needed).
+            val shouldFetchSuggested = forceRefresh || !hasVisibleSuggested
+            val suggestedDeferred = if (shouldFetchSuggested) {
+                async {
+                    try {
+                        searchRepository.loadSuggestedApps(forceRefresh = forceRefresh)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                 }
+            } else {
+                null
             }
             val tilesDeferred = if (needsTileIcons) {
                 async {
@@ -319,16 +358,20 @@ class SearchViewModel(
                 null
             }
 
-            val suggested = suggestedDeferred.await()
-            if (suggested.isNotEmpty() || _uiState.value.suggestedApps.isEmpty()) {
-                val resolved = applyInstalledSnapshot(suggested)
-                _uiState.update {
-                    it.copy(
-                        suggestedApps = resolved.toImmutableList(),
-                        isLoadingSuggested = false
-                    )
+            if (suggestedDeferred != null) {
+                val suggested = suggestedDeferred.await()
+                if (suggested.isNotEmpty() || _uiState.value.suggestedApps.isEmpty()) {
+                    val resolved = applyInstalledSnapshot(suggested)
+                    _uiState.update {
+                        it.copy(
+                            suggestedApps = resolved.toImmutableList(),
+                            isLoadingSuggested = false
+                        )
+                    }
+                    warmSuggestedIcons(resolved)
+                } else {
+                    _uiState.update { it.copy(isLoadingSuggested = false) }
                 }
-                warmSuggestedIcons(resolved)
             } else {
                 _uiState.update { it.copy(isLoadingSuggested = false) }
             }
@@ -495,19 +538,26 @@ class SearchViewModel(
         recentTouchedByUser = true
 
         if (!NetworkMonitor.isOnline.value) {
-            _uiState.update {
-                it.copy(
-                    mode = SearchMode.Results,
-                    query = trimmed,
-                    submittedQuery = trimmed,
-                    suggestions = emptyImmutableList(),
-                    isLoadingSuggestions = false,
-                    results = emptyImmutableList(),
-                    isSearching = false,
-                    drillDownTile = null,
-                    drillDownApps = emptyImmutableList(),
-                    isLoadingDrillDown = false
-                )
+            searchJob = viewModelScope.launch {
+                val fdroidOffline = runCatching {
+                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 30)
+                }.getOrDefault(emptyList())
+                val mappedFdroid = mapFdroidAppsToSearchItems(fdroidOffline)
+                _uiState.update {
+                    it.copy(
+                        mode = SearchMode.Results,
+                        query = trimmed,
+                        submittedQuery = trimmed,
+                        suggestions = emptyImmutableList(),
+                        isLoadingSuggestions = false,
+                        results = mappedFdroid.toImmutableList(),
+                        isSearching = false,
+                        hasFdroidReposEnabled = it.hasFdroidReposEnabled || mappedFdroid.isNotEmpty(),
+                        drillDownTile = null,
+                        drillDownApps = emptyImmutableList(),
+                        isLoadingDrillDown = false
+                    )
+                }
             }
             return
         }
@@ -536,17 +586,30 @@ class SearchViewModel(
                 }
             }
 
+            val fdroidDeferred = async(Dispatchers.IO) {
+                runCatching {
+                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
+                }.getOrDefault(emptyList())
+            }
             val primaryResults = try {
-                searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
+                if (_uiState.value.fdroidFilterOnly) emptyList()
+                else searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
                 emptyList()
             }
+            val fdroidResults = mapFdroidAppsToSearchItems(fdroidDeferred.await())
+            val primaryPkgs = primaryResults.mapTo(HashSet(primaryResults.size)) { it.app.packageName }
+            val combinedResults = if (_uiState.value.fdroidFilterOnly) {
+                fdroidResults
+            } else {
+                primaryResults + fdroidResults.filterNot { it.app.packageName in primaryPkgs }
+            }
 
             val snapshot = InstalledPackageMonitor.currentInstalledVersions()
             val resolvedPrimary = if (snapshot != null) {
-                primaryResults.map { item ->
+                combinedResults.map { item ->
                     item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
                 }
             } else {
@@ -827,6 +890,65 @@ class SearchViewModel(
                         .build()
                 )
             }
+    }
+
+    fun setFdroidFilterOnly(onlyFdroid: Boolean) {
+        if (_uiState.value.fdroidFilterOnly == onlyFdroid) return
+        _uiState.update { it.copy(fdroidFilterOnly = onlyFdroid) }
+        val submitted = _uiState.value.submittedQuery.trim()
+        if (submitted.isNotBlank()) {
+            onSubmitQuery(submitted)
+        } else if (onlyFdroid) {
+            browseFdroidCatalog()
+        }
+    }
+
+    fun browseFdroidCatalog() {
+        searchJob?.cancel()
+        searchJob = viewModelScope.launch {
+            _uiState.update { it.copy(mode = SearchMode.Searching, isSearching = true, fdroidFilterOnly = true) }
+            val apps = runCatching {
+                com.ios27.appstore.data.repos.FdroidRepositoryManager.getEnabledBrowseApps(appContext, limit = 80)
+            }.getOrDefault(emptyList())
+            val snapshot = InstalledPackageMonitor.currentInstalledVersions()
+            val mapped = mapFdroidAppsToSearchItems(apps).map { item ->
+                if (snapshot != null) {
+                    item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
+                } else {
+                    item
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.Results,
+                    results = mapped.toImmutableList(),
+                    isSearching = false,
+                    hasFdroidReposEnabled = it.hasFdroidReposEnabled || mapped.isNotEmpty()
+                )
+            }
+        }
+    }
+
+    private fun mapFdroidAppsToSearchItems(apps: List<AppInfo>): List<SearchResultItem> {
+        return apps.map { app ->
+            val tags = buildList {
+                add(app.metadataSource.ifBlank { "F-Droid" })
+                if (app.versionName.isNotBlank()) add("v${app.versionName}")
+            }
+            SearchResultItem(
+                app = app,
+                cleanTitle = app.name,
+                subtitle = app.summary.ifBlank { app.metadataSource.ifBlank { "F-Droid" } },
+                developerName = app.developer,
+                rating = 0f,
+                ratingCountText = "",
+                metadataTags = tags.toImmutableList(),
+                screenshots = app.screenshots.toImmutableList(),
+                isLandscape = false,
+                inAppPurchases = false,
+                priceText = ""
+            )
+        }
     }
 
     companion object {

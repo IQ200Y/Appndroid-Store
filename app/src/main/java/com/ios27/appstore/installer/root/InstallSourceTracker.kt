@@ -31,13 +31,19 @@ data class InstallProvenance(
 object InstallSourceTracker {
     private const val CACHE_DIR = "cache"
     private const val FILE_NAME = "install_provenance_v1.json"
+    private const val MANAGED_PREFS_NAME = "ios27_store_managed_packages_v1"
+    private const val KEY_MANAGED_PACKAGES = "managed_packages"
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioLock = Any()
     private val cache = ConcurrentHashMap<String, InstallProvenance>()
+    private val managedPackagesCache = ConcurrentHashMap.newKeySet<String>()
 
     @Volatile
     private var cacheHydrated = false
+
+    @Volatile
+    private var managedHydrated = false
 
     fun recordInstall(
         context: Context,
@@ -51,6 +57,7 @@ object InstallSourceTracker {
         if (pkg.isEmpty()) return
 
         val appContext = context.applicationContext
+        recordStoreManagedPackage(appContext, pkg)
         val entry = InstallProvenance(
             sourceLabel = normalizeSourceLabel(sourceLabel),
             installedAtMillis = installedAtMillis,
@@ -86,6 +93,61 @@ object InstallSourceTracker {
     fun getAllProvenance(context: Context): Map<String, InstallProvenance> {
         ensureHydrated(context.applicationContext)
         return HashMap(cache)
+    }
+
+    /** Persists [packageName] in the local Appndroid Store managed-packages registry. */
+    fun recordStoreManagedPackage(context: Context, packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        val appContext = context.applicationContext
+        managedPackagesCache.add(pkg)
+        val persist = {
+            synchronized(ioLock) {
+                ensureManagedHydratedLocked(appContext)
+                managedPackagesCache.add(pkg)
+                runCatching {
+                    appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putStringSet(KEY_MANAGED_PACKAGES, managedPackagesCache.toSet())
+                        .apply()
+                }
+            }
+        }
+        if (isMainThread()) {
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    /** Returns the persisted set of packages installed or updated via Appndroid Store. */
+    fun getStoreManagedPackages(context: Context): Set<String> {
+        val appContext = context.applicationContext
+        ensureHydrated(appContext)
+        if (!managedHydrated) {
+            if (isMainThread()) {
+                ioScope.launch {
+                    synchronized(ioLock) { ensureManagedHydratedLocked(appContext) }
+                }
+            } else {
+                synchronized(ioLock) { ensureManagedHydratedLocked(appContext) }
+            }
+        }
+        val combined = HashSet<String>(managedPackagesCache.size + cache.size)
+        combined.addAll(managedPackagesCache)
+        combined.addAll(cache.keys)
+        return combined
+    }
+
+    private fun ensureManagedHydratedLocked(appContext: Context) {
+        if (managedHydrated) return
+        val stored = runCatching {
+            appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_MANAGED_PACKAGES, emptySet())
+                ?.toSet()
+        }.getOrNull().orEmpty()
+        managedPackagesCache.addAll(stored)
+        managedHydrated = true
     }
 
     private fun ensureHydrated(appContext: Context) {
@@ -228,7 +290,9 @@ object InstallSourceTracker {
     internal fun resetForTesting() {
         synchronized(ioLock) {
             cache.clear()
+            managedPackagesCache.clear()
             cacheHydrated = false
+            managedHydrated = false
         }
     }
 }

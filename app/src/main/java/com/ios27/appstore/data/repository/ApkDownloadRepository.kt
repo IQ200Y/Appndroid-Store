@@ -140,6 +140,28 @@ class ApkDownloadRepository private constructor() {
         val failures = ArrayList<TierFailure>()
         val pkg = app.packageName
 
+        // Source-locked F-Droid repository or GitHub Releases direct APK assets must
+        // never fall back to Play/mirror sources to avoid signature cross-contamination.
+        val isSourceLockedFdroid = app.source.startsWith(
+            com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX,
+            ignoreCase = true
+        )
+        val isSourceLockedGitHub = app.source.startsWith(
+            com.ios27.appstore.data.repos.GitHubReleasesRepository.SOURCE_PREFIX,
+            ignoreCase = true
+        )
+        if ((isSourceLockedFdroid || isSourceLockedGitHub) && !app.apkUrl.isNullOrBlank()) {
+            val directUrl = normalizeUrl(app.apkUrl)
+            val label = if (isSourceLockedGitHub) "GitHub Releases" else "F-Droid"
+            return@withContext ResolvedDownload.DirectApk(
+                url = directUrl,
+                fileName = app.apkName.ifBlank { "$pkg.apk" },
+                extraUrls = emptyList(),
+                sourcePlatform = app.source,
+                displayName = app.name.ifBlank { label }
+            )
+        }
+
         if (forcedSource != null) {
             logD(TAG, "resolve() strict forcedSource=$forcedSource pkg=$pkg")
             return@withContext resolveStrictMirror(app, forcedSource, failures, config)

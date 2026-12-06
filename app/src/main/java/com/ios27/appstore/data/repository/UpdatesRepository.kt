@@ -17,8 +17,11 @@ import com.ios27.appstore.data.remote.play.PlayAuthState
 import com.ios27.appstore.data.remote.play.PlayClientProvider
 import com.ios27.appstore.data.remote.play.WebPlaySource
 import com.ios27.appstore.data.settings.BatterySaverManager
+import com.ios27.appstore.data.settings.IgnoredUpdatesManager
+import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.installer.root.InstallPhase
+import com.ios27.appstore.installer.root.InstallSourceTracker
 import com.ios27.appstore.installer.root.InstalledPackageMonitor
 import com.ios27.appstore.installer.root.InstallerEngine
 import java.io.File
@@ -78,6 +81,12 @@ object UpdatesRepository {
     @Volatile
     var onUpdatesDiscoveredListener: ((Context, List<AppUpdateItem>) -> Unit)? = null
 
+    @Volatile
+    private var appContextRef: Context? = null
+
+    @Volatile
+    private var rawDiscoveredUpdates: List<AppUpdateItem> = emptyList()
+
     private val _availableUpdates = MutableStateFlow<List<AppUpdateItem>>(emptyList())
     val availableUpdates: StateFlow<List<AppUpdateItem>> = _availableUpdates.asStateFlow()
 
@@ -90,10 +99,98 @@ object UpdatesRepository {
     private val _isChecking = MutableStateFlow(false)
     val isChecking: StateFlow<Boolean> = _isChecking.asStateFlow()
 
-    private fun publishUpdates(items: List<AppUpdateItem>) {
-        _availableUpdates.value = items
-        _availableUpdatePackages.value = items.mapTo(HashSet(items.size)) { it.packageName }
-        _hasAvailableUpdates.value = items.isNotEmpty()
+    private fun publishUpdates(items: List<AppUpdateItem>, updateRaw: Boolean = true) {
+        if (updateRaw) {
+            rawDiscoveredUpdates = items
+        }
+        val filtered = applyUserFilters(items)
+        _availableUpdates.value = filtered
+        _availableUpdatePackages.value = filtered.mapTo(HashSet(filtered.size)) { it.packageName }
+        _hasAvailableUpdates.value = filtered.isNotEmpty()
+    }
+
+    private fun applyUserFilters(items: List<AppUpdateItem>): List<AppUpdateItem> {
+        if (items.isEmpty()) return emptyList()
+        val ignored = IgnoredUpdatesManager.ignoredPackages.value
+        val includeSideloaded = SettingsRepository.settings.value.includeSideloadedUpdates
+        val ctx = appContextRef
+        val installedByPkg = InstalledAppsRepository.installedApps.value.associateBy { it.packageName }
+        val ownPackage = ctx?.packageName.orEmpty()
+        val onMain = runCatching {
+            android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+        }.getOrDefault(false)
+        val storeManaged = if (!includeSideloaded && ctx != null && !onMain) {
+            InstallSourceTracker.getStoreManagedPackages(ctx)
+        } else {
+            emptySet()
+        }
+
+        return items.filter { item ->
+            val pkg = item.packageName
+            if (pkg in ignored) return@filter false
+            if (item.playApp.source.startsWith(com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX, true) ||
+                item.playApp.source.startsWith(com.ios27.appstore.data.repos.GitHubReleasesRepository.SOURCE_PREFIX, true)
+            ) {
+                return@filter true
+            }
+            if (includeSideloaded || ctx == null) return@filter true
+            val cachedInstalled = installedByPkg[pkg]
+            val installer = if (cachedInstalled != null) {
+                cachedInstalled.authoritativeInstallerPackage
+            } else if (!onMain) {
+                InstallSourceFilter.resolveAuthoritativeInstaller(
+                    pm = ctx.packageManager,
+                    ownPackage = ownPackage,
+                    packageName = pkg,
+                    storeManagedPackages = storeManaged
+                )
+            } else {
+                // Avoid blocking Main thread with PackageManager IPC when scanning hasn't populated cache yet.
+                return@filter true
+            }
+            InstallSourceFilter.isInstallerAllowed(
+                authoritativeInstaller = installer,
+                ownPackage = ownPackage,
+                includeSideloaded = false
+            )
+        }
+    }
+
+    /** Refreshes the published list immediately from [rawDiscoveredUpdates] after filter changes. */
+    fun reapplyFilters(context: Context? = null) {
+        context?.applicationContext?.let { appContextRef = it }
+        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+    }
+
+    /** Adds [packageName] to the per-app Ignored Updates blacklist and removes it immediately. */
+    fun ignoreUpdate(
+        context: Context,
+        packageName: String,
+        title: String = packageName,
+        iconUrl: String? = null
+    ) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        IgnoredUpdatesManager.ignore(appContext, packageName, title, iconUrl)
+        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+    }
+
+    /** Removes [packageName] from the Ignored Updates blacklist and restores it if still eligible. */
+    fun unignoreUpdate(context: Context, packageName: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        IgnoredUpdatesManager.unignore(appContext, packageName)
+        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+    }
+
+    /** Called when "Include Sideloaded & Third-Party Apps" is toggled in Settings. */
+    fun onIncludeSideloadedChanged(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+        if (NetworkMonitor.isOnline.value) {
+            checkForUpdates(appContext, force = true)
+        }
     }
 
     /**
@@ -102,15 +199,36 @@ object UpdatesRepository {
      */
     fun ensureStarted(context: Context) {
         val appContext = context.applicationContext
+        appContextRef = appContext
+        IgnoredUpdatesManager.init(appContext)
+        SettingsRepository.init(appContext)
         InstalledAppsRepository.ensureStarted(appContext)
         if (!started.compareAndSet(false, true)) return
 
         scope.launch {
+            IgnoredUpdatesManager.ignoredPackages
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+                }
+        }
+
+        scope.launch {
+            SettingsRepository.includeSideloadedUpdatesFlow
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+                }
+        }
+
+        scope.launch {
             val cached = loadCacheFromDisk(appContext)
             if (cached.isNotEmpty()) {
-                val liveVersions = currentLiveInstalledVersions(appContext)
-                val pruned = if (liveVersions.isNotEmpty()) {
-                    pruneResolvedUpdates(cached, liveVersions)
+                val liveInfo = currentLiveInstalledInfo(appContext)
+                val pruned = if (liveInfo.isNotEmpty()) {
+                    pruneResolvedUpdatesWithNames(cached, liveInfo)
                 } else {
                     cached
                 }
@@ -144,13 +262,13 @@ object UpdatesRepository {
                 .drop(1)
                 .collect { installedVersions ->
                     if (installedVersions.isEmpty() && !InstalledPackageMonitor.isLoaded) return@collect
-                    val current = _availableUpdates.value
-                    if (current.isEmpty()) return@collect
-                    val pruned = pruneResolvedUpdates(current, installedVersions)
-                    if (pruned != current) {
+                    val currentRaw = rawDiscoveredUpdates
+                    if (currentRaw.isEmpty()) return@collect
+                    val pruned = pruneResolvedUpdates(currentRaw, installedVersions)
+                    if (pruned != currentRaw) {
                         publishUpdates(pruned)
                         saveCacheToDisk(appContext, pruned)
-                        if (pruned.isEmpty()) {
+                        if (_availableUpdates.value.isEmpty()) {
                             runCatching { onUpdatesDiscoveredListener?.invoke(appContext, emptyList()) }
                         }
                     }
@@ -160,16 +278,19 @@ object UpdatesRepository {
         scope.launch {
             InstalledAppsRepository.installedApps.collect { apps ->
                 if (apps.isEmpty() && !InstalledAppsRepository.hasCompletedInitialScan) return@collect
-                val current = _availableUpdates.value
-                if (current.isEmpty()) return@collect
-                val installedVersions = apps.associate { it.packageName to it.versionCode }
-                val pruned = pruneResolvedUpdates(current, installedVersions)
-                if (pruned != current) {
+                val currentRaw = rawDiscoveredUpdates
+                if (currentRaw.isEmpty()) return@collect
+                val installedInfo = apps.associate { it.packageName to (it.versionCode to it.versionName) }
+                val pruned = pruneResolvedUpdatesWithNames(currentRaw, installedInfo)
+                if (pruned != currentRaw) {
                     publishUpdates(pruned)
                     saveCacheToDisk(appContext, pruned)
-                    if (pruned.isEmpty()) {
+                    if (_availableUpdates.value.isEmpty()) {
                         runCatching { onUpdatesDiscoveredListener?.invoke(appContext, emptyList()) }
                     }
+                } else {
+                    // Re-apply install source filter once scan populates authoritative installers
+                    publishUpdates(currentRaw, updateRaw = false)
                 }
             }
         }
@@ -197,26 +318,32 @@ object UpdatesRepository {
                 .filter { it.phase == InstallPhase.SUCCESS && it.packageName.isNotBlank() }
                 .collect { prog ->
                     val installedCode = queryInstalledVersionCode(appContext, prog.packageName)
-                    val current = _availableUpdates.value
-                    if (current.any { it.packageName == prog.packageName }) {
-                        val fullVersions = currentLiveInstalledVersions(appContext)
-                        val pruned = if (fullVersions.isNotEmpty()) {
+                    val installedName = queryInstalledVersionName(appContext, prog.packageName) ?: ""
+                    val currentRaw = rawDiscoveredUpdates
+                    if (currentRaw.any { it.packageName == prog.packageName }) {
+                        val fullInfo = currentLiveInstalledInfo(appContext)
+                        val pruned = if (fullInfo.isNotEmpty()) {
                             val merged = if (installedCode != null) {
-                                fullVersions + (prog.packageName to installedCode)
+                                fullInfo + (prog.packageName to (installedCode to installedName))
                             } else {
-                                fullVersions - prog.packageName
+                                fullInfo - prog.packageName
                             }
-                            pruneResolvedUpdates(current, merged)
+                            pruneResolvedUpdatesWithNames(currentRaw, merged)
                         } else {
-                            current.filterNot { item ->
+                            currentRaw.filterNot { item ->
                                 item.packageName == prog.packageName &&
-                                    (installedCode == null || !hasStrictVersionUpdate(installedCode, item.playApp.versionCode))
+                                    (installedCode == null || !isEligibleVersionUpdate(
+                                        installedVersionCode = installedCode,
+                                        installedVersionName = installedName,
+                                        remoteVersionCode = item.playApp.versionCode,
+                                        remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName }
+                                    ))
                             }
                         }
-                        if (pruned != current) {
+                        if (pruned != currentRaw) {
                             publishUpdates(pruned)
                             saveCacheToDisk(appContext, pruned)
-                            if (pruned.isEmpty()) {
+                            if (_availableUpdates.value.isEmpty()) {
                                 runCatching { onUpdatesDiscoveredListener?.invoke(appContext, emptyList()) }
                             }
                         }
@@ -268,18 +395,21 @@ object UpdatesRepository {
     /** Loads cached updates from disk and prunes any already-updated or uninstalled packages. */
     fun loadCachedUpdates(context: Context): List<AppUpdateItem> {
         val appContext = context.applicationContext
+        appContextRef = appContext
+        IgnoredUpdatesManager.init(appContext)
+        SettingsRepository.init(appContext)
         val cached = loadCacheFromDisk(appContext)
         if (cached.isEmpty()) return emptyList()
-        val liveVersions = currentLiveInstalledVersions(appContext)
-        val pruned = if (liveVersions.isNotEmpty()) {
-            pruneResolvedUpdates(cached, liveVersions)
+        val liveInfo = currentLiveInstalledInfo(appContext)
+        val pruned = if (liveInfo.isNotEmpty()) {
+            pruneResolvedUpdatesWithNames(cached, liveInfo)
         } else {
             cached
         }
         if (pruned.size != cached.size) {
             saveCacheToDisk(appContext, pruned)
         }
-        return pruned
+        return applyUserFilters(pruned)
     }
 
     /** Resolves an updateable [AppInfo] for [packageName] from memory or cached update metadata. */
@@ -316,17 +446,20 @@ object UpdatesRepository {
         persistContext: Context? = null
     ) {
         val pkg = remoteApp.packageName.trim()
-        if (pkg.isEmpty() || remoteApp.versionCode <= 0L) return
-        val current = _availableUpdates.value
-        if (installedVersionCode == null || !hasStrictVersionUpdate(installedVersionCode, remoteApp.versionCode)) {
-            val pruned = current.filterNot { it.packageName == pkg }
-            if (pruned.size != current.size) {
-                publishUpdates(pruned)
-                persistContext?.let { saveCacheToDisk(it, pruned) }
-            }
+        if (pkg.isEmpty() || installedVersionCode == null) return
+        // Strictly non-destructive: inspecting app details or mirrors must NEVER clear or remove
+        // an existing pending update from the global Updates list.
+        if (!isEligibleVersionUpdate(
+                installedVersionCode = installedVersionCode,
+                installedVersionName = installedVersionName,
+                remoteVersionCode = remoteApp.versionCode,
+                remoteVersionName = remoteApp.versionName
+            )
+        ) {
             return
         }
 
+        val current = rawDiscoveredUpdates
         val existing = current.firstOrNull { it.packageName == pkg }
         if (existing != null && existing.playApp.versionCode >= remoteApp.versionCode) {
             return
@@ -362,6 +495,7 @@ object UpdatesRepository {
         started.set(false)
         lastCheckCompletedAtMs = 0L
         _isChecking.value = false
+        rawDiscoveredUpdates = emptyList()
         publishUpdates(emptyList())
     }
 
@@ -381,7 +515,31 @@ object UpdatesRepository {
             }
 
             val installedByPkg = installedApps.associateBy { it.packageName }
-            val packageNames = installedApps.map { it.packageName }
+            val includeSideloaded = SettingsRepository.settings.value.includeSideloadedUpdates
+            val ownPackage = appContext.packageName
+            val ignored = IgnoredUpdatesManager.ignoredPackages.value
+
+            val fdroidResult = runCatching {
+                com.ios27.appstore.data.repos.FdroidRepositoryManager.checkUpdatesForInstalledApps(appContext)
+            }.getOrDefault(com.ios27.appstore.data.repos.FdroidUpdateResult(emptyList(), emptySet()))
+            val githubResult = runCatching {
+                com.ios27.appstore.data.repos.GitHubReleasesRepository.checkUpdatesForInstalledApps(appContext)
+            }.getOrDefault(com.ios27.appstore.data.repos.GitHubUpdateResult(emptyList(), emptySet()))
+            val sourceIsolatedPackages = fdroidResult.fdroidOwnedPackages + githubResult.githubOwnedPackages
+
+            val packageNames = installedApps
+                .asSequence()
+                .filter { app ->
+                    app.packageName !in ignored &&
+                        app.packageName !in sourceIsolatedPackages &&
+                        InstallSourceFilter.isInstallerAllowed(
+                            authoritativeInstaller = app.authoritativeInstallerPackage,
+                            ownPackage = ownPackage,
+                            includeSideloaded = includeSideloaded
+                        )
+                }
+                .map { it.packageName }
+                .toList()
 
             var anyPlayChunkSucceeded = false
             val playUpdatesByPkg = LinkedHashMap<String, AppUpdateItem>()
@@ -406,7 +564,13 @@ object UpdatesRepository {
                         val pkg = remote.packageName.trim()
                         if (pkg.isEmpty()) continue
                         val installedItem = installedByPkg[pkg] ?: continue
-                        if (!hasStrictVersionUpdate(installedItem.versionCode, remote.versionCode)) {
+                        if (!isEligibleVersionUpdate(
+                                installedVersionCode = installedItem.versionCode,
+                                installedVersionName = installedItem.versionName,
+                                remoteVersionCode = remote.versionCode,
+                                remoteVersionName = remote.versionName
+                            )
+                        ) {
                             continue
                         }
                         playUpdatesByPkg[pkg] = mapPlayRemoteToUpdateItem(remote, installedItem)
@@ -419,13 +583,29 @@ object UpdatesRepository {
             }.getOrDefault(emptyList())
 
             val mergedByPkg = LinkedHashMap<String, AppUpdateItem>(playUpdatesByPkg)
+            for (fdUpdate in fdroidResult.updates) {
+                if (fdUpdate.packageName !in ignored) {
+                    mergedByPkg[fdUpdate.packageName] = fdUpdate
+                }
+            }
+            for (ghUpdate in githubResult.updates) {
+                if (ghUpdate.packageName !in ignored) {
+                    mergedByPkg[ghUpdate.packageName] = ghUpdate
+                }
+            }
             for (localApp in localCatalogUpdates) {
                 val pkg = localApp.packageName.trim()
-                if (pkg.isEmpty() || pkg in mergedByPkg) continue
+                if (pkg.isEmpty() || pkg in mergedByPkg || pkg in sourceIsolatedPackages) continue
                 if (localApp.source.equals("play", ignoreCase = true)) continue
                 if (localApp.apkUrl.isNullOrBlank()) continue
                 val installedItem = installedByPkg[pkg] ?: continue
-                if (!hasStrictVersionUpdate(installedItem.versionCode, localApp.versionCode)) continue
+                if (!isEligibleVersionUpdate(
+                        installedVersionCode = installedItem.versionCode,
+                        installedVersionName = installedItem.versionName,
+                        remoteVersionCode = localApp.versionCode,
+                        remoteVersionName = localApp.versionName
+                    )
+                ) continue
 
                 mergedByPkg[pkg] = AppUpdateItem(
                     packageName = pkg,
@@ -453,11 +633,11 @@ object UpdatesRepository {
                 if (anyPlayChunkSucceeded || !hasAuthSession) {
                     lastCheckCompletedAtMs = System.currentTimeMillis()
                 }
-                runCatching { onUpdatesDiscoveredListener?.invoke(appContext, sorted) }
+                runCatching { onUpdatesDiscoveredListener?.invoke(appContext, _availableUpdates.value) }
             } else {
-                val liveVersions = installedApps.associate { it.packageName to it.versionCode }
-                val pruned = pruneResolvedUpdates(_availableUpdates.value, liveVersions)
-                if (pruned != _availableUpdates.value) {
+                val liveInfo = installedApps.associate { it.packageName to (it.versionCode to it.versionName) }
+                val pruned = pruneResolvedUpdatesWithNames(rawDiscoveredUpdates, liveInfo)
+                if (pruned != rawDiscoveredUpdates) {
                     publishUpdates(pruned)
                     saveCacheToDisk(appContext, pruned)
                 }
@@ -480,6 +660,87 @@ object UpdatesRepository {
         InstallManager.updateAll(apps)
     }
 
+    internal fun normalizeVersionName(raw: String?): String {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val stripped = if (trimmed.startsWith("v", ignoreCase = true) && trimmed.length > 1) {
+            trimmed.substring(1).trimStart()
+        } else {
+            trimmed
+        }
+        return stripped.lowercase(Locale.ROOT)
+    }
+
+    /**
+     * Compares two normalized semantic version strings numerically (`major.minor.patch...`).
+     * Returns positive if [remote] > [installed], 0 if equal, negative if [remote] < [installed].
+     */
+    internal fun compareSemVer(remote: String, installed: String): Int {
+        val normRemote = normalizeVersionName(remote)
+        val normInstalled = normalizeVersionName(installed)
+        if (normRemote == normInstalled) return 0
+        val rParts = parseNumericVersionParts(normRemote)
+        val iParts = parseNumericVersionParts(normInstalled)
+        if (rParts.isEmpty() || iParts.isEmpty()) {
+            return normRemote.compareTo(normInstalled)
+        }
+        val maxLen = maxOf(rParts.size, iParts.size)
+        for (idx in 0 until maxLen) {
+            val rVal = rParts.getOrElse(idx) { 0L }
+            val iVal = iParts.getOrElse(idx) { 0L }
+            if (rVal != iVal) return rVal.compareTo(iVal)
+        }
+        return 0
+    }
+
+    private fun parseNumericVersionParts(normalized: String): List<Long> {
+        if (normalized.isEmpty()) return emptyList()
+        val parts = ArrayList<Long>(4)
+        var i = 0
+        val n = normalized.length
+        while (i < n) {
+            while (i < n && !normalized[i].isDigit()) {
+                if (normalized[i] == '-' || normalized[i] == '+') return parts
+                i++
+            }
+            if (i >= n) break
+            var value = 0L
+            while (i < n && normalized[i].isDigit()) {
+                value = value * 10L + (normalized[i] - '0')
+                i++
+            }
+            parts.add(value)
+        }
+        return parts
+    }
+
+    /**
+     * Authoritative update eligibility rule:
+     * 1. If normalized [remoteVersionName] equals normalized [installedVersionName], NEVER flag
+     *    an update (even if `versionCode` differs across distribution builds).
+     * 2. When [remoteVersionCode] > 0, require `remoteVersionCode > installedVersionCode`.
+     * 3. When [remoteVersionCode] <= 0, fall back to numeric Semantic Version comparison.
+     */
+    internal fun isEligibleVersionUpdate(
+        installedVersionCode: Long,
+        installedVersionName: String?,
+        remoteVersionCode: Long,
+        remoteVersionName: String?
+    ): Boolean {
+        val normInstalled = normalizeVersionName(installedVersionName)
+        val normRemote = normalizeVersionName(remoteVersionName)
+        if (normInstalled.isNotEmpty() && normRemote.isNotEmpty() && normRemote == normInstalled) {
+            return false
+        }
+        if (remoteVersionCode > 0L) {
+            return remoteVersionCode > installedVersionCode
+        }
+        if (normInstalled.isNotEmpty() && normRemote.isNotEmpty()) {
+            return compareSemVer(normRemote, normInstalled) > 0
+        }
+        return false
+    }
+
     internal fun hasStrictVersionUpdate(
         installedVersionCode: Long,
         remoteVersionCode: Long
@@ -492,7 +753,28 @@ object UpdatesRepository {
         if (current.isEmpty()) return emptyList()
         return current.filter { item ->
             val installedCode = installedVersions[item.packageName] ?: return@filter false
-            hasStrictVersionUpdate(installedCode, item.playApp.versionCode)
+            isEligibleVersionUpdate(
+                installedVersionCode = installedCode,
+                installedVersionName = item.installedVersionName,
+                remoteVersionCode = item.playApp.versionCode,
+                remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName }
+            )
+        }
+    }
+
+    internal fun pruneResolvedUpdatesWithNames(
+        current: List<AppUpdateItem>,
+        installedInfo: Map<String, Pair<Long, String>>
+    ): List<AppUpdateItem> {
+        if (current.isEmpty()) return emptyList()
+        return current.filter { item ->
+            val (installedCode, installedName) = installedInfo[item.packageName] ?: return@filter false
+            isEligibleVersionUpdate(
+                installedVersionCode = installedCode,
+                installedVersionName = installedName,
+                remoteVersionCode = item.playApp.versionCode,
+                remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName }
+            )
         }
     }
 
@@ -550,6 +832,25 @@ object UpdatesRepository {
             sizeFormatted = sizeFormatted,
             playApp = playApp
         )
+    }
+
+    private fun currentLiveInstalledInfo(context: Context): Map<String, Pair<Long, String>> {
+        val fromInstalledRepo = InstalledAppsRepository.installedApps.value
+        if (fromInstalledRepo.isNotEmpty()) {
+            return fromInstalledRepo.associate { it.packageName to (it.versionCode to it.versionName) }
+        }
+        val pm = context.packageManager
+        return runCatching {
+            val packages = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getInstalledPackages(0)
+            }
+            packages.associate { info ->
+                info.packageName to (versionCodeOf(info) to (info.versionName?.trim().orEmpty()))
+            }
+        }.getOrDefault(emptyMap())
     }
 
     private fun currentLiveInstalledVersions(context: Context): Map<String, Long> {
@@ -723,7 +1024,7 @@ object UpdatesRepository {
                 installState = InstallState.UPDATE
             )
         }
-        if (playApp.versionCode <= 0L) return null
+        if (playApp.versionCode <= 0L && newVersionName.isBlank()) return null
         return AppUpdateItem(
             packageName = pkg,
             title = title,

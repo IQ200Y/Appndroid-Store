@@ -97,6 +97,18 @@ data class GeoBlockAlert(
 )
 
 /**
+ * Alert payload surfaced when an update fails due to `INSTALL_FAILED_UPDATE_INCOMPATIBLE`
+ * / `STATUS_FAILURE_CONFLICT` (signing key mismatch), offering a one-tap Ignore Updates action.
+ */
+@Immutable
+data class SignatureConflictAlert(
+    val appName: String,
+    val packageName: String,
+    val iconUrl: String? = null,
+    val message: String
+)
+
+/**
  * Completion outcome published on [InstallManager.installCompletions] for both
  * synchronous shell installs and asynchronous PackageInstaller verdicts.
  */
@@ -172,6 +184,52 @@ object InstallManager {
 
     fun dismissGeoBlockAlert() {
         _geoBlockAlert.value = null
+    }
+
+    /** Active signature conflict dialog state for manual updates. */
+    private val _signatureConflictAlert = MutableStateFlow<SignatureConflictAlert?>(null)
+    val signatureConflictAlert: StateFlow<SignatureConflictAlert?> = _signatureConflictAlert.asStateFlow()
+
+    fun dismissSignatureConflictAlert() {
+        _signatureConflictAlert.value = null
+    }
+
+    fun isSignatureConflictMessage(raw: String?): Boolean {
+        val text = raw?.trim().orEmpty()
+        if (text.isEmpty()) return false
+        return text.contains("INSTALL_FAILED_UPDATE_INCOMPATIBLE", ignoreCase = true) ||
+            text.contains("INSTALL_PARSE_FAILED_INCONSISTENT_CERTIFICATES", ignoreCase = true) ||
+            text.contains("STATUS_FAILURE_CONFLICT", ignoreCase = true) ||
+            text.contains("signatures do not match", ignoreCase = true) ||
+            text.contains("inconsistent certificates", ignoreCase = true)
+    }
+
+    internal fun markSilentAutoUpdate(packageName: String) {
+        if (packageName.isNotBlank()) silentAutoUpdatePackages.add(packageName)
+    }
+
+    internal fun unmarkSilentAutoUpdate(packageName: String) {
+        if (packageName.isNotBlank()) silentAutoUpdatePackages.remove(packageName)
+    }
+
+    private fun maybeEmitSignatureConflictAlert(
+        packageName: String,
+        app: AppInfo?,
+        rawMessage: String
+    ) {
+        if (!isSignatureConflictMessage(rawMessage)) return
+        if (packageName in silentAutoUpdatePackages) return
+        val displayName = app?.name?.trim()?.takeIf { it.isNotEmpty() } ?: packageName
+        val localizedMsg = localizedString(
+            R.string.signature_conflict_message,
+            "This app is signed with a different key than the installed version. You can ignore updates for it or reinstall it from the same source."
+        )
+        _signatureConflictAlert.value = SignatureConflictAlert(
+            appName = displayName,
+            packageName = packageName,
+            iconUrl = app?.iconUrl,
+            message = localizedMsg
+        )
     }
 
     /** Active download network restriction dialog state when preference disallows current transport. */
@@ -272,9 +330,9 @@ object InstallManager {
     private val generation = AtomicInteger(0)
     private val ownershipLock = Any()
     private val stateLock = Any()
-    @Volatile
-    private var downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
-    private val batterySaverDownloadMutex = Mutex()
+    private val downloadSlotLock = Any()
+    private var activeDownloadSlots = 0
+    private val fifoDownloadWaiters = ArrayDeque<CompletableDeferred<Unit>>()
     private val installMutex = Mutex()
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val activeTokens = ConcurrentHashMap<String, Int>()
@@ -285,6 +343,7 @@ object InstallManager {
     private val pendingInstallProvenance = ConcurrentHashMap<String, PendingProvenance>()
     private val recentAppMetadata = ConcurrentHashMap<String, AppInfo>()
     private val bypassedNetworkPackages = ConcurrentHashMap.newKeySet<String>()
+    private val silentAutoUpdatePackages = ConcurrentHashMap.newKeySet<String>()
     private val networkGuardStarted = AtomicBoolean(false)
     @Volatile
     private var sharedResolver: ApkDownloadRepository? = null
@@ -404,16 +463,23 @@ object InstallManager {
             resultSignals.values.forEach { it.complete(Unit) }
             resultSignals.clear()
             generation.incrementAndGet()
-            downloadSemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
+            synchronized(downloadSlotLock) {
+                activeDownloadSlots = 0
+                while (fifoDownloadWaiters.isNotEmpty()) {
+                    fifoDownloadWaiters.removeFirst().cancel()
+                }
+            }
         }
         pendingInstallProvenance.clear()
         recentAppMetadata.clear()
         bypassedNetworkPackages.clear()
+        silentAutoUpdatePackages.clear()
         _pausedDownloads.value = emptyMap()
         _previouslyInstalledPackages.value = emptySet()
         _progressByPackage.value = emptyMap()
         _progress.value = InstallProgress("", InstallPhase.IDLE, 0f)
         _geoBlockAlert.value = null
+        _signatureConflictAlert.value = null
         _networkRestrictionPrompt.value = null
         testCacheDirOverride = null
         testPrefsOverride = null
@@ -542,6 +608,28 @@ object InstallManager {
      * already active (otherwise emits [InstallPhase.CONNECTING] immediately), and
      * supports independent per-package cooperative pause/resume/cancel.
      */
+    private val pendingDowngradePackages = ConcurrentHashMap.newKeySet<String>()
+
+    private val _downgradeFallbackAlert = MutableStateFlow<AppInfo?>(null)
+    val downgradeFallbackAlert: StateFlow<AppInfo?> = _downgradeFallbackAlert.asStateFlow()
+
+    fun dismissDowngradeFallbackAlert() {
+        _downgradeFallbackAlert.value = null
+    }
+
+    fun startDownload(
+        app: AppInfo,
+        forcedSource: DownloadSourceId? = null,
+        allowDowngrade: Boolean = false
+    ) {
+        if (allowDowngrade) {
+            pendingDowngradePackages.add(app.packageName)
+        } else {
+            pendingDowngradePackages.remove(app.packageName)
+        }
+        installSmart(app, forcedSource = forcedSource)
+    }
+
     fun installSmart(
         app: AppInfo,
         forcedSource: DownloadSourceId? = null,
@@ -881,6 +969,7 @@ object InstallManager {
             val pending = pendingInstallProvenance.remove(packageName)
             scope.launch(Dispatchers.IO) {
                 val ctx = contextOrNull() ?: return@launch
+                runCatching { InstallSourceTracker.recordStoreManagedPackage(ctx, packageName) }
                 if (pending != null) {
                     runCatching { recordInstallProvenance(ctx, packageName, pending, null) }
                 }
@@ -891,6 +980,7 @@ object InstallManager {
             runCatching { contextOrNull()?.let { InstalledPackageMonitor.refreshPackage(it, packageName) } }
         } else if (!isUninstall) {
             pendingInstallProvenance.remove(packageName)
+            maybeEmitSignatureConflictAlert(packageName, appMetadataFor(packageName), message)
         }
         emitInstallCompletion(packageName, appMetadataFor(packageName), success, isUninstall, message)
         if (matchesCurrent) {
@@ -925,6 +1015,54 @@ object InstallManager {
         }
     }
 
+    fun clearFinishedDownloads() {
+        _progressByPackage.update { current ->
+            current.filterValues { prog ->
+                prog.phase != InstallPhase.SUCCESS &&
+                    prog.phase != InstallPhase.CANCELLED &&
+                    prog.phase != InstallPhase.FAILED
+            }
+        }
+    }
+
+    fun dismissFinishedDownload(packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        _progressByPackage.update { current ->
+            val prog = current[pkg]
+            if (prog != null &&
+                (prog.phase == InstallPhase.SUCCESS ||
+                    prog.phase == InstallPhase.CANCELLED ||
+                    prog.phase == InstallPhase.FAILED)
+            ) {
+                current - pkg
+            } else {
+                current
+            }
+        }
+    }
+
+    fun onConcurrencyLimitChanged() {
+        synchronized(downloadSlotLock) {
+            dispatchNextDownloadWaitersLocked()
+        }
+    }
+
+    private fun effectiveMaxConcurrentDownloads(): Int {
+        if (BatterySaverManager.state.value.shouldLimitConcurrentDownloadsToOne) return 1
+        return SettingsRepository.settings.value.maxConcurrentDownloads.coerceIn(1, 5)
+    }
+
+    private fun dispatchNextDownloadWaitersLocked() {
+        val limit = effectiveMaxConcurrentDownloads()
+        while (activeDownloadSlots < limit && fifoDownloadWaiters.isNotEmpty()) {
+            val next = fifoDownloadWaiters.removeFirst()
+            if (next.complete(Unit)) {
+                activeDownloadSlots++
+            }
+        }
+    }
+
     private suspend inline fun <T> withDownloadSlot(
         packageName: String,
         token: Int,
@@ -936,27 +1074,24 @@ object InstallManager {
         if (isCancelledFor(token)) throw CancellationException("Cancelled")
         if (isPausedFor(token)) throw pausedProvider()
 
-        val limitToOne = BatterySaverManager.state.value.shouldLimitConcurrentDownloadsToOne
-        var acquiredSingleMutex = false
         var acquired = false
+        var waiter: CompletableDeferred<Unit>? = null
         try {
-            if (limitToOne) {
-                acquiredSingleMutex = batterySaverDownloadMutex.tryLock()
-                if (!acquiredSingleMutex) {
-                    publishIfCurrent(
-                        token = token,
-                        packageName = packageName,
-                        phase = InstallPhase.QUEUED,
-                        progress = progressOnWait,
-                        message = "Queued…",
-                        forcedSource = forcedSource
-                    )
-                    batterySaverDownloadMutex.lock()
-                    acquiredSingleMutex = true
+            val immediate = synchronized(downloadSlotLock) {
+                val limit = effectiveMaxConcurrentDownloads()
+                if (activeDownloadSlots < limit && fifoDownloadWaiters.isEmpty()) {
+                    activeDownloadSlots++
+                    true
+                } else {
+                    val w = CompletableDeferred<Unit>()
+                    fifoDownloadWaiters.addLast(w)
+                    waiter = w
+                    false
                 }
             }
-            acquired = downloadSemaphore.tryAcquire()
-            if (!acquired) {
+            if (immediate) {
+                acquired = true
+            } else {
                 publishIfCurrent(
                     token = token,
                     packageName = packageName,
@@ -965,18 +1100,32 @@ object InstallManager {
                     message = "Queued…",
                     forcedSource = forcedSource
                 )
-                downloadSemaphore.acquire()
-                acquired = true
+                try {
+                    waiter!!.await()
+                    acquired = true
+                } catch (t: Throwable) {
+                    val stillWaiting = synchronized(downloadSlotLock) {
+                        fifoDownloadWaiters.remove(waiter)
+                    }
+                    if (!stillWaiting && waiter?.isCompleted == true && waiter?.isCancelled == false) {
+                        // A slot was already granted to us right as we were cancelled; release it.
+                        synchronized(downloadSlotLock) {
+                            activeDownloadSlots = (activeDownloadSlots - 1).coerceAtLeast(0)
+                            dispatchNextDownloadWaitersLocked()
+                        }
+                    }
+                    throw t
+                }
             }
             if (isCancelledFor(token)) throw CancellationException("Cancelled")
             if (isPausedFor(token)) throw pausedProvider()
             return block()
         } finally {
             if (acquired) {
-                downloadSemaphore.release()
-            }
-            if (acquiredSingleMutex) {
-                batterySaverDownloadMutex.unlock()
+                synchronized(downloadSlotLock) {
+                    activeDownloadSlots = (activeDownloadSlots - 1).coerceAtLeast(0)
+                    dispatchNextDownloadWaitersLocked()
+                }
             }
         }
     }
@@ -1657,6 +1806,16 @@ object InstallManager {
             publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, "No APK extracted")
             return null
         }
+        if (testIntegrityCheckerOverride == null) {
+            val compat = ApkCompatibilityValidator.validateBeforeInstall(applicationContext(), apks)
+            if (compat !is ApkCompatibilityResult.Compatible) {
+                val msg = ApkCompatibilityValidator.formatErrorMessage(applicationContext(), compat)
+                logE(TAG, "compatibility check failed pkg=${app.packageName}: $msg")
+                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, msg)
+                notifyUser(msg)
+                return null
+            }
+        }
         val (verified, errorMessage) = verifyDirectApkIntegrity(app, target, base)
         if (!verified) {
             val msg = errorMessage ?: "Integrity check failed"
@@ -1681,8 +1840,35 @@ object InstallManager {
                 false to "Integrity check failed: rejected by test checker"
             }
         }
+        val appCtx = applicationContext()
+        var effectivePkg = app.packageName
+        if (app.source.startsWith(com.ios27.appstore.data.repos.GitHubReleasesRepository.SOURCE_PREFIX, true)) {
+            val slug = app.source.substringAfter(com.ios27.appstore.data.repos.GitHubReleasesRepository.SOURCE_PREFIX)
+            val realPkg = runCatching {
+                @Suppress("DEPRECATION")
+                appCtx.packageManager.getPackageArchiveInfo(base.absolutePath, 0)?.packageName
+            }.getOrNull()?.trim()
+            if (!realPkg.isNullOrBlank()) {
+                effectivePkg = realPkg
+                com.ios27.appstore.data.repos.GitHubReleasesRepository.linkPackageName(appCtx, slug, realPkg)
+            }
+        }
+        if (app.source.startsWith(com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX, true)) {
+            val versions = runCatching {
+                com.ios27.appstore.data.repos.FdroidRepositoryManager.getVersionHistory(appCtx, effectivePkg)
+            }.getOrDefault(emptyList())
+            val expectedSha = versions.firstOrNull { it.second.apkUrl == target.url }?.second?.sha256
+                ?: runCatching {
+                    com.ios27.appstore.data.repos.FdroidRepositoryManager.findPreferredApp(appCtx, effectivePkg)?.first?.latestSha256
+                }.getOrNull()
+            if (!expectedSha.isNullOrBlank() &&
+                !com.ios27.appstore.data.repos.FdroidRepositoryManager.verifySha256(base, expectedSha)
+            ) {
+                return false to "SHA-256 verification failed for F-Droid package"
+            }
+        }
         val candidate = CandidatePackage(
-            packageName = app.packageName,
+            packageName = effectivePkg,
             displayName = target.displayName.ifBlank { app.name },
             version = app.versionName,
             versionCode = app.versionCode,
@@ -1690,7 +1876,7 @@ object InstallManager {
             downloadUrl = target.url,
             splitUrls = target.extraUrls
         )
-        val verdict = ApkIntegrityGate(applicationContext()).inspect(
+        val verdict = ApkIntegrityGate(appCtx).inspect(
             candidate = candidate,
             file = base,
             minExpectedVersionCode = app.versionCode
@@ -1827,7 +2013,13 @@ object InstallManager {
             isCurrentToken ||
             ownsActiveSnapshot ||
             (isCancelledFor(token) && noActiveReplacement)
-        RootPackageInstaller.cleanup(staged)
+        val phase = currentProgressFor(packageName)?.phase
+        val shouldDeleteApks = SettingsRepository.settings.value.autoDeleteApksAfterInstall ||
+            phase == InstallPhase.FAILED ||
+            phase == InstallPhase.CANCELLED
+        if (shouldDeleteApks) {
+            RootPackageInstaller.cleanup(staged)
+        }
         if (canCleanPackageFiles) {
             bypassedNetworkPackages.remove(packageName)
             _pausedDownloads.update { it - packageName }
@@ -2049,6 +2241,17 @@ object InstallManager {
                 publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
                 return
             }
+            if (testIntegrityCheckerOverride == null) {
+                val compat = ApkCompatibilityValidator.validateBeforeInstall(applicationContext(), apks)
+                if (compat !is ApkCompatibilityResult.Compatible) {
+                    val msg = ApkCompatibilityValidator.formatErrorMessage(applicationContext(), compat)
+                    logE(TAG, "compatibility check failed before install pkg=${app.packageName}: $msg")
+                    publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, msg)
+                    notifyUser(msg)
+                    emitInstallCompletion(app.packageName, app, false, false, msg)
+                    return
+                }
+            }
             val pending = PendingProvenance(
                 sourceLabel = normalizedSource,
                 versionName = app.versionName,
@@ -2056,10 +2259,12 @@ object InstallManager {
             )
             pendingInstallProvenance[app.packageName] = pending
             publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 0f, "Installing…")
+            val allowDowngrade = pendingDowngradePackages.remove(app.packageName)
             val submission = RootPackageInstaller.install(
                 context = applicationContext(),
                 packageName = app.packageName,
-                apkFiles = apks
+                apkFiles = apks,
+                allowDowngrade = allowDowngrade
             ) { fraction ->
                 // Never overwrite a terminal result or a newer operation.
                 if (isCurrentFor(app.packageName, token) &&
@@ -2077,14 +2282,25 @@ object InstallManager {
             if (!submission.accepted) {
                 pendingInstallProvenance.remove(app.packageName)
                 val failMsg = submission.message.ifBlank { "Installation failed" }
+                val displayFailMsg = if (isSignatureConflictMessage(failMsg)) {
+                    localizedString(R.string.signature_conflict_short, "Signature mismatch")
+                } else {
+                    failMsg
+                }
                 publishIfCurrent(
                     token,
                     app.packageName,
                     InstallPhase.FAILED,
                     0f,
-                    failMsg
+                    displayFailMsg
                 )
-                emitInstallCompletion(app.packageName, app, false, false, failMsg)
+                maybeEmitSignatureConflictAlert(app.packageName, app, failMsg)
+                if (failMsg.contains("INSTALL_FAILED_VERSION_DOWNGRADE", ignoreCase = true) ||
+                    failMsg.contains("VERSION_DOWNGRADE", ignoreCase = true)
+                ) {
+                    _downgradeFallbackAlert.value = app
+                }
+                emitInstallCompletion(app.packageName, app, false, false, displayFailMsg)
                 return
             }
             if (submission.usedFallback) {
@@ -2322,7 +2538,7 @@ object InstallManager {
                 it.phase == InstallPhase.CONNECTING ||
                 it.phase == InstallPhase.DOWNLOADING
         }
-        val initialPhase = forceInitialPhase ?: if (activeDownloadCount >= MAX_CONCURRENT_DOWNLOADS) {
+        val initialPhase = forceInitialPhase ?: if (activeDownloadCount >= effectiveMaxConcurrentDownloads()) {
             InstallPhase.QUEUED
         } else {
             InstallPhase.CONNECTING

@@ -152,6 +152,7 @@ internal class GamesViewModel(
     private var shownHeroPkgs: List<String> = emptyList()
     private var shownEventPkgs: List<String> = emptyList()
     private var lastDiskDaySeed: Long = daySeed
+    private var lastDiskSavedAtMs: Long = 0L
     private var updatesCountCache: Int = 0
     private var hydratedFromMemory = false
 
@@ -223,6 +224,7 @@ internal class GamesViewModel(
         paletteJob?.cancel()
         activeFetchJob?.cancel()
         hydratedFromMemory = false
+        lastDiskSavedAtMs = 0L
         wave1 = GamesWave1Pools()
         wave2 = GamesWave2Pools()
         localCatalog = emptyList()
@@ -254,7 +256,10 @@ internal class GamesViewModel(
                 .debounce(300L)
                 .collect { catalog ->
                     localCatalog = catalog
-                    if (_uiState.value.whatWerePlaying.isEmpty() && _uiState.value.topFreeGames.isEmpty()) {
+                    if (loadJob?.isActive != true &&
+                        _uiState.value.whatWerePlaying.isEmpty() &&
+                        _uiState.value.topFreeGames.isEmpty()
+                    ) {
                         val hasLocalGames = withContext(Dispatchers.Default) {
                             catalog.any { isGameOnly(it) && !it.iconUrl.isNullOrBlank() }
                         }
@@ -340,13 +345,11 @@ internal class GamesViewModel(
         val loadId = ++activeLoadId
         loadJob = viewModelScope.launch {
             try {
-                if (!NetworkMonitor.isOnline.value) {
-                    _uiState.update { it.copy(isRefreshing = false) }
-                    return@launch
-                }
+                // Always hydrate valid disk cache FIRST (even before NetworkMonitor settles or offline).
                 if (!forceRefresh && _uiState.value.whatWerePlaying.isEmpty()) {
                     val snapshot = withContext(Dispatchers.IO) { gamesFeedRepository.loadDiskSnapshot() }
                     if (snapshot != null) {
+                        lastDiskSavedAtMs = snapshot.savedAtMs
                         val hydratedUi = withContext(Dispatchers.Default) {
                             wave1 = GamesWave1Pools(
                                 whatWerePlaying = snapshot.whatWerePlaying,
@@ -410,6 +413,10 @@ internal class GamesViewModel(
                         warmVisibleIcons(hydratedUi)
                         launchPaletteWarmup(hydratedUi)
                     }
+                }
+                if (!NetworkMonitor.isOnline.value) {
+                    _uiState.update { it.copy(isRefreshing = false) }
+                    return@launch
                 }
                 if (forceRefresh) {
                     (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = false)
@@ -573,183 +580,183 @@ internal class GamesViewModel(
                         }
                     }
                     return@launch
-                } else if (hydratedFromMemory && _uiState.value.whatWerePlaying.isNotEmpty() &&
-                    _uiState.value.heroEditorialCards.isNotEmpty()
-                ) {
-                    refreshUpdatesCountOnly()
-                    warmVisibleIcons(_uiState.value)
-                    return@launch
                 }
 
                 val existingVisibleState = _uiState.value
-                val hasFullVisibleCache = existingVisibleState.whatWerePlaying.isNotEmpty() &&
-                    existingVisibleState.blastsFromThePast.isNotEmpty()
+                val hasVisibleGamesContent = existingVisibleState.whatWerePlaying.isNotEmpty() &&
+                    existingVisibleState.heroEditorialCards.isNotEmpty()
+                val cacheAgeMs = if (lastDiskSavedAtMs > 0L) {
+                    (System.currentTimeMillis() - lastDiskSavedAtMs).coerceAtLeast(0L)
+                } else {
+                    Long.MAX_VALUE
+                }
+
+                // Fresh cache (< 30 min) or in-memory hit: keep visible feed 100% calm (zero rug-pull).
+                if (hasVisibleGamesContent && (hydratedFromMemory || cacheAgeMs < FEED_CACHE_TTL_MS)) {
+                    refreshUpdatesCountOnly()
+                    warmVisibleIcons(existingVisibleState)
+                    return@launch
+                }
 
                 val updatesJob = async { gamesFeedRepository.fetchAvailableUpdatesCount() }
 
-                if (!hasFullVisibleCache) {
-                    val appleRawJob = async(Dispatchers.IO) {
-                        gamesFeedRepository.fetchRawAppleEditorial(forceRefresh = false)
-                    }
+                if (!hasVisibleGamesContent) {
+                    // Cold launch with empty shimmer: single-flight parallel Wave 1 + Apple editorial
+                    // bounded by 4.5s so Games renders cleanly in a single pass.
+                    val fetchSupervisor = SupervisorJob(viewModelScope.coroutineContext[Job])
+                    activeFetchJob = fetchSupervisor
+                    val fetchScope = CoroutineScope(viewModelScope.coroutineContext + fetchSupervisor)
 
-                    // Phase 1: fast 3-RPC chart slice (~1-2s cold) + Play hero cards.
-                    val fastPools = gamesFeedRepository.fetchPrimaryFastPools()
-                    if (fastPools != GamesWave1Pools()) {
-                        wave1 = fastPools
-                        val fastUi = emitCuratedSnapshot(isRefreshing = false, persist = true)
-                        warmVisibleIcons(fastUi)
-                        launchPaletteWarmup(fastUi)
-                    }
+                    val fetchedW1 = AtomicReference<GamesWave1Pools?>(null)
+                    val fetchedEditorial = AtomicReference<Pair<AppleEditorialFeed, MatchedAppleEditorial>?>(null)
 
-                    // Phase 2: launch slow composite Wave 1 shelves and Apple cross-matching concurrently;
-                    // emit & persist whichever completes first without head-of-line blocking.
-                    val readyChannel = Channel<String>(Channel.UNLIMITED)
-                    val secondaryJob = async {
-                        try {
-                            gamesFeedRepository.fetchSecondaryWave1Pools(wave1)
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
-                            wave1
-                        } finally {
-                            readyChannel.trySend("secondary")
-                        }
+                    val w1D = fetchScope.async(Dispatchers.IO) {
+                        runCatching { gamesFeedRepository.fetchWave1() }
+                            .getOrDefault(GamesWave1Pools())
+                            .also { if (it != GamesWave1Pools()) fetchedW1.set(it) }
                     }
-                    val editorialJob = async(Dispatchers.IO) {
-                        try {
-                            val fetchedFeed = appleRawJob.await()
-                            appleFeed = fetchedFeed
-                            val poolSnapshot = (wave1.whatWerePlaying + wave1.greatGames + wave1.topFreeGames +
-                                wave1.trendingGames + wave1.basedOnRecentDownloads + localCatalog)
-                                .filter { isGameOnly(it) }
-                                .distinctBy { it.packageName }
-                            gamesFeedRepository.crossMatchEditorial(
-                                fetchedFeed = fetchedFeed,
-                                existingPool = poolSnapshot
-                            )
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Throwable) {
-                            MatchedAppleEditorial()
-                        } finally {
-                            readyChannel.trySend("editorial")
-                        }
+                    val fastD = fetchScope.async(Dispatchers.IO) {
+                        runCatching { gamesFeedRepository.fetchPrimaryFastPools() }
+                            .getOrDefault(GamesWave1Pools())
                     }
-
-                    repeat(2) {
-                        when (readyChannel.receive()) {
-                            "secondary" -> {
-                                val enrichedW1 = secondaryJob.await()
-                                if (enrichedW1 != GamesWave1Pools() && enrichedW1 != wave1) {
-                                    wave1 = enrichedW1
-                                    val secUi = emitCuratedSnapshot(isRefreshing = false, persist = true)
-                                    warmVisibleIcons(secUi)
-                                }
-                            }
-                            "editorial" -> {
-                                val freshMatched = editorialJob.await()
-                                if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
-                                    val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
-                                    matchedApplePool = mergedPool
-
-                                    val shouldRotate = lastDiskDaySeed != daySeed
-                                    val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                                        pool = mergedPool,
-                                        daySeed = daySeed,
-                                        forceRotateUnshown = shouldRotate,
-                                        previousShownHeroPkgs = shownHeroPkgs,
-                                        previousShownEventPkgs = shownEventPkgs
-                                    )
-                                    activeAppleEditorial = rotated.rotatedEditorial
-                                    shownHeroPkgs = rotated.nextShownHeroPkgs
-                                    shownEventPkgs = rotated.nextShownEventPkgs
-                                    lastDiskDaySeed = daySeed
-
-                                    val edUi = emitCuratedSnapshot(isRefreshing = false, persist = true)
-                                    warmVisibleIcons(edUi)
-                                    launchPaletteWarmup(edUi)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Warm SWR path: keep full disk/memory UI visible intact until background refresh finishes.
-                    val editorialJob = async(Dispatchers.IO) {
-                        val poolSnapshot = (wave1.whatWerePlaying + wave1.greatGames + wave1.topFreeGames +
-                            wave1.trendingGames + wave1.basedOnRecentDownloads +
-                            wave2.arcadePicksForYou + wave2.moreGamesYouMightLike +
-                            wave2.blastsFromThePast + wave2.bestOfWhatsHot +
-                            wave2.bestGamesWithNewUpdates + wave2.newGamesWeLove +
-                            wave2.indieGamesWeLove + localCatalog)
+                    val editorialD = fetchScope.async(Dispatchers.IO) {
+                        withTimeoutOrNull(900L) { fastD.await() }
+                        val poolSeed = (fetchedW1.get() ?: runCatching { fastD.getCompleted() }.getOrNull() ?: wave1)
+                        val poolSnapshot = (poolSeed.whatWerePlaying + poolSeed.greatGames + poolSeed.topFreeGames +
+                            poolSeed.trendingGames + poolSeed.basedOnRecentDownloads + localCatalog)
                             .filter { isGameOnly(it) }
                             .distinctBy { it.packageName }
-                        gamesFeedRepository.fetchAndCrossMatchEditorial(
-                            forceRefresh = false,
-                            existingPool = poolSnapshot
-                        )
+                        runCatching {
+                            gamesFeedRepository.fetchAndCrossMatchEditorial(
+                                forceRefresh = false,
+                                existingPool = poolSnapshot
+                            )
+                        }.getOrNull()?.also { fetchedEditorial.set(it) }
                     }
 
-                    val w1Result = gamesFeedRepository.fetchWave1()
-                    if (w1Result != GamesWave1Pools()) {
-                        wave1 = w1Result
+                    withTimeoutOrNull(COLD_LOAD_BUDGET_MS) {
+                        coroutineScope {
+                            launch { w1D.await() }
+                            launch { editorialD.await() }
+                        }
                     }
 
-                    val (fetchedFeed, freshMatched) = editorialJob.await()
-                    appleFeed = fetchedFeed
-                    if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
-                        val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
-                        matchedApplePool = mergedPool
-
-                        val shouldRotate = lastDiskDaySeed != daySeed
-                        val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                            pool = mergedPool,
-                            daySeed = daySeed,
-                            forceRotateUnshown = shouldRotate,
-                            previousShownHeroPkgs = shownHeroPkgs,
-                            previousShownEventPkgs = shownEventPkgs
-                        )
-                        activeAppleEditorial = rotated.rotatedEditorial
-                        shownHeroPkgs = rotated.nextShownHeroPkgs
-                        shownEventPkgs = rotated.nextShownEventPkgs
-                        lastDiskDaySeed = daySeed
+                    val bestW1 = fetchedW1.get()
+                        ?: withTimeoutOrNull(1_000L) { fastD.await() }?.takeIf { it != GamesWave1Pools() }
+                    if (bestW1 != null && bestW1 != GamesWave1Pools()) {
+                        wave1 = bestW1
                     }
-                }
+                    fetchedEditorial.get()?.let { (fetchedFeed, freshMatched) ->
+                        appleFeed = fetchedFeed
+                        if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
+                            val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
+                            matchedApplePool = mergedPool
+                            val rotated = GamesFeedCurator.rotateAppleEditorialPool(
+                                pool = mergedPool,
+                                daySeed = daySeed,
+                                forceRotateUnshown = lastDiskDaySeed != daySeed,
+                                previousShownHeroPkgs = shownHeroPkgs,
+                                previousShownEventPkgs = shownEventPkgs
+                            )
+                            activeAppleEditorial = rotated.rotatedEditorial
+                            shownHeroPkgs = rotated.nextShownHeroPkgs
+                            shownEventPkgs = rotated.nextShownEventPkgs
+                            lastDiskDaySeed = daySeed
+                        }
+                    }
 
-                delay(40L)
+                    updatesCountCache = withTimeoutOrNull(600L) { updatesJob.await() } ?: updatesCountCache
 
-                // Wave 2 (throttled via Semaphore(3) inside GamesFeedRepository)
-                val w2Result = gamesFeedRepository.fetchWave2()
-                if (w2Result != GamesWave2Pools()) {
-                    wave2 = w2Result
-                }
+                    val initialUi = emitCuratedSnapshot(isRefreshing = false, persist = true)
+                    hydratedFromMemory = true
+                    warmVisibleIcons(initialUi)
+                    launchPaletteWarmup(initialUi)
 
-                updatesCountCache = updatesJob.await()
-
-                val hasLivePools = wave1.whatWerePlaying.isNotEmpty() ||
-                    wave1.topFreeGames.isNotEmpty() ||
-                    wave2.blastsFromThePast.isNotEmpty()
-
-                val finalUi = if (hasLivePools || !hasFullVisibleCache) {
-                    emitCuratedSnapshot(isRefreshing = false, persist = true)
+                    // Quietly finish Wave 2 / any slow fetches to disk cache (only filling empty Wave 2
+                    // lower shelves; never overwriting visible Hero or What We're Playing).
+                    enrichJob = viewModelScope.launch {
+                        val bgW1 = if (fetchedW1.get() == null) runCatching { w1D.await() }.getOrNull() else null
+                        ensureActive()
+                        if (bgW1 != null && bgW1 != GamesWave1Pools()) {
+                            wave1 = bgW1
+                        }
+                        if (fetchedEditorial.get() == null) {
+                            val bgEd = runCatching { editorialD.await() }.getOrNull()
+                            ensureActive()
+                            if (bgEd != null) {
+                                val (bgFeed, bgMatched) = bgEd
+                                appleFeed = bgFeed
+                                if (bgMatched.heroes.isNotEmpty() || bgMatched.events.isNotEmpty()) {
+                                    val mergedPool = GamesFeedCurator.mergeMatchedPools(bgMatched, matchedApplePool)
+                                    matchedApplePool = mergedPool
+                                    activeAppleEditorial = mergedPool
+                                }
+                            }
+                        }
+                        val w2Result = runCatching { gamesFeedRepository.fetchWave2() }.getOrNull()
+                        ensureActive()
+                        if (w2Result != null && w2Result != GamesWave2Pools()) {
+                            wave2 = w2Result
+                        }
+                        emitCuratedSnapshot(isRefreshing = false, persist = true, emitToUi = false)
+                    }
+                    return@launch
                 } else {
-                    // Offline refresh with zero network response: keep existing cached UI intact
-                    _uiState.value.copy(
-                        updatesCount = updatesCountCache,
-                        isRefreshing = false
-                    ).also { _uiState.value = it }
+                    // Stale visible cache (>= 30 min): keep visible cards untouched and refresh
+                    // quietly into disk cache for next launch or explicit pull-to-refresh.
+                    refreshUpdatesCountOnly()
+                    enrichJob = viewModelScope.launch {
+                        val editorialJob = async(Dispatchers.IO) {
+                            val poolSnapshot = (wave1.whatWerePlaying + wave1.greatGames + wave1.topFreeGames +
+                                wave1.trendingGames + wave1.basedOnRecentDownloads +
+                                wave2.arcadePicksForYou + wave2.moreGamesYouMightLike +
+                                wave2.blastsFromThePast + wave2.bestOfWhatsHot +
+                                wave2.bestGamesWithNewUpdates + wave2.newGamesWeLove +
+                                wave2.indieGamesWeLove + localCatalog)
+                                .filter { isGameOnly(it) }
+                                .distinctBy { it.packageName }
+                            runCatching {
+                                gamesFeedRepository.fetchAndCrossMatchEditorial(
+                                    forceRefresh = false,
+                                    existingPool = poolSnapshot
+                                )
+                            }.getOrNull()
+                        }
+                        val w1Result = runCatching { gamesFeedRepository.fetchWave1() }.getOrDefault(GamesWave1Pools())
+                        ensureActive()
+                        if (w1Result != GamesWave1Pools()) {
+                            wave1 = w1Result
+                        }
+                        val edRes = editorialJob.await()
+                        ensureActive()
+                        if (edRes != null) {
+                            val (fetchedFeed, freshMatched) = edRes
+                            appleFeed = fetchedFeed
+                            if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
+                                val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
+                                matchedApplePool = mergedPool
+                                val rotated = GamesFeedCurator.rotateAppleEditorialPool(
+                                    pool = mergedPool,
+                                    daySeed = daySeed,
+                                    forceRotateUnshown = lastDiskDaySeed != daySeed,
+                                    previousShownHeroPkgs = shownHeroPkgs,
+                                    previousShownEventPkgs = shownEventPkgs
+                                )
+                                activeAppleEditorial = rotated.rotatedEditorial
+                                shownHeroPkgs = rotated.nextShownHeroPkgs
+                                shownEventPkgs = rotated.nextShownEventPkgs
+                                lastDiskDaySeed = daySeed
+                            }
+                        }
+                        val w2Result = runCatching { gamesFeedRepository.fetchWave2() }.getOrDefault(GamesWave2Pools())
+                        ensureActive()
+                        if (w2Result != GamesWave2Pools()) {
+                            wave2 = w2Result
+                        }
+                        emitCuratedSnapshot(isRefreshing = false, persist = true, emitToUi = false)
+                    }
+                    return@launch
                 }
-
-                hydratedFromMemory = true
-                warmVisibleIcons(finalUi)
-                launchPaletteWarmup(finalUi)
-
-                Log.d(
-                    TAG,
-                    "GamesViewModel ready: apple=${appleFeed.heroes.size}h/${appleFeed.events.size}e, " +
-                        "matched=${finalUi.heroEditorialCards.size} heroes, " +
-                        "${finalUi.eventsYouMightLike.size} events, " +
-                        "topFree=${finalUi.topFreeGames.size}, updates=${finalUi.updatesCount}"
-                )
             } finally {
                 if (loadId == activeLoadId) {
                     _uiState.update { state ->
@@ -762,7 +769,8 @@ internal class GamesViewModel(
 
     private suspend fun emitCuratedSnapshot(
         isRefreshing: Boolean,
-        persist: Boolean
+        persist: Boolean,
+        emitToUi: Boolean = true
     ): GamesUiState {
         val prevState = _uiState.value
         val snapshot = withContext(Dispatchers.Default) {
@@ -800,13 +808,18 @@ internal class GamesViewModel(
             if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
         }
 
-        _uiState.value = mergedUi
-        if (!isRefreshing && mergedUi.whatWerePlaying.isNotEmpty()) {
-            (repository as? PlayAppRepository)?.cacheGamesState(mergedUi)
+        if (emitToUi) {
+            _uiState.value = mergedUi
+            if (!isRefreshing && mergedUi.whatWerePlaying.isNotEmpty()) {
+                (repository as? PlayAppRepository)?.cacheGamesState(mergedUi)
+            }
         }
         if (persist && snapshot.hasPopulatedContent()) {
+            val nowMs = System.currentTimeMillis()
+            lastDiskSavedAtMs = nowMs
             gamesFeedRepository.saveDiskSnapshot(
                 snapshot.copy(
+                    savedAtMs = nowMs,
                     heroEditorialCards = mergedUi.heroEditorialCards.map { it.toRecord() },
                     eventsYouMightLike = mergedUi.eventsYouMightLike.map { it.toRecord() },
                     whatWerePlaying = mergedUi.whatWerePlaying.toList(),
@@ -964,6 +977,8 @@ internal class GamesViewModel(
     companion object {
         private const val TAG = "GamesViewModel"
         private const val REFRESH_BUDGET_MS = 3_800L
+        private const val COLD_LOAD_BUDGET_MS = 4_500L
+        private const val FEED_CACHE_TTL_MS = 30L * 60L * 1000L
 
         fun factory(
             application: Application,

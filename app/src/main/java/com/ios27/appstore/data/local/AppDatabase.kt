@@ -6,20 +6,16 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 
+import com.ios27.appstore.data.repos.FdroidAppEntity
+import com.ios27.appstore.data.repos.FdroidRepoDao
+import com.ios27.appstore.data.repos.FdroidRepoEntity
+
 /**
- * Local Room cache for the app catalog. Cached rows are always emitted even while
- * offline — the network layer only ever upserts into this database.
- *
- * v2 adds the app_metadata table (daily GitHub metadata cache) and the additive
- * metadata columns on apps. v3 adds the additive real-Play pricing columns
- * (isFree / formattedPrice / originalPrice). Destructive migration is intentional:
- * the cache is disposable and is repopulated on the next refresh. Sale state
- * (isFullDiscountFree) is intentionally in-memory only — it is time-sensitive
- * and always re-read from the live Play listing.
+ * Local Room cache for the app catalog and enabled F-Droid repositories.
  */
 @Database(
-    entities = [AppEntity::class, AppMetadataEntity::class],
-    version = 5,
+    entities = [AppEntity::class, AppMetadataEntity::class, FdroidRepoEntity::class, FdroidAppEntity::class],
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -27,6 +23,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     abstract fun appDao(): AppDao
     abstract fun appMetadataDao(): AppMetadataDao
+    abstract fun fdroidRepoDao(): FdroidRepoDao
 
     companion object {
         @Volatile

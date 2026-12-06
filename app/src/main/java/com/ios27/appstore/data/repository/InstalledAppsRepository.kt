@@ -40,7 +40,8 @@ data class InstalledAppItem(
     val isGame: Boolean,
     val installedTimeMillis: Long,
     val installSourceDisplay: String = "System / Pre-installed",
-    val installedByThisStore: Boolean = false
+    val installedByThisStore: Boolean = false,
+    val authoritativeInstallerPackage: String? = null
 )
 
 internal data class SourceResolution(
@@ -50,10 +51,10 @@ internal data class SourceResolution(
 
 /**
  * Off-main-thread repository of user-visible installed apps and games, paired with a
- * bounded 180-entry `96x96px` [ImageBitmap] [LruCache] decoded strictly on [Dispatchers.IO].
+ * bounded 300-entry `96x96px` [ImageBitmap] [LruCache] decoded strictly on [Dispatchers.IO].
  */
 object InstalledAppsRepository {
-    private const val MAX_ICON_CACHE_ENTRIES = 180
+    private const val MAX_ICON_CACHE_ENTRIES = 300
     private const val ICON_SIZE_PX = 96
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -157,6 +158,7 @@ object InstalledAppsRepository {
         val ownPackage = appContext.packageName
         val packages = queryInstalledPackages(pm)
         if (packages.isEmpty()) return emptyList()
+        val storeManagedPackages = InstallSourceTracker.getStoreManagedPackages(appContext)
 
         val items = ArrayList<InstalledAppItem>(packages.size / 3)
         for (info in packages) {
@@ -196,6 +198,12 @@ object InstalledAppsRepository {
                 versionCode = versionCode,
                 versionName = versionName
             )
+            val authoritativeInstaller = InstallSourceFilter.resolveAuthoritativeInstaller(
+                pm = pm,
+                ownPackage = ownPackage,
+                packageName = pkg,
+                storeManagedPackages = storeManagedPackages
+            )
 
             items += InstalledAppItem(
                 packageName = pkg,
@@ -207,7 +215,8 @@ object InstalledAppsRepository {
                 isGame = isGame,
                 installedTimeMillis = info.firstInstallTime,
                 installSourceDisplay = sourceResolution.display,
-                installedByThisStore = sourceResolution.installedByThisStore
+                installedByThisStore = sourceResolution.installedByThisStore,
+                authoritativeInstallerPackage = authoritativeInstaller
             )
         }
         items.sortBy { it.appName.lowercase(Locale.ROOT) }

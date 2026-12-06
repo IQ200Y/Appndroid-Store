@@ -24,6 +24,7 @@ import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.BatterySaverManager
 import com.ios27.appstore.data.settings.DownloadNetworkMode
+import com.ios27.appstore.data.settings.IgnoredUpdatesManager
 import com.ios27.appstore.data.settings.PurchasesRepository
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.installer.root.InstallManager
@@ -66,6 +67,7 @@ object AutoUpdateManager {
     private const val KEY_LAST_RUN_MS = "last_auto_update_run_ms"
     private const val KEY_FAILED_DAY = "failed_targets_day"
     private const val KEY_FAILED_TARGETS = "failed_targets_set"
+    private const val KEY_CONFLICT_PACKAGES = "signature_conflict_packages_set"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val runMutex = Mutex()
@@ -227,6 +229,10 @@ object AutoUpdateManager {
 
                 val todayKey = System.currentTimeMillis() / DAY_MS
                 val failedTargets = loadFailedTargetsForDay(prefs, todayKey).toMutableSet()
+                val conflictPackages = prefs.getStringSet(KEY_CONFLICT_PACKAGES, emptySet())
+                    ?.toMutableSet()
+                    ?: mutableSetOf()
+                val ignoredPackages = IgnoredUpdatesManager.ignoredPackages.value
                 val ownedPackages = PurchasesRepository.ownedPackages.value
                 val pausedPackages = InstallManager.pausedDownloads.value.keys
                 val progressMap = InstallManager.progressByPackage.value
@@ -239,6 +245,8 @@ object AutoUpdateManager {
                     val paidUnavailable = !item.playApp.isFree && pkg !in ownedPackages
                     pkg.isNotEmpty() &&
                         pkg != appContext.packageName &&
+                        pkg !in ignoredPackages &&
+                        pkg !in conflictPackages &&
                         !paidUnavailable &&
                         !inQueue &&
                         targetKey !in failedTargets
@@ -248,9 +256,9 @@ object AutoUpdateManager {
 
                 val silentReady = InstallerEngine.status.value.isSilentReady
                 if (silentReady) {
-                    processSilentBatch(appContext, prefs, todayKey, failedTargets, eligible)
+                    processSilentBatch(appContext, prefs, todayKey, failedTargets, conflictPackages, eligible)
                 } else {
-                    processStandardBatch(appContext, prefs, todayKey, failedTargets, eligible)
+                    processStandardBatch(appContext, prefs, todayKey, failedTargets, conflictPackages, eligible)
                 }
                 true
             }
@@ -264,6 +272,7 @@ object AutoUpdateManager {
         prefs: android.content.SharedPreferences,
         todayKey: Long,
         failedTargets: MutableSet<String>,
+        conflictPackages: MutableSet<String>,
         eligible: List<AppUpdateItem>
     ) {
         val succeeded = ArrayList<AppUpdateItem>()
@@ -274,12 +283,24 @@ object AutoUpdateManager {
             val pkg = item.packageName
             if (isPackageBusy(pkg)) continue
 
-            InstallerEngine.startDownload(item.playApp, bypassNetworkCheck = false)
-            when (awaitTransferOutcome(pkg, PER_APP_TIMEOUT_MS)) {
+            InstallManager.markSilentAutoUpdate(pkg)
+            val outcome = try {
+                InstallerEngine.startDownload(item.playApp, bypassNetworkCheck = false)
+                awaitTransferOutcome(pkg, PER_APP_TIMEOUT_MS)
+            } finally {
+                InstallManager.unmarkSilentAutoUpdate(pkg)
+            }
+            when (outcome) {
                 TransferOutcome.SUCCESS -> succeeded.add(item)
                 TransferOutcome.FAILED -> {
-                    failedTargets.add(targetKey(pkg, item.playApp.versionCode))
-                    saveFailedTargetsForDay(prefs, todayKey, failedTargets)
+                    val failMsg = InstallManager.progressByPackage.value[pkg]?.message
+                    if (InstallManager.isSignatureConflictMessage(failMsg)) {
+                        conflictPackages.add(pkg)
+                        prefs.edit().putStringSet(KEY_CONFLICT_PACKAGES, conflictPackages.toSet()).apply()
+                    } else {
+                        failedTargets.add(targetKey(pkg, item.playApp.versionCode))
+                        saveFailedTargetsForDay(prefs, todayKey, failedTargets)
+                    }
                 }
                 TransferOutcome.PAUSED,
                 TransferOutcome.CANCELLED -> break
@@ -298,6 +319,7 @@ object AutoUpdateManager {
         prefs: android.content.SharedPreferences,
         todayKey: Long,
         failedTargets: MutableSet<String>,
+        conflictPackages: MutableSet<String>,
         eligible: List<AppUpdateItem>
     ) {
         val maxStage = if (isAppInForeground(appContext)) 1 else MAX_STANDARD_STAGED_PER_RUN
@@ -319,12 +341,24 @@ object AutoUpdateManager {
             }
 
             stagedCount++
-            InstallerEngine.startDownload(item.playApp, bypassNetworkCheck = false)
-            when (awaitTransferOutcome(pkg, PER_APP_TIMEOUT_MS)) {
+            InstallManager.markSilentAutoUpdate(pkg)
+            val outcome = try {
+                InstallerEngine.startDownload(item.playApp, bypassNetworkCheck = false)
+                awaitTransferOutcome(pkg, PER_APP_TIMEOUT_MS)
+            } finally {
+                InstallManager.unmarkSilentAutoUpdate(pkg)
+            }
+            when (outcome) {
                 TransferOutcome.SUCCESS -> succeeded.add(item)
                 TransferOutcome.FAILED -> {
-                    failedTargets.add(targetKey(pkg, item.playApp.versionCode))
-                    saveFailedTargetsForDay(prefs, todayKey, failedTargets)
+                    val failMsg = InstallManager.progressByPackage.value[pkg]?.message
+                    if (InstallManager.isSignatureConflictMessage(failMsg)) {
+                        conflictPackages.add(pkg)
+                        prefs.edit().putStringSet(KEY_CONFLICT_PACKAGES, conflictPackages.toSet()).apply()
+                    } else {
+                        failedTargets.add(targetKey(pkg, item.playApp.versionCode))
+                        saveFailedTargetsForDay(prefs, todayKey, failedTargets)
+                    }
                 }
                 TransferOutcome.PAUSED,
                 TransferOutcome.CANCELLED -> break

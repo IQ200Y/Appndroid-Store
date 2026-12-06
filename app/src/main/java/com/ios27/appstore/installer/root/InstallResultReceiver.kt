@@ -57,10 +57,13 @@ class InstallResultReceiver : BroadcastReceiver() {
         val statusMessage = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
         val isUninstall = intent.getBooleanExtra(EXTRA_IS_UNINSTALL, false)
         val success = status == PackageInstaller.STATUS_SUCCESS
+        val isConflict = status == PackageInstaller.STATUS_FAILURE_CONFLICT ||
+            InstallManager.isSignatureConflictMessage(statusMessage)
 
         val message = when {
             success && isUninstall -> "Uninstalled $packageName"
             success -> "Installed $packageName"
+            isConflict -> "INSTALL_FAILED_UPDATE_INCOMPATIBLE: ${statusMessage.ifBlank { "Signature mismatch" }}"
             statusMessage.isNotBlank() -> statusMessage
             status == PackageInstaller.STATUS_FAILURE_ABORTED ->
                 if (isUninstall) "Uninstall cancelled" else "Installation cancelled"

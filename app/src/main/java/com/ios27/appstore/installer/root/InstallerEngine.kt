@@ -505,12 +505,16 @@ object InstallerEngine {
     internal fun parseSessionId(output: String): String? =
         SESSION_ID_REGEX.find(output)?.groupValues?.getOrNull(1)
 
-    internal fun buildCreateSessionCommand(installerPackage: String = VENDING_INSTALLER): String {
+    internal fun buildCreateSessionCommand(
+        installerPackage: String = VENDING_INSTALLER,
+        allowDowngrade: Boolean = false
+    ): String {
         val pkg = installerPackage.trim().ifEmpty { VENDING_INSTALLER }
+        val flags = if (allowDowngrade) "-r -d" else "-r"
         return if (PACKAGE_NAME_REGEX.matches(pkg)) {
-            "pm install-create -i $pkg -r"
+            "pm install-create -i $pkg $flags"
         } else {
-            "pm install-create -i $VENDING_INSTALLER -r"
+            "pm install-create -i $VENDING_INSTALLER $flags"
         }
     }
 
@@ -535,6 +539,7 @@ object InstallerEngine {
         context: Context,
         packageName: String,
         apkFiles: List<File>,
+        allowDowngrade: Boolean = false,
         onProgress: (Float) -> Unit = {}
     ): InstallSubmission {
         if (apkFiles.isEmpty()) {
@@ -558,7 +563,7 @@ object InstallerEngine {
                         message = "Root access not granted. Grant Superuser access or switch Installer Engine to Auto."
                     )
                 } else {
-                    installWithRootSession(apkFiles, onProgress)
+                    installWithRootSession(ctx, apkFiles, allowDowngrade, onProgress)
                 }
             }
 
@@ -577,7 +582,7 @@ object InstallerEngine {
                             message = "Shizuku permission needed — grant access in the prompt and retry."
                         )
                     }
-                    else -> installWithShizukuSession(ctx, apkFiles, onProgress)
+                    else -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, onProgress)
                 }
             }
 
@@ -585,8 +590,8 @@ object InstallerEngine {
                 installViaStandard(ctx, packageName, apkFiles, onProgress)
 
             InstallerMode.AUTO -> when (snap.activeBackend) {
-                ResolvedBackend.ROOT -> installWithRootSession(apkFiles, onProgress)
-                ResolvedBackend.SHIZUKU -> installWithShizukuSession(ctx, apkFiles, onProgress)
+                ResolvedBackend.ROOT -> installWithRootSession(ctx, apkFiles, allowDowngrade, onProgress)
+                ResolvedBackend.SHIZUKU -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, onProgress)
                 ResolvedBackend.STANDARD -> installViaStandard(ctx, packageName, apkFiles, onProgress)
             }
         }
@@ -717,15 +722,24 @@ object InstallerEngine {
     }
 
     private fun installWithRootSession(
+        context: Context,
         apkFiles: List<File>,
+        allowDowngrade: Boolean = false,
         onProgress: (Float) -> Unit
     ): InstallSubmission {
         requireBackgroundThread("Root install")
         ensureShellConfigured()
-        val createCmd = buildCreateSessionCommand(VENDING_INSTALLER)
-        val createResult = Shell.cmd(createCmd).exec()
-        val createText = (createResult.out + createResult.err).joinToString("\n")
-        val sessionId = if (createResult.isSuccess) parseSessionId(createText) else null
+        val createCmd = buildCreateSessionCommand(context.packageName, allowDowngrade)
+        val downgradeFlags = if (allowDowngrade) "-r -d" else "-r"
+        var createResult = Shell.cmd(createCmd).exec()
+        var createText = (createResult.out + createResult.err).joinToString("\n")
+        var sessionId = if (createResult.isSuccess) parseSessionId(createText) else null
+        if (sessionId == null) {
+            // Safe automatic fallback without -i if device rejects the installer package flag.
+            createResult = Shell.cmd("pm install-create $downgradeFlags").exec()
+            createText = (createResult.out + createResult.err).joinToString("\n")
+            sessionId = if (createResult.isSuccess) parseSessionId(createText) else null
+        }
         if (sessionId == null) {
             return InstallSubmission(
                 accepted = false,
@@ -799,12 +813,14 @@ object InstallerEngine {
     private fun installWithShizukuSession(
         context: Context,
         apkFiles: List<File>,
+        allowDowngrade: Boolean = false,
         onProgress: (Float) -> Unit
     ): InstallSubmission {
         requireBackgroundThread("Shizuku install")
         return try {
             withShizukuService(context) { service ->
-                val createResp = service.createInstallSession(VENDING_INSTALLER).orEmpty()
+                val installerArg = if (allowDowngrade) "downgrade:${context.packageName}" else context.packageName
+                val createResp = service.createInstallSession(installerArg).orEmpty()
                 if (!createResp.startsWith("OK:")) {
                     return@withShizukuService InstallSubmission(
                         accepted = false,

@@ -318,12 +318,32 @@ fun Modifier.highRefractionGlass(
         )
     }
 
+    val glassConfig = LocalLiquidGlassConfig.current
     val colors = LocalAppColors.current
+    val shape = squircle(cornerRadius)
+    if (!glassConfig.cardsAndToolbarsBlurEnabled && !glassConfig.needsButtonsLiveBackdrop) {
+        val solidBg = if (tint != Color.Unspecified) {
+            tint.copy(alpha = 0.96f)
+        } else if (colors.isDark) {
+            Color(0xFF1C1C1E).copy(alpha = 0.96f)
+        } else {
+            Color(0xFFF7F7F9).copy(alpha = 0.96f)
+        }
+        val solidRim = if (colors.isDark) {
+            Color.White.copy(alpha = 0.14f * rimIntensity)
+        } else {
+            Color.Black.copy(alpha = 0.08f * rimIntensity)
+        }
+        return this
+            .clipCompat(shape)
+            .background(solidBg)
+            .then(if (rimIntensity > 0f) Modifier.border(0.75.dp, solidRim, shape) else Modifier)
+    }
+
     val hazeState = LocalHazeState.current
     val velocityState = LocalGlassScrollVelocity.current
     val ambientTone = LocalGlassContentTone.current
     val tone = if (contentTone == GlassContentTone.AUTO) ambientTone else contentTone
-    val shape = squircle(cornerRadius)
     val (shader, effect) = rememberOpticalEffect()
 
     // Touch response: the material brightens slightly while held.

@@ -442,13 +442,6 @@ object AppDetailRepository {
 
             storeCache(pkg, finalState)
             recordDetailViewSignal(finalState)
-            if (finalState.appInfo.versionCode > 0L) {
-                runCatching {
-                    AppApplication.appContext()?.let { ctx ->
-                        UpdatesRepository.observeRemoteAppVersion(ctx, finalState.appInfo)
-                    }
-                }
-            }
             onStateUpdate(finalState)
             finalState
         }
@@ -517,13 +510,6 @@ object AppDetailRepository {
         )
         storeCache(packageName, finalState)
         recordDetailViewSignal(finalState)
-        if (finalState.appInfo.versionCode > 0L) {
-            runCatching {
-                AppApplication.appContext()?.let { ctx ->
-                    UpdatesRepository.observeRemoteAppVersion(ctx, finalState.appInfo)
-                }
-            }
-        }
         onStateUpdate(finalState)
         finalState
     }

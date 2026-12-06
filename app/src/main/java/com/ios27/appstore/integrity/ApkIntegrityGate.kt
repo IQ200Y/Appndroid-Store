@@ -13,19 +13,12 @@ import java.util.Locale
 import java.util.zip.ZipFile
 
 /**
- * Defensive, on-device static analysis gate.
- *
- * A candidate APK (or XAPK/APKM bundle) is validated WITHOUT executing it:
- *  1. SHA-256 of the artefact,
- *  2. manifest validation via PackageManager — package ID, version continuity,
- *     and intrusive overlay permissions,
- *  3. signing-block presence (v1 META-INF or v2 signing block),
- *  4. a streaming DEX scan for mod-menu / injector / licence-bypass classes,
- *  5. anti-cheat tag filter over the listing metadata.
- *
- * The gate never "unlocks" or modifies anything. It only decides whether a
- * third-party binary is safe enough to hand to the installer, and returns a
- * [ResolvedPackage] suitable for the normalized JSON output.
+ * Static pre-install check for candidate APKs:
+ * 1. SHA-256 digest
+ * 2. PackageManager manifest checks (package name, version continuity, overlay permissions)
+ * 3. Signature block presence (v1 META-INF or v2/v3 signing block)
+ * 4. Streaming DEX scan for mod-menu/injector/license-bypass markers
+ * 5. Metadata cheat-tag filter
  */
 class ApkIntegrityGate(private val context: Context) {
 
@@ -43,7 +36,7 @@ class ApkIntegrityGate(private val context: Context) {
         val sha = sha256(file)
         Log.d(TAG, "inspect pkg=${candidate.packageName} sha256=$sha size=${file.length()}")
 
-        // 5. Anti-cheat metadata filter — cheapest, do it first.
+        // Check metadata tags first (cheapest filter).
         val metadata = (listOf(candidate.displayName) + candidate.tags).joinToString(" ")
         ThreatSignatures.cheatTagMatch(metadata)?.let { pattern ->
             return@withContext GateResult(
@@ -52,7 +45,7 @@ class ApkIntegrityGate(private val context: Context) {
             )
         }
 
-        // 2. Manifest validation through the platform's own archive parser.
+        // Validate manifest via PackageManager.
         val sigFlag = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
         } else {
@@ -105,7 +98,7 @@ class ApkIntegrityGate(private val context: Context) {
             )
         }
 
-        // 3 + 4. ZIP-level signature presence and streaming DEX marker scan.
+        // Check signing block presence and scan DEX entries.
         val (hasSignature, dexCount, dexHit) = inspectArchive(file)
         if (!hasSignature) {
             return@withContext GateResult(
@@ -125,7 +118,7 @@ class ApkIntegrityGate(private val context: Context) {
             )
         }
 
-        // Provenance-based classification. No cracked/redistributed class exists.
+        // Classify release provenance.
         val classification = when (candidate.sourcePlatform) {
             SourcePlatform.FDROID -> ReleaseClassification.OPEN_SOURCE
             SourcePlatform.GOOGLE_PLAY -> ReleaseClassification.UNTOUCHED_OFFICIAL
