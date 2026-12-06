@@ -11,9 +11,11 @@ import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
 import com.ios27.appstore.data.repository.RepositoryProvider
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.CurrencyRepository
+import com.ios27.appstore.data.settings.IgnoredUpdatesManager
 import com.ios27.appstore.data.settings.PurchasesRepository
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.data.sync.CatalogSyncScheduler
+import com.ios27.appstore.data.updates.StoreSelfUpdateManager
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.installer.root.InstalledPackageMonitor
 import com.ios27.appstore.installer.root.InstallerEngine
@@ -100,6 +102,8 @@ class AppApplication : Application(), ImageLoaderFactory {
         // Light/Dark theme and NavBar config with zero flash.
         runCatching { SettingsRepository.init(applicationContext) }
             .onFailure { error -> android.util.Log.w(TAG, "settings init failed", error) }
+        runCatching { IgnoredUpdatesManager.init(applicationContext) }
+            .onFailure { error -> android.util.Log.w(TAG, "ignored updates init failed", error) }
         runCatching { NetworkMonitor.init(applicationContext) }
             .onFailure { error -> android.util.Log.w(TAG, "network monitor init failed", error) }
         // Give the installer an explicit Context; its hidden-API reflection
@@ -119,6 +123,9 @@ class AppApplication : Application(), ImageLoaderFactory {
         }
         SettingsRepository.autoUpdateSettingListener = { ctx, enabled ->
             AutoUpdateManager.onAutoUpdateSettingChanged(ctx, enabled)
+        }
+        SettingsRepository.includeSideloadedUpdatesListener = { ctx, enabled ->
+            UpdatesRepository.onIncludeSideloadedChanged(ctx, enabled)
         }
         SettingsRepository.downloadNetworkModeListener = { ctx, mode ->
             AutoUpdateManager.onDownloadNetworkModeChanged(ctx, mode)
@@ -168,6 +175,10 @@ class AppApplication : Application(), ImageLoaderFactory {
                 .onFailure { error -> android.util.Log.w(TAG, "auto-update enqueue failed", error) }
             runCatching { AutoUpdateManager.triggerCheckAsync(applicationContext, bypassCooldown = false) }
                 .onFailure { error -> android.util.Log.w(TAG, "auto-update startup trigger failed", error) }
+            runCatching { StoreSelfUpdateManager.cleanupObsoleteUpdateApksAsync(applicationContext) }
+                .onFailure { error -> android.util.Log.w(TAG, "store self-update cleanup failed", error) }
+            runCatching { StoreSelfUpdateManager.checkForStoreUpdateAsync(applicationContext, manual = false) }
+                .onFailure { error -> android.util.Log.w(TAG, "store self-update check failed", error) }
         }
     }
 

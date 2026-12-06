@@ -92,6 +92,9 @@ object SettingsRepository {
     private const val KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED = "recommendation_notifications_enabled"
     private const val KEY_UPDATE_NOTIFICATIONS_ENABLED = "update_notifications_enabled"
     private const val KEY_AUTO_UPDATE_APPS_ENABLED = "auto_update_apps_enabled"
+    private const val KEY_INCLUDE_SIDELOADED_UPDATES = "include_sideloaded_updates"
+    private const val KEY_AUTO_DELETE_APKS_AFTER_INSTALL = "auto_delete_apks_after_install"
+    private const val KEY_MAX_CONCURRENT_DOWNLOADS = "max_concurrent_downloads"
     private const val DEFAULT_PREFERRED_TRANSLATE_LANG = "ar"
     private val DEFAULT_FAVORITE_TRANSLATE_LANGS = setOf("ar", "en")
 
@@ -133,6 +136,12 @@ object SettingsRepository {
     private val _autoUpdateAppsEnabledFlow = MutableStateFlow(false)
     val autoUpdateAppsEnabledFlow: StateFlow<Boolean> = _autoUpdateAppsEnabledFlow.asStateFlow()
 
+    private val _includeSideloadedUpdatesFlow = MutableStateFlow(false)
+    val includeSideloadedUpdatesFlow: StateFlow<Boolean> = _includeSideloadedUpdatesFlow.asStateFlow()
+
+    private val _autoDeleteApksAfterInstallFlow = MutableStateFlow(true)
+    val autoDeleteApksAfterInstallFlow: StateFlow<Boolean> = _autoDeleteApksAfterInstallFlow.asStateFlow()
+
     val appLanguageTagFlow: StateFlow<String> = AppLanguageManager.currentLanguageTagFlow
 
     @Volatile
@@ -146,6 +155,9 @@ object SettingsRepository {
 
     @Volatile
     var autoUpdateSettingListener: ((Context, Boolean) -> Unit)? = null
+
+    @Volatile
+    var includeSideloadedUpdatesListener: ((Context, Boolean) -> Unit)? = null
 
     @Volatile
     var downloadNetworkModeListener: ((Context, DownloadNetworkMode) -> Unit)? = null
@@ -186,6 +198,12 @@ object SettingsRepository {
         }
         if (_autoUpdateAppsEnabledFlow.value != next.autoUpdateAppsEnabled) {
             _autoUpdateAppsEnabledFlow.value = next.autoUpdateAppsEnabled
+        }
+        if (_includeSideloadedUpdatesFlow.value != next.includeSideloadedUpdates) {
+            _includeSideloadedUpdatesFlow.value = next.includeSideloadedUpdates
+        }
+        if (_autoDeleteApksAfterInstallFlow.value != next.autoDeleteApksAfterInstall) {
+            _autoDeleteApksAfterInstallFlow.value = next.autoDeleteApksAfterInstall
         }
     }
 
@@ -397,6 +415,9 @@ object SettingsRepository {
             prefs.getBoolean(KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED, true)
         val updateNotificationsEnabled = prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS_ENABLED, true)
         val autoUpdateAppsEnabled = prefs.getBoolean(KEY_AUTO_UPDATE_APPS_ENABLED, false)
+        val includeSideloadedUpdates = prefs.getBoolean(KEY_INCLUDE_SIDELOADED_UPDATES, false)
+        val autoDeleteApksAfterInstall = prefs.getBoolean(KEY_AUTO_DELETE_APKS_AFTER_INSTALL, true)
+        val maxConcurrentDownloads = prefs.getInt(KEY_MAX_CONCURRENT_DOWNLOADS, 3).coerceIn(1, 5)
 
         RegionManager.setMode(regionMode)
         synchronized(stateLock) {
@@ -430,7 +451,10 @@ object SettingsRepository {
                     downloadNotificationsEnabled = downloadNotificationsEnabled,
                     recommendationNotificationsEnabled = recommendationNotificationsEnabled,
                     updateNotificationsEnabled = updateNotificationsEnabled,
-                    autoUpdateAppsEnabled = autoUpdateAppsEnabled
+                    autoUpdateAppsEnabled = autoUpdateAppsEnabled,
+                    includeSideloadedUpdates = includeSideloadedUpdates,
+                    autoDeleteApksAfterInstall = autoDeleteApksAfterInstall,
+                    maxConcurrentDownloads = maxConcurrentDownloads
                 )
             )
         }
@@ -444,6 +468,7 @@ object SettingsRepository {
             downloadNotificationSettingListener = null
             updateNotificationSettingListener = null
             autoUpdateSettingListener = null
+            includeSideloadedUpdatesListener = null
             downloadNetworkModeListener = null
             recommendationSettingChangeHookForTest = null
             downloadNotificationSettingChangeHookForTest = null
@@ -977,6 +1002,49 @@ object SettingsRepository {
         }
         return changed
     }
+
+    fun setAutoDeleteApksAfterInstall(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        updateBooleanSettingInPrefs(
+            prefs = prefs(appContext),
+            key = KEY_AUTO_DELETE_APKS_AFTER_INSTALL,
+            enabled = enabled,
+            currentValue = { it.autoDeleteApksAfterInstall },
+            updateState = { state, value -> state.copy(autoDeleteApksAfterInstall = value) }
+        )
+    }
+
+    fun setMaxConcurrentDownloads(context: Context, maxConcurrent: Int) {
+        val appContext = context.applicationContext
+        init(appContext)
+        val clamped = maxConcurrent.coerceIn(1, 5)
+        synchronized(stateLock) {
+            if (_settings.value.maxConcurrentDownloads == clamped) return
+            updateSettings { it.copy(maxConcurrentDownloads = clamped) }
+            prefs(appContext).edit().putInt(KEY_MAX_CONCURRENT_DOWNLOADS, clamped).apply()
+        }
+        runCatching { com.ios27.appstore.installer.root.InstallManager.onConcurrencyLimitChanged() }
+    }
+
+    fun setIncludeSideloadedUpdates(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        if (setIncludeSideloadedUpdatesInPrefs(prefs(appContext), enabled)) {
+            runCatching { includeSideloadedUpdatesListener?.invoke(appContext, enabled) }
+        }
+    }
+
+    internal fun setIncludeSideloadedUpdatesInPrefs(
+        prefs: SharedPreferences,
+        enabled: Boolean
+    ): Boolean = updateBooleanSettingInPrefs(
+        prefs = prefs,
+        key = KEY_INCLUDE_SIDELOADED_UPDATES,
+        enabled = enabled,
+        currentValue = { it.includeSideloadedUpdates },
+        updateState = { state, value -> state.copy(includeSideloadedUpdates = value) }
+    )
 
     private inline fun updateBooleanSettingInPrefs(
         prefs: SharedPreferences,

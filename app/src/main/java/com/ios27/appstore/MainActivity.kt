@@ -31,6 +31,7 @@ import com.ios27.appstore.data.repository.RepositoryProvider
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.AppVisibilityManager
 import com.ios27.appstore.data.settings.BatterySaverManager
+import com.ios27.appstore.data.settings.IgnoredUpdatesManager
 import com.ios27.appstore.data.settings.DeviceGlassCapabilities
 import com.ios27.appstore.data.settings.LocalBatterySaverState
 import com.ios27.appstore.data.settings.SettingsRepository
@@ -59,6 +60,8 @@ class MainActivity : ComponentActivity() {
 
     private var initialDetailPackage by mutableStateOf<String?>(null)
     private var deepLinkToken by mutableLongStateOf(0L)
+    private var initialSearchQuery by mutableStateOf<String?>(null)
+    private var searchDeepLinkToken by mutableLongStateOf(0L)
     private var openUpdatesSheetToken by mutableLongStateOf(0L)
     private var systemConfigVersion by mutableLongStateOf(0L)
 
@@ -98,8 +101,18 @@ class MainActivity : ComponentActivity() {
         SettingsRepository.init(applicationContext)
         NetworkMonitor.init(applicationContext)
         AppVisibilityManager.init(applicationContext)
+        IgnoredUpdatesManager.init(applicationContext)
         BatterySaverManager.init(applicationContext)
+        com.ios27.appstore.data.repos.FdroidRepositoryManager.ensureSeeded(applicationContext)
+        com.ios27.appstore.data.repos.GitHubReleasesRepository.init(applicationContext)
         initialDetailPackage = extractPackage(intent)
+        if (initialDetailPackage == null) {
+            val q = extractSearchQuery(intent)
+            if (!q.isNullOrBlank()) {
+                initialSearchQuery = q
+                searchDeepLinkToken += 1L
+            }
+        }
         if (savedInstanceState == null && shouldOpenUpdatesSheet(intent)) {
             openUpdatesSheetToken += 1L
         }
@@ -157,6 +170,8 @@ class MainActivity : ComponentActivity() {
                             repository = repository,
                             initialDetailPackage = initialDetailPackage,
                             deepLinkVersion = deepLinkToken,
+                            initialSearchQuery = initialSearchQuery,
+                            searchDeepLinkVersion = searchDeepLinkToken,
                             openUpdatesSheetVersion = openUpdatesSheetToken,
                         )
                     }
@@ -216,6 +231,12 @@ class MainActivity : ComponentActivity() {
         if (!pkg.isNullOrBlank()) {
             initialDetailPackage = pkg
             deepLinkToken += 1L
+        } else {
+            val query = extractSearchQuery(intent)
+            if (!query.isNullOrBlank()) {
+                initialSearchQuery = query
+                searchDeepLinkToken += 1L
+            }
         }
         if (shouldOpenUpdatesSheet(intent)) {
             openUpdatesSheetToken += 1L
@@ -227,6 +248,23 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_OPEN_PACKAGE_NAME = NotificationPermissionHelper.EXTRA_OPEN_PACKAGE_NAME
         const val EXTRA_OPEN_UPDATES_SHEET = NotificationPermissionHelper.EXTRA_OPEN_UPDATES_SHEET
         private const val PLAY_HOST = "play.google.com"
+        private val VALID_PACKAGE_REGEX = Regex("^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z0-9_]+)+$")
+
+        private fun sanitizePackageName(raw: String?): String? {
+            val clean = raw?.trim().orEmpty()
+            if (clean.length !in 3..180) return null
+            return clean.takeIf { VALID_PACKAGE_REGEX.matches(it) }
+        }
+
+        private fun sanitizeSearchQuery(raw: String?): String? {
+            val clean = raw?.trim()
+                ?.replace(Regex("[\\p{Cntrl}]+"), " ")
+                ?.replace(Regex("\\s+"), " ")
+                ?.take(120)
+                ?.trim()
+                .orEmpty()
+            return clean.takeIf { it.isNotEmpty() }
+        }
 
         /** Returns `true` when [intent] was launched from a grouped updates notification. */
         @JvmStatic
@@ -234,17 +272,12 @@ class MainActivity : ComponentActivity() {
             intent?.getBooleanExtra(EXTRA_OPEN_UPDATES_SHEET, false) == true
 
         /**
-         * Extracts a target package name from [EXTRA_OPEN_PACKAGE_NAME] (notification taps)
-         * or the `id` query parameter of a supported store link.
-         * Returns null for unrelated intents, malformed data, or links with no
-         * package id, so callers can simply ignore the result.
+         * Extracts a sanitized package name from [EXTRA_OPEN_PACKAGE_NAME] or supported
+         * `market://` / `play.google.com` links (`details?id=` or `search?q=pname:`).
          */
         @JvmStatic
         fun extractPackage(intent: Intent?): String? {
-            val directPkg = intent?.getStringExtra(EXTRA_OPEN_PACKAGE_NAME)
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
-            if (directPkg != null) return directPkg
+            sanitizePackageName(intent?.getStringExtra(EXTRA_OPEN_PACKAGE_NAME))?.let { return it }
 
             val data: Uri = intent?.data ?: return null
             val scheme = data.scheme?.lowercase(Locale.ROOT)
@@ -259,9 +292,41 @@ class MainActivity : ComponentActivity() {
 
             if (!isMarket && !isPlay && !isStringMatch) return null
 
-            return data.getQueryParameter("id")
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
+            sanitizePackageName(data.getQueryParameter("id"))?.let { return it }
+
+            // Handle market://search?q=pname:<packageName> links as direct app detail targets.
+            val q = data.getQueryParameter("q")?.trim().orEmpty()
+            if (q.startsWith("pname:", ignoreCase = true)) {
+                return sanitizePackageName(q.substringAfter(':'))
+            }
+            return null
+        }
+
+        /**
+         * Extracts a sanitized search query from `market://search?q=` or
+         * `https://play.google.com/store/search?q=`.
+         */
+        @JvmStatic
+        fun extractSearchQuery(intent: Intent?): String? {
+            val data: Uri = intent?.data ?: return null
+            val scheme = data.scheme?.lowercase(Locale.ROOT)
+            val host = data.host?.lowercase(Locale.ROOT)
+            val path = data.path?.lowercase(Locale.ROOT).orEmpty()
+
+            val isMarketSearch = scheme == "market" && host == "search"
+            val isPlaySearch = (scheme == "https" || scheme == "http") &&
+                host == PLAY_HOST &&
+                path.startsWith("/store/search")
+
+            if (!isMarketSearch && !isPlaySearch) return null
+            val rawQ = data.getQueryParameter("q")?.trim().orEmpty()
+            if (rawQ.startsWith("pname:", ignoreCase = true)) return null
+            val stripped = if (rawQ.startsWith("pub:", ignoreCase = true)) {
+                rawQ.substringAfter(':').trim()
+            } else {
+                rawQ
+            }
+            return sanitizeSearchQuery(stripped)
         }
     }
 }

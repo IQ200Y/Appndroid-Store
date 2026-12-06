@@ -22,6 +22,11 @@
 # WorkManager background workers & App components
 # -----------------------------------------------------------------------------
 -keep class com.ios27.appstore.data.sync.** { *; }
+-keep class com.ios27.appstore.data.updates.** { *; }
+-keep class com.ios27.appstore.data.settings.** { *; }
+-keep class com.ios27.appstore.data.repository.AppUpdateItem { *; }
+-keep class com.ios27.appstore.notifications.AutoUpdateWorker { *; }
+-keep class com.ios27.appstore.notifications.UpdateNotificationWorker { *; }
 -keep class * extends androidx.work.ListenableWorker {
     public <init>(...);
 }
@@ -125,3 +130,15 @@
 -keepnames class kotlinx.coroutines.CoroutineExceptionHandler {}
 -keep class kotlin.Metadata { *; }
 -dontwarn kotlinx.coroutines.**
+
+# -----------------------------------------------------------------------------
+# v2.1.0 Repositories, GitHub Releases, Version History, Updates & Backup
+# -----------------------------------------------------------------------------
+-keep class com.ios27.appstore.data.repos.** { *; }
+-keep interface com.ios27.appstore.data.repos.** { *; }
+-keep class com.ios27.appstore.data.updates.** { *; }
+-keep class com.ios27.appstore.data.settings.** { *; }
+-keep class com.ios27.appstore.data.repository.AppUpdateItem { *; }
+-keep class com.ios27.appstore.installer.root.ApkCompatibilityValidator** { *; }
+-keep class com.ios27.appstore.notifications.AutoUpdateWorker { *; }
+-keep class com.ios27.appstore.notifications.UpdateNotificationWorker { *; }

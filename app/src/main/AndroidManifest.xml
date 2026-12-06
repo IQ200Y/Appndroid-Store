@@ -76,15 +76,16 @@
             <!-- Launcher entry points live on the <activity-alias> declarations below
                  (dynamic App Icon picker); MainActivity itself must stay enabled. -->
 
-            <!-- market://details?id=<package> -->
+            <!-- market://details?id=<package> and market://search?q=<query> -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="market" android:host="details" />
+                <data android:scheme="market" android:host="search" />
             </intent-filter>
 
-            <!-- https://play.google.com/store/apps/details?id=<package> -->
+            <!-- https://play.google.com/store/apps/details and /store/search -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -97,6 +98,14 @@
                     android:scheme="http"
                     android:host="play.google.com"
                     android:pathPrefix="/store/apps/details" />
+                <data
+                    android:scheme="https"
+                    android:host="play.google.com"
+                    android:pathPrefix="/store/search" />
+                <data
+                    android:scheme="http"
+                    android:host="play.google.com"
+                    android:pathPrefix="/store/search" />
             </intent-filter>
         </activity>
 
@@ -268,6 +277,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity-alias>
+
+        <!-- FileProvider exposing downloaded store self-update APKs safely for Standard installer. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
 
         <!-- Shizuku binder provider for no-root silent installations. -->
         <provider

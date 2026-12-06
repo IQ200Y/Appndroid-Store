@@ -225,7 +225,10 @@ data class AppSettingsState(
     val downloadNotificationsEnabled: Boolean = true,
     val recommendationNotificationsEnabled: Boolean = true,
     val updateNotificationsEnabled: Boolean = true,
-    val autoUpdateAppsEnabled: Boolean = false
+    val autoUpdateAppsEnabled: Boolean = false,
+    val includeSideloadedUpdates: Boolean = false,
+    val autoDeleteApksAfterInstall: Boolean = true,
+    val maxConcurrentDownloads: Int = 3
 ) {
     /** Canonical speed cap in kilobytes/second (`100..102_400` KB/s = `100 MB/s`). */
     val resolvedSpeedKbps: Long
