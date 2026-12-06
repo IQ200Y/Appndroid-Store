@@ -2,9 +2,9 @@
 
 <img src="docs/screenshots/banner.jpg" alt="Appndroid Store" width="700" />
 
-# Appndroid Store (`v2.0.0`)
+# Appndroid Store (`v2.1.0`)
 
-[![Version](https://img.shields.io/badge/Version-v2.0.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases)
+[![Version](https://img.shields.io/badge/Version-v2.1.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-34C759?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Built With](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](LICENSE)
@@ -20,7 +20,7 @@
 
 ## Screenshots
 
-| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.0.0`) | Tablet · Adaptive Layout |
+| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.1.0`) | Tablet · Adaptive Layout |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/phone-today.jpg" alt="Phone Today" width="210" /> | <img src="docs/screenshots/phone-detail.jpg" alt="Phone App Detail" width="210" /> | <img src="docs/screenshots/phone-settings.jpg" alt="Phone Settings" width="210" /> | <img src="docs/screenshots/tablet-layout.jpg" alt="Tablet Layout" width="260" /> |
 
@@ -28,12 +28,13 @@
 
 ## Key Features
 
-- **Liquid Glass UI & Smooth 120Hz Experience:** Live optical backdrop refraction powered by `io.github.kyant0:backdrop` and `dev.chrisbanes.haze`, offering configurable surface presets (`Liquid Glass`, `Frosted`, `Solid`, `Custom`), specular rim highlights, and fluid physics-driven animations.
-- **Adaptive Phone & Tablet Layouts:** Responsive window-size-class layouts across Phone, Tablet Portrait, and Tablet Landscape, with customizable navigation bar positioning (`Auto`, `Top`, `Bottom`), display styles, and reorderable tabs.
-- **Multi-Source & Multi-Mirror Downloads:** Supports `Google Play`, `APKPure`, `Uptodown`, `APKCombo`, `Aptoide`, `F-Droid`, `IzzyOnDroid`, and `APKMirror` with mirror ping/latency indicators, APK integrity checks, concurrent download queue, configurable download speed limits, and Download Network policies (`Auto`, `Wi-Fi Only`, `Mobile Data Only`).
-- **Flexible Installer Engines & Auto-Updates:** Supports `Auto`, `Shizuku (Silent)`, `Root (Silent)`, and `Standard` installation modes, plus an optional battery-friendly, network-aware **Auto-Update Apps & Games** background engine powered by WorkManager.
+- **Liquid Glass UI & 120Hz Performance:** Live optical backdrop refraction powered by `io.github.kyant0:backdrop` and `dev.chrisbanes.haze`, with `Liquid Glass`, `Frosted`, `Solid`, and `Custom` presets, optical Liquid Glass switches and sliders, floating top notifications, and full blur/shader bypass in `Solid` and `Battery Saver` modes for older devices.
+- **Adaptive Phone & Tablet Layouts:** Responsive window-size-class layouts across Phone, Tablet Portrait, and Tablet Landscape, with customizable navigation bar positioning (`Auto`, `Top`, `Bottom`), display styles, sticky live preview, and reorderable tabs.
+- **Multi-Source, F-Droid & GitHub Releases:** Supports `Google Play`, `APKPure`, `Uptodown`, `APKCombo`, `Aptoide`, `APKMirror`, built-in `F-Droid` / `IzzyOnDroid` + custom F-Droid repo URLs (with SHA-256 verification), and public GitHub Releases (`owner/repo` with optional local PAT and ABI matching).
+- **Download Queue, Version History & Deep Links:** Pause/resume/retry/cancel Download Queue with configurable Max Concurrent Downloads (`1`–`5`), adaptive active-downloads indicator, Version History & downgrade support, Play Store / `market://` link handling, download speed limits, and network policies (`Auto`, `Wi-Fi Only`, `Mobile Data Only`).
+- **Flexible Installer Engines, Auto-Updates & In-App Store Updater:** Supports `Auto`, `Shizuku (Silent)`, `Root (Silent)`, and `Standard` installs (including Split-APK / XAPK / APKS), per-app Ignore Updates, optional sideloaded app updates, APK auto-cleanup, WorkManager background auto-updates, and an in-app Store Self-Updater via GitHub Releases.
 - **Global Localization:** Full native localization in **12 languages** (`English`, `العربية` with full RTL layout, `Deutsch`, `Español`, `Français`, `Italiano`, `日本語`, `한국어`, `Português`, `Русский`, `Türkçe`, and `简体中文`), alongside in-place App Description and What's New translation.
-- **Personalization & Controls:** **12 selectable Home Screen App Icons**, Light & Dark themes, customizable Auto Battery Saver mode, Hidden/Muted apps management, and long-press context menu filtering (`Don't Recommend Again` / `Hide This App`).
+- **Personalization, Backup & Controls:** **12 selectable Home Screen App Icons**, Light & Dark themes, customizable Auto Battery Saver mode, Hidden / Not Recommended / Ignored management, and JSON Backup & Restore for settings and lists (without exporting credentials or tokens).
 
 ---
 

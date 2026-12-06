@@ -30,8 +30,8 @@ android {
         applicationId = "com.ios27.appstore"
         minSdk = 26
         targetSdk = 37
-        versionCode = 200
-        versionName = "2.0.0"
+        versionCode = 218
+        versionName = "2.1.0"
     }
 
     buildTypes {
@@ -61,6 +61,7 @@ android {
     buildFeatures {
         compose = true
         aidl = true
+        buildConfig = true
     }
 
     composeCompiler {
@@ -109,6 +110,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.navigation:navigation-compose:2.10.0")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     // Images
     implementation("io.coil-kt:coil-compose:2.6.0")
