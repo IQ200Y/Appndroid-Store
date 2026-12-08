@@ -352,8 +352,8 @@ fun IosLiquidGlassSlider(
 
     // Internal simulation targets and velocities (non-snapshot refs for zero-alloc stepping).
     val targetFractionRef = remember { mutableFloatStateOf(normalized) }
+    val pendingCommitNormRef = remember { mutableFloatStateOf(Float.NaN) }
     val edgeOverdragDpRef = remember { mutableFloatStateOf(0f) }
-    val posVelRef = remember { mutableFloatStateOf(0f) }
     val smoothedVxRef = remember { mutableFloatStateOf(0f) }
     val jellyVelRef = remember { mutableFloatStateOf(0f) }
     val lensVelRef = remember { mutableFloatStateOf(0f) }
@@ -410,19 +410,29 @@ fun IosLiquidGlassSlider(
     val padHPx = with(density) { SLIDER_PAD_H.toPx() }
     val thumbHalfPx = restWPx * 0.5f
 
-    // Sync external value changes smoothly without waking physics unnecessarily when already matching.
+    // Sync external value changes only when idle and not waiting on a just-committed drag value.
     LaunchedEffect(normalized) {
-        if (!isDraggingState.value) {
-            targetFractionRef.floatValue = normalized
-            if (abs(visualFractionState.floatValue - normalized) > 0.0005f) {
-                physicsWakeNonce += 1
+        if (isDraggingState.value) return@LaunchedEffect
+        val pending = pendingCommitNormRef.floatValue
+        if (!pending.isNaN()) {
+            if (abs(normalized - pending) <= 0.004f) {
+                pendingCommitNormRef.floatValue = Float.NaN
             } else {
-                visualFractionState.floatValue = normalized
+                // External reset or programmatic change: accept it and clear pending commit.
+                pendingCommitNormRef.floatValue = Float.NaN
             }
+        }
+        targetFractionRef.floatValue = normalized
+        if (abs(visualFractionState.floatValue - normalized) > 0.0005f) {
+            physicsWakeNonce += 1
+        } else {
+            visualFractionState.floatValue = normalized
         }
     }
 
-    // 120Hz spring-damper physics frame loop: runs ONLY while active or settling, exits to 0% CPU at rest.
+    // 120Hz physics frame loop: runs ONLY while active or settling, exits to 0% CPU at rest.
+    // Horizontal position tracks 1:1 during drag and decays monotonically on tap/external updates;
+    // jelly physics is strictly isolated to visual droplet deformation (zero position overshoot).
     LaunchedEffect(isPressed, isDragging, tapPulseActive, physicsWakeNonce, enabled) {
         val activeInput = (isPressedState.value || isDraggingState.value || tapPulseState.value) && enabledState.value
         val needsStart = activeInput ||
@@ -432,8 +442,6 @@ fun IosLiquidGlassSlider(
             abs(rubberDpState.floatValue) > 0.01f
         if (!needsStart) return@LaunchedEffect
 
-        val posK = 1100f
-        val posC = 2f * 0.72f * sqrt(posK)
         val jellyK = 340f
         val jellyC = 2f * 0.40f * sqrt(jellyK) // Underdamped for organic liquid wobble
         val lensPressK = 460f
@@ -444,60 +452,67 @@ fun IosLiquidGlassSlider(
         val rubberC = 2f * 0.65f * sqrt(rubberK)
 
         var prevNanos = 0L
+        var prevFramePos = visualFractionState.floatValue.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
         while (isActive) {
             val frameNanos = withFrameNanos { it }
+            // Strictly clamp dt to 16ms max so frame drops on heavy preview screens never destabilize springs.
             val dt = if (prevNanos == 0L) {
                 0.008f
             } else {
-                ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.032f)
+                ((frameNanos - prevNanos) / 1_000_000_000f).coerceIn(0.001f, 0.016f)
             }
             prevNanos = frameNanos
 
             val pressedNow = (isPressedState.value || isDraggingState.value || tapPulseState.value) && enabledState.value
             val draggingNow = isDraggingState.value && enabledState.value
-            val targetFrac = targetFractionRef.floatValue
+            val targetFrac = targetFractionRef.floatValue.let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
             val usableW = (widthPxState.floatValue - restWPx).coerceAtLeast(1f)
             val rtlSign = if (isRtlState.value) -1f else 1f
 
-            // 1. Snappy inertial position spring
-            var pos = visualFractionState.floatValue
-            var posVel = posVelRef.floatValue
-            val posAccel = (targetFrac - pos) * posK - posVel * posC
-            posVel += posAccel * dt
-            pos = (pos + posVel * dt).coerceIn(-0.08f, 1.08f)
+            // 1. Horizontal position: 1:1 instantaneous during drag; unconditionally stable
+            // monotonic exponential settle on tap/reset (zero overshoot, zero oscillation).
+            val pos = if (draggingNow) {
+                targetFrac
+            } else {
+                val followAlpha = 1f - exp(-dt * 26f)
+                val next = prevFramePos + (targetFrac - prevFramePos) * followAlpha
+                if (abs(targetFrac - next) < 0.0004f) targetFrac else next.coerceIn(0f, 1f)
+            }
             visualFractionState.floatValue = pos
-            posVelRef.floatValue = posVel
 
-            // Smooth horizontal pixel velocity via 1-pole low-pass filter
-            val rawVxPxPerSec = posVel * usableW * rtlSign
-            val lpAlpha = 1f - exp(-dt * 28f)
-            val smoothedVx = smoothedVxRef.floatValue + (rawVxPxPerSec - smoothedVxRef.floatValue) * lpAlpha
+            // Smooth horizontal pixel velocity for jelly deformation & fluid slosh only.
+            val rawVxPxPerSec = (((pos - prevFramePos) / dt) * usableW * rtlSign)
+                .let { if (it.isFinite()) it.coerceIn(-4000f, 4000f) else 0f }
+            prevFramePos = pos
+            val lpAlpha = 1f - exp(-dt * 24f)
+            val smoothedVx = (smoothedVxRef.floatValue + (rawVxPxPerSec - smoothedVxRef.floatValue) * lpAlpha)
+                .let { if (it.isFinite()) it.coerceIn(-4000f, 4000f) else 0f }
             smoothedVxRef.floatValue = smoothedVx
             velNormState.floatValue = (smoothedVx / (densityScale * 1400f)).coerceIn(-1f, 1f)
 
             // 2. Elastic edge rubber-band pull
-            val overdragDp = if (draggingNow) edgeOverdragDpRef.floatValue else 0f
+            val overdragDp = if (draggingNow) edgeOverdragDpRef.floatValue.let { if (it.isFinite()) it else 0f } else 0f
             val targetRubberDp = if (draggingNow && abs(overdragDp) > 0.01f) {
                 val sign = if (overdragDp >= 0f) 1f else -1f
                 sign * 7.5f * (1f - exp(-abs(overdragDp) / 36f))
             } else {
                 0f
             }
-            var rubberDp = rubberDpState.floatValue
-            var rubberVel = rubberVelRef.floatValue
+            var rubberDp = rubberDpState.floatValue.let { if (it.isFinite()) it else 0f }
+            var rubberVel = rubberVelRef.floatValue.let { if (it.isFinite()) it else 0f }
             if (draggingNow && abs(overdragDp) > 0.01f) {
                 rubberDp = targetRubberDp
                 rubberVel = 0f
             } else {
                 val rubAccel = (targetRubberDp - rubberDp) * rubberK - rubberVel * rubberC
-                rubberVel += rubAccel * dt
-                rubberDp += rubberVel * dt
+                rubberVel = (rubberVel + rubAccel * dt).coerceIn(-240f, 240f)
+                rubberDp = (rubberDp + rubberVel * dt).coerceIn(-10f, 10f)
             }
             rubberDpState.floatValue = rubberDp
             rubberVelRef.floatValue = rubberVel
 
-            // 3. Underdamped jelly squash-and-stretch + wobble spring
-            val rawSpeedDpPerSec = abs(smoothedVx) / densityScale
+            // 3. Underdamped jelly squash-and-stretch + wobble spring (visual deformation only)
+            val rawSpeedDpPerSec = (abs(smoothedVx) / densityScale).coerceAtMost(2800f)
             val speedStretch = (1f - exp(-rawSpeedDpPerSec / 520f)) * 0.30f
             val edgeStretch = (abs(rubberDp) / 7.5f) * 0.14f
             val targetStretch = if (sliderModeState.value == SliderRenderMode.LIQUID_GLASS) {
@@ -505,22 +520,22 @@ fun IosLiquidGlassSlider(
             } else {
                 0f
             }
-            var jelly = jellyDeformState.floatValue
-            var jellyVel = jellyVelRef.floatValue
+            var jelly = jellyDeformState.floatValue.let { if (it.isFinite()) it else 0f }
+            var jellyVel = jellyVelRef.floatValue.let { if (it.isFinite()) it else 0f }
             val jellyAccel = (targetStretch - jelly) * jellyK - jellyVel * jellyC
-            jellyVel += jellyAccel * dt
+            jellyVel = (jellyVel + jellyAccel * dt).coerceIn(-12f, 12f)
             jelly = (jelly + jellyVel * dt).coerceIn(-0.18f, 0.38f)
             jellyDeformState.floatValue = jelly
             jellyVelRef.floatValue = jellyVel
 
             // 4. Bouncy liquid pop on press-in / smooth settle on release
             val targetLens = if (pressedNow) 1f else 0f
-            var lens = lensProgressState.floatValue
-            var lensVel = lensVelRef.floatValue
+            var lens = lensProgressState.floatValue.let { if (it.isFinite()) it else 0f }
+            var lensVel = lensVelRef.floatValue.let { if (it.isFinite()) it else 0f }
             val lK = if (pressedNow) lensPressK else lensReleaseK
             val lC = if (pressedNow) lensPressC else lensReleaseC
             val lensAccel = (targetLens - lens) * lK - lensVel * lC
-            lensVel += lensAccel * dt
+            lensVel = (lensVel + lensAccel * dt).coerceIn(-18f, 18f)
             lens = (lens + lensVel * dt).coerceIn(0f, 1.08f)
             lensProgressState.floatValue = lens
             lensVelRef.floatValue = lensVel
@@ -528,7 +543,7 @@ fun IosLiquidGlassSlider(
             // Exit cleanly to 0% idle CPU/GPU once fully settled.
             if (!pressedNow &&
                 abs(pos - targetFrac) < 0.0004f &&
-                abs(posVel) < 0.002f &&
+                abs(smoothedVx) < 4f &&
                 abs(jelly) < 0.001f &&
                 abs(jellyVel) < 0.005f &&
                 lens < 0.001f &&
@@ -537,7 +552,6 @@ fun IosLiquidGlassSlider(
                 abs(rubberVel) < 0.05f
             ) {
                 visualFractionState.floatValue = targetFrac
-                posVelRef.floatValue = 0f
                 smoothedVxRef.floatValue = 0f
                 velNormState.floatValue = 0f
                 jellyDeformState.floatValue = 0f
@@ -572,9 +586,12 @@ fun IosLiquidGlassSlider(
         return if (isRtlState.value) 1f - raw else raw
     }
 
-    fun emitNorm(nextNorm: Float) {
+    fun emitNorm(nextNorm: Float, snapVisual: Boolean = false) {
         val clamped = nextNorm.coerceIn(0f, 1f)
         targetFractionRef.floatValue = clamped
+        if (snapVisual) {
+            visualFractionState.floatValue = clamped
+        }
         maybeTriggerHaptic(lastHapticNorm, clamped)
         lastHapticNorm = clamped
         currentOnValueChange(currentStart + clamped * currentSpan)
@@ -597,11 +614,9 @@ fun IosLiquidGlassSlider(
                     edgeOverdragDpRef.floatValue = 0f
                     val downPos = down.position
                     var lastPos = downPos
-                    var lastMoveX = downPos.x
                     var hasDragged = false
                     var cancelled = false
                     var releasedCleanly = false
-                    var dragRawNorm = targetFractionRef.floatValue
                     lastHapticNorm = targetFractionRef.floatValue
                     val dragSlop = viewConfiguration.touchSlop * 0.4f
 
@@ -636,31 +651,27 @@ fun IosLiquidGlassSlider(
                                 if (abs(totalDx) > dragSlop) {
                                     hasDragged = true
                                     isDragging = true
-                                    lastMoveX = lastPos.x
-                                    dragRawNorm = rawNormForPointerX(lastPos.x)
-                                    emitNorm(dragRawNorm)
                                 }
                             }
 
                             if (hasDragged) {
                                 change.consume()
-                                val rawDeltaX = lastPos.x - lastMoveX
-                                lastMoveX = lastPos.x
-
+                                // Authoritative direct pointer-X mapping (RTL-aware, zero delta drift).
+                                val dragRawNorm = rawNormForPointerX(lastPos.x)
                                 val usable = (widthPxState.floatValue - restWPx).coerceAtLeast(1f)
-                                val effectiveDx = if (isRtlState.value) -rawDeltaX else rawDeltaX
-                                dragRawNorm += effectiveDx / usable
-
                                 val overPx = when {
                                     dragRawNorm < 0f -> dragRawNorm * usable
                                     dragRawNorm > 1f -> (dragRawNorm - 1f) * usable
                                     else -> 0f
                                 }
                                 edgeOverdragDpRef.floatValue = overPx / densityScale
-                                emitNorm(dragRawNorm)
+                                emitNorm(dragRawNorm, snapVisual = true)
                             }
                         }
                     } finally {
+                        if (hasDragged) {
+                            pendingCommitNormRef.floatValue = targetFractionRef.floatValue
+                        }
                         isDragging = false
                         isPressed = false
                         edgeOverdragDpRef.floatValue = 0f

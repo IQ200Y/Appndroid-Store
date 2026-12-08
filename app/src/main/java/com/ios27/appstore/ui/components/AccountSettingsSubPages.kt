@@ -203,6 +203,12 @@ internal fun LiquidGlassEffectsHubSubPage(
 
     val navStyleMode = navBarConfig.styleMode
     val hasNavTuningSliders = navStyleMode != NavBarGlassStyle.SOLID
+    // In-memory draft config for 120Hz Bar Tuning slider drags; persists cleanly on release
+    // and syncs immediately when external resets/presets update navBarConfig.
+    var liveNavBarConfig by remember { mutableStateOf(navBarConfig) }
+    LaunchedEffect(navBarConfig) {
+        liveNavBarConfig = navBarConfig
+    }
 
     Box(
         modifier = Modifier
@@ -390,8 +396,21 @@ internal fun LiquidGlassEffectsHubSubPage(
                         if (hasNavTuningSliders) {
                             IosSettingsDivider()
                             NavBarTuningSlidersContent(
-                                navBarConfig = navBarConfig,
-                                onUpdateNavBarConfig = onUpdateNavBarConfig
+                                navBarConfig = liveNavBarConfig,
+                                onLiveNavBarConfigChange = { transform ->
+                                    liveNavBarConfig = transform(liveNavBarConfig)
+                                },
+                                onCommitNavBarConfig = {
+                                    val committed = liveNavBarConfig
+                                    onUpdateNavBarConfig {
+                                        it.copy(
+                                            blurRadiusDp = committed.blurRadiusDp,
+                                            refractionHeightDp = committed.refractionHeightDp,
+                                            refractionAmountDp = committed.refractionAmountDp,
+                                            tintOpacity = committed.tintOpacity
+                                        )
+                                    }
+                                }
                             )
                         }
                         IosSettingsDivider()
@@ -569,8 +588,14 @@ internal fun LiquidGlassEffectsHubSubPage(
                         .padding(horizontal = 16.dp)
                         .padding(bottom = if (pinProgress > 0.01f) 10.dp else 0.dp)
                 ) {
+                    val previewNavBarConfig = effectiveConfig.navBarConfig.copy(
+                        blurRadiusDp = liveNavBarConfig.blurRadiusDp,
+                        refractionHeightDp = liveNavBarConfig.refractionHeightDp,
+                        refractionAmountDp = liveNavBarConfig.refractionAmountDp,
+                        tintOpacity = liveNavBarConfig.tintOpacity
+                    )
                     RealisticLiquidGlassNavBarPreview(
-                        navBarConfig = effectiveConfig.navBarConfig,
+                        navBarConfig = previewNavBarConfig,
                         tabOrder = safeTabOrder,
                         interactive = true,
                         previewHeight = previewHeightDp
@@ -1003,6 +1028,10 @@ internal fun NavBarCustomizationSubPage(
     val showRefractionSliders = styleMode != NavBarGlassStyle.FROSTED && styleMode != NavBarGlassStyle.SOLID
     val showTintSlider = styleMode != NavBarGlassStyle.CLEAR
     val showTuningCard = showBlurSlider || showRefractionSliders || showTintSlider
+    var liveNavBarConfig by remember { mutableStateOf(navBarConfig) }
+    LaunchedEffect(navBarConfig) {
+        liveNavBarConfig = navBarConfig
+    }
 
     Column(
         modifier = Modifier
@@ -1019,7 +1048,7 @@ internal fun NavBarCustomizationSubPage(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             RealisticLiquidGlassNavBarPreview(
-                navBarConfig = navBarConfig,
+                navBarConfig = liveNavBarConfig,
                 tabOrder = tabOrder,
                 interactive = true
             )
@@ -1092,8 +1121,21 @@ internal fun NavBarCustomizationSubPage(
                     IosSettingsSectionTitle(stringResource(R.string.glass_tuning))
                     IosSettingsCard {
                         NavBarTuningSlidersContent(
-                            navBarConfig = navBarConfig,
-                            onUpdateNavBarConfig = onUpdateNavBarConfig
+                            navBarConfig = liveNavBarConfig,
+                            onLiveNavBarConfigChange = { transform ->
+                                liveNavBarConfig = transform(liveNavBarConfig)
+                            },
+                            onCommitNavBarConfig = {
+                                val committed = liveNavBarConfig
+                                onUpdateNavBarConfig {
+                                    it.copy(
+                                        blurRadiusDp = committed.blurRadiusDp,
+                                        refractionHeightDp = committed.refractionHeightDp,
+                                        refractionAmountDp = committed.refractionAmountDp,
+                                        tintOpacity = committed.tintOpacity
+                                    )
+                                }
+                            }
                         )
                     }
                     Spacer(Modifier.height(22.dp))
@@ -1211,7 +1253,8 @@ private fun NavBarStyleModeRows(
 @Composable
 private fun NavBarTuningSlidersContent(
     navBarConfig: LiquidGlassNavBarConfig,
-    onUpdateNavBarConfig: ((LiquidGlassNavBarConfig) -> LiquidGlassNavBarConfig) -> Unit
+    onLiveNavBarConfigChange: ((LiquidGlassNavBarConfig) -> LiquidGlassNavBarConfig) -> Unit,
+    onCommitNavBarConfig: () -> Unit
 ) {
     val styleMode = navBarConfig.styleMode
     val showBlurSlider = styleMode != NavBarGlassStyle.CLEAR && styleMode != NavBarGlassStyle.SOLID
@@ -1230,8 +1273,9 @@ private fun NavBarTuningSlidersContent(
             valueRange = 0f..32f,
             defaultValue = LiquidGlassNavBarConfig.Default.blurRadiusDp,
             onValueChange = { next ->
-                onUpdateNavBarConfig { it.copy(blurRadiusDp = next) }
-            }
+                onLiveNavBarConfigChange { it.copy(blurRadiusDp = next) }
+            },
+            onValueChangeFinished = onCommitNavBarConfig
         )
     }
 
@@ -1245,8 +1289,9 @@ private fun NavBarTuningSlidersContent(
             valueRange = 0f..48f,
             defaultValue = LiquidGlassNavBarConfig.Default.refractionHeightDp,
             onValueChange = { next ->
-                onUpdateNavBarConfig { it.copy(refractionHeightDp = next) }
-            }
+                onLiveNavBarConfigChange { it.copy(refractionHeightDp = next) }
+            },
+            onValueChangeFinished = onCommitNavBarConfig
         )
 
         IosSettingsDivider()
@@ -1257,8 +1302,9 @@ private fun NavBarTuningSlidersContent(
             valueRange = 0f..64f,
             defaultValue = LiquidGlassNavBarConfig.Default.refractionAmountDp,
             onValueChange = { next ->
-                onUpdateNavBarConfig { it.copy(refractionAmountDp = next) }
-            }
+                onLiveNavBarConfigChange { it.copy(refractionAmountDp = next) }
+            },
+            onValueChangeFinished = onCommitNavBarConfig
         )
     }
 
@@ -1271,8 +1317,9 @@ private fun NavBarTuningSlidersContent(
             valueRange = 0f..1f,
             defaultValue = LiquidGlassNavBarConfig.Default.tintOpacity,
             onValueChange = { next ->
-                onUpdateNavBarConfig { it.copy(tintOpacity = next) }
-            }
+                onLiveNavBarConfigChange { it.copy(tintOpacity = next) }
+            },
+            onValueChangeFinished = onCommitNavBarConfig
         )
     }
 }
@@ -1369,7 +1416,8 @@ private fun NavBarTuningSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
-    onValueChange: (Float) -> Unit
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
 ) {
     val isDark = LocalAppColors.current.isDark
     val cardSurfaceColor = if (isDark) Color(0xFF1C1C1E) else Color.White
@@ -1402,6 +1450,7 @@ private fun NavBarTuningSliderRow(
         IosLiquidGlassSlider(
             value = value,
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             defaultValue = defaultValue,
             surfaceColor = cardSurfaceColor,
