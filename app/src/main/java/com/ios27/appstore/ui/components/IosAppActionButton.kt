@@ -167,6 +167,17 @@ fun IosAppActionButton(
 
     // Fine-grained per-package flow slices via InstallerEngine ensure active download
     // ticks ONLY recompose this package's button with zero sibling recompositions.
+    // Reading the current snapshot synchronously for `initial` prevents recycled
+    // LazyColumn rows from flashing IDLE/UPDATE on frame 0 during fast scrolling.
+    val initialTransfer = remember(app.packageName) {
+        InstallManager.progressByPackage.value[app.packageName]?.let { p ->
+            PackageTransferSlice(
+                isMatching = true,
+                phase = p.phase,
+                progress = p.progress.coerceIn(0f, 1f)
+            )
+        } ?: PackageTransferSlice()
+    }
     val transferSlice by remember(app.packageName) {
         InstallerEngine.observePackageTransfer(app.packageName)
             .map { p ->
@@ -181,8 +192,16 @@ fun IosAppActionButton(
                 }
             }
             .distinctUntilChanged()
-    }.collectAsState(initial = PackageTransferSlice())
+    }.collectAsState(initial = initialTransfer)
 
+    val initialPaused = remember(app.packageName) {
+        InstallManager.pausedDownloads.value[app.packageName]?.let { paused ->
+            PackagePausedSlice(
+                isPaused = true,
+                progress = paused.progress.coerceIn(0f, 1f)
+            )
+        } ?: PackagePausedSlice()
+    }
     val pausedSlice by remember(app.packageName) {
         InstallerEngine.observePackagePaused(app.packageName)
             .map { paused ->
@@ -196,7 +215,7 @@ fun IosAppActionButton(
                 }
             }
             .distinctUntilChanged()
-    }.collectAsState(initial = PackagePausedSlice())
+    }.collectAsState(initial = initialPaused)
 
     val isPreviouslyInstalled by remember(app.packageName) {
         InstallerEngine.previouslyInstalledPackages
@@ -222,20 +241,12 @@ fun IosAppActionButton(
             .distinctUntilChanged()
     }.collectAsState(initial = app.packageName in UpdatesRepository.availableUpdatePackages.value)
 
-    val installedVersionCode by remember(app.packageName, app.installState, app.versionCode) {
-        if (app.versionCode > 0L || app.installState == InstallState.UPDATE) {
-            InstalledPackageMonitor.installedVersions
-                .map { versions -> versions[app.packageName] }
-                .distinctUntilChanged()
-        } else {
-            flowOf(null)
-        }
+    val installedVersionCode by remember(app.packageName) {
+        InstalledPackageMonitor.installedVersions
+            .map { versions -> versions[app.packageName] }
+            .distinctUntilChanged()
     }.collectAsState(
-        initial = if (app.versionCode > 0L || app.installState == InstallState.UPDATE) {
-            InstalledPackageMonitor.currentInstalledVersions()?.get(app.packageName)
-        } else {
-            null
-        }
+        initial = InstalledPackageMonitor.currentInstalledVersions()?.get(app.packageName)
     )
 
     val isOwned by remember(app.packageName, app.isFree) {
@@ -294,18 +305,21 @@ fun IosAppActionButton(
 
     val isPaid = !app.isFree && !fullFree && price.isNotBlank() && !isOwned
     val installedVer = installedVersionCode
+    val isPackageInstalled = installedNow || installedVer != null
     val appHasNewerStoreVersion = app.versionCode > 0L &&
         installedVer != null &&
         installedVer < app.versionCode
     val legacyFlaggedUpdate = app.installState == InstallState.UPDATE &&
         (app.versionCode <= 0L || installedVer == null || installedVer < app.versionCode)
-    val hasPendingUpdate = installedNow &&
+    val hasPendingUpdate = isPackageInstalled &&
         (isKnownUpdate || appHasNewerStoreVersion || legacyFlaggedUpdate)
-    val isRedownload = !installedNow &&
+    val isRedownload = !isPackageInstalled &&
         !isPaid &&
         (isOwned || isPreviouslyInstalled || app.installState == InstallState.CLOUD)
 
-    val justSucceeded = transferSlice.isMatching && transferSlice.phase == InstallPhase.SUCCESS
+    val justSucceeded = !hasPendingUpdate &&
+        transferSlice.isMatching &&
+        transferSlice.phase == InstallPhase.SUCCESS
     var showSuccess by remember(app.packageName) { mutableStateOf(false) }
     LaunchedEffect(justSucceeded, app.packageName) {
         if (justSucceeded) {
@@ -328,7 +342,7 @@ fun IosAppActionButton(
     val visualBucket = when {
         isQueued || isConnecting || isDownloading || isInstalling || showSuccess -> ActionVisualBucket.CIRCLE_ACTIVE
         isPaused -> ActionVisualBucket.PAUSED_RESUME
-        installedNow -> ActionVisualBucket.PILL_IDLE
+        isPackageInstalled -> ActionVisualBucket.PILL_IDLE
         isRedownload -> ActionVisualBucket.CLOUD_REDOWNLOAD
         else -> ActionVisualBucket.PILL_IDLE
     }
@@ -343,7 +357,7 @@ fun IosAppActionButton(
 
     val idleLabel = when {
         hasPendingUpdate -> stringResource(R.string.action_update)
-        installedNow -> stringResource(R.string.action_open)
+        isPackageInstalled -> stringResource(R.string.action_open)
         isPaid -> price
         else -> stringResource(R.string.action_get)
     }
@@ -373,9 +387,9 @@ fun IosAppActionButton(
             }
             ActionVisualBucket.CLOUD_REDOWNLOAD,
             ActionVisualBucket.PILL_IDLE -> {
-                if (isPaid && !installedNow) {
+                if (isPaid && !isPackageInstalled) {
                     openPlayListing(context, app.packageName)
-                } else if (installedNow && !hasPendingUpdate) {
+                } else if (isPackageInstalled && !hasPendingUpdate) {
                     InstallManager.open(app.packageName)
                 } else {
                     if (isFailed) {
@@ -406,7 +420,17 @@ fun IosAppActionButton(
                             } else {
                                 app
                             }
-                            InstallerEngine.startDownload(targetApp, forcedSource = forcedMirror)
+                            val effectiveForcedMirror = forcedMirror ?: if (hasPendingUpdate) {
+                                UpdatesRepository.resolveUpdateForcedSource(
+                                    context = context,
+                                    packageName = targetApp.packageName,
+                                    appSource = targetApp.source,
+                                    metadataSource = targetApp.metadataSource
+                                )
+                            } else {
+                                null
+                            }
+                            InstallerEngine.startDownload(targetApp, forcedSource = effectiveForcedMirror)
                         }
                     }
                 }

@@ -6,12 +6,16 @@ import androidx.compose.runtime.Immutable
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.JsonPrimitive
+import com.ios27.appstore.data.settings.DownloadSourceId
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -33,17 +37,30 @@ object InstallSourceTracker {
     private const val FILE_NAME = "install_provenance_v1.json"
     private const val MANAGED_PREFS_NAME = "ios27_store_managed_packages_v1"
     private const val KEY_MANAGED_PACKAGES = "managed_packages"
+    private const val KEY_VERSION_HISTORY_PACKAGES = "version_history_packages"
+    private const val KEY_SIGNATURE_CONFLICT_PACKAGES = "signature_conflict_packages"
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioLock = Any()
     private val cache = ConcurrentHashMap<String, InstallProvenance>()
     private val managedPackagesCache = ConcurrentHashMap.newKeySet<String>()
+    private val versionHistoryPackagesCache = ConcurrentHashMap.newKeySet<String>()
+    private val signatureConflictPackagesCache = ConcurrentHashMap.newKeySet<String>()
+
+    private val _versionHistoryPackages = MutableStateFlow<Set<String>>(emptySet())
+    val versionHistoryPackages: StateFlow<Set<String>> = _versionHistoryPackages.asStateFlow()
 
     @Volatile
     private var cacheHydrated = false
 
     @Volatile
     private var managedHydrated = false
+
+    @Volatile
+    private var versionHistoryHydrated = false
+
+    @Volatile
+    private var conflictHydrated = false
 
     fun recordInstall(
         context: Context,
@@ -139,6 +156,155 @@ object InstallSourceTracker {
         return combined
     }
 
+    /** Hydrates the persisted set of packages installed via Version History. */
+    fun hydrateVersionHistory(context: Context) {
+        val appContext = context.applicationContext
+        if (versionHistoryHydrated) return
+        if (isMainThread()) {
+            ioScope.launch {
+                synchronized(ioLock) { ensureVersionHistoryHydratedLocked(appContext) }
+            }
+        } else {
+            synchronized(ioLock) { ensureVersionHistoryHydratedLocked(appContext) }
+        }
+    }
+
+    /** Marks or clears [packageName] as installed via Version History. */
+    fun setInstalledFromVersionHistory(
+        context: Context,
+        packageName: String,
+        fromVersionHistory: Boolean
+    ) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        val appContext = context.applicationContext
+        val persist = { forceWrite: Boolean ->
+            synchronized(ioLock) {
+                ensureVersionHistoryHydratedLocked(appContext)
+                val changed = if (fromVersionHistory) {
+                    versionHistoryPackagesCache.add(pkg)
+                } else {
+                    versionHistoryPackagesCache.remove(pkg)
+                }
+                if (changed || forceWrite) {
+                    val snapshot = versionHistoryPackagesCache.toSet()
+                    _versionHistoryPackages.value = snapshot
+                    runCatching {
+                        appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putStringSet(KEY_VERSION_HISTORY_PACKAGES, snapshot)
+                            .apply()
+                    }
+                }
+            }
+        }
+        if (isMainThread()) {
+            if (fromVersionHistory) {
+                versionHistoryPackagesCache.add(pkg)
+            } else {
+                versionHistoryPackagesCache.remove(pkg)
+            }
+            _versionHistoryPackages.value = versionHistoryPackagesCache.toSet()
+            ioScope.launch { persist(true) }
+        } else {
+            persist(false)
+        }
+    }
+
+    /** Removes [packageName] from the Version History set (e.g. on uninstall or normal update). */
+    fun clearVersionHistoryPackage(context: Context, packageName: String) {
+        setInstalledFromVersionHistory(context, packageName, fromVersionHistory = false)
+    }
+
+    /** Prunes any Version History packages that are no longer installed on the device. */
+    fun pruneUninstalledVersionHistoryPackages(context: Context, installedPackages: Set<String>) {
+        val appContext = context.applicationContext
+        val persist = {
+            synchronized(ioLock) {
+                ensureVersionHistoryHydratedLocked(appContext)
+                val removed = versionHistoryPackagesCache.removeIf { it !in installedPackages }
+                if (removed) {
+                    val snapshot = versionHistoryPackagesCache.toSet()
+                    _versionHistoryPackages.value = snapshot
+                    runCatching {
+                        appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putStringSet(KEY_VERSION_HISTORY_PACKAGES, snapshot)
+                            .apply()
+                    }
+                }
+            }
+        }
+        if (isMainThread()) {
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    /** Records a package that previously hit a signing-certificate conflict during update. */
+    fun recordSignatureConflict(context: Context, packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        val appContext = context.applicationContext
+        signatureConflictPackagesCache.add(pkg)
+        val persist = {
+            synchronized(ioLock) {
+                ensureConflictHydratedLocked(appContext)
+                signatureConflictPackagesCache.add(pkg)
+                runCatching {
+                    appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putStringSet(KEY_SIGNATURE_CONFLICT_PACKAGES, signatureConflictPackagesCache.toSet())
+                        .apply()
+                }
+            }
+        }
+        if (isMainThread()) {
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    /** Returns packages that previously triggered a signature conflict in this store. */
+    fun getSignatureConflictPackages(context: Context): Set<String> {
+        val appContext = context.applicationContext
+        if (!conflictHydrated) {
+            if (isMainThread()) {
+                ioScope.launch {
+                    synchronized(ioLock) { ensureConflictHydratedLocked(appContext) }
+                }
+            } else {
+                synchronized(ioLock) { ensureConflictHydratedLocked(appContext) }
+            }
+        }
+        return signatureConflictPackagesCache.toSet()
+    }
+
+    private fun ensureConflictHydratedLocked(appContext: Context) {
+        if (conflictHydrated) return
+        val stored = runCatching {
+            appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_SIGNATURE_CONFLICT_PACKAGES, emptySet())
+                ?.toSet()
+        }.getOrNull().orEmpty()
+        signatureConflictPackagesCache.addAll(stored)
+        conflictHydrated = true
+    }
+
+    private fun ensureVersionHistoryHydratedLocked(appContext: Context) {
+        if (versionHistoryHydrated) return
+        val stored = runCatching {
+            appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                .getStringSet(KEY_VERSION_HISTORY_PACKAGES, emptySet())
+                ?.toSet()
+        }.getOrNull().orEmpty()
+        versionHistoryPackagesCache.addAll(stored)
+        _versionHistoryPackages.value = versionHistoryPackagesCache.toSet()
+        versionHistoryHydrated = true
+    }
+
     private fun ensureManagedHydratedLocked(appContext: Context) {
         if (managedHydrated) return
         val stored = runCatching {
@@ -196,12 +362,38 @@ object InstallSourceTracker {
             "apk_pure",
             "winudf" -> "APKPure"
             "aptoide" -> "Aptoide"
-            "fdroid",
-            "f-droid",
+            "uptodown" -> "Uptodown"
+            "apkcombo",
+            "apk combo",
+            "apk_combo" -> "APKCombo"
+            "apkmirror",
+            "apk mirror",
+            "apk_mirror" -> "APKMirror"
             "izzyondroid",
-            "izzysoft" -> "F-Droid"
+            "izzysoft" -> "IzzyOnDroid"
+            "fdroid",
+            "f-droid" -> "F-Droid"
+            "github",
+            "github releases",
+            "github_releases" -> "GitHub"
             "mirror" -> "Mirror"
             else -> trimmed
+        }
+    }
+
+    /** Maps a normalized [InstallProvenance.sourceLabel] back to its [DownloadSourceId], if any. */
+    fun toDownloadSourceId(sourceLabel: String?): DownloadSourceId? {
+        val normalized = normalizeSourceLabel(sourceLabel.orEmpty())
+        return when (normalized) {
+            "Google Play" -> DownloadSourceId.GOOGLE_PLAY
+            "APKPure" -> DownloadSourceId.APKPURE
+            "Aptoide" -> DownloadSourceId.APTOIDE
+            "Uptodown" -> DownloadSourceId.UPTODOWN
+            "APKCombo" -> DownloadSourceId.APKCOMBO
+            "F-Droid" -> DownloadSourceId.FDROID
+            "IzzyOnDroid" -> DownloadSourceId.IZZYONDROID
+            "APKMirror" -> DownloadSourceId.APKMIRROR
+            else -> null
         }
     }
 
@@ -291,8 +483,13 @@ object InstallSourceTracker {
         synchronized(ioLock) {
             cache.clear()
             managedPackagesCache.clear()
+            versionHistoryPackagesCache.clear()
+            signatureConflictPackagesCache.clear()
+            _versionHistoryPackages.value = emptySet()
             cacheHydrated = false
             managedHydrated = false
+            versionHistoryHydrated = false
+            conflictHydrated = false
         }
     }
 }

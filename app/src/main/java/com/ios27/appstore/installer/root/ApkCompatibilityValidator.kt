@@ -171,8 +171,8 @@ object ApkCompatibilityValidator {
             is ApkCompatibilityResult.IncompatibleAbi ->
                 locCtx.getString(
                     R.string.install_error_incompatible_abi_fmt,
-                    result.archiveAbis.joinToString(", "),
-                    result.deviceAbis.firstOrNull().orEmpty()
+                    result.deviceAbis.joinToString(", "),
+                    result.archiveAbis.joinToString(", ")
                 )
         }
     }

@@ -94,6 +94,15 @@ object ObbInstaller {
         }
         if (granted) return true
         onMessage("Grant Storage permission so this game's OBB data can be installed.")
+        runCatching {
+            val settingsIntent = Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(settingsIntent)
+        }.onFailure { t ->
+            Log.e(TAG, "Could not launch app details settings: ${t.message}")
+        }
         return false
     }
 

@@ -72,7 +72,9 @@ data class PlayListing(
     /** Raw Offer ISO-4217 currency code (`"IQD"`, `"USD"`, etc.). */
     val rawCurrencyCode: String? = null,
     /** Raw Offer full/base price in micros when on sale. */
-    val rawOriginalPriceMicros: Long? = null
+    val rawOriginalPriceMicros: Long? = null,
+    val isOwnedInPlay: Boolean = false,
+    val hasPaidOrigin: Boolean = false
 )
 
 /**
@@ -457,6 +459,9 @@ class WebPlaySource(context: Context) : PlaySource {
     }
 
     private fun PlayListing.withOffer(offer: PlayOfferInfo): PlayListing {
+        val priorPaid = hasPaidOrigin || !data.free || rawPriceMicros > 0L || (rawOriginalPriceMicros ?: 0L) > 0L
+        val offerPaid = !offer.isFree || offer.rawPriceMicros > 0L || (offer.rawOriginalPriceMicros ?: 0L) > 0L || offer.checkoutFlowRequired == true
+        val owned = isOwnedInPlay || offer.isOwnedInLibrary || ((priorPaid || offerPaid) && offer.checkoutFlowRequired == false)
         val effectivePrice = when {
             offer.isFullDiscountFree -> "Free"
             offer.isFree -> "Free"
@@ -475,7 +480,9 @@ class WebPlaySource(context: Context) : PlaySource {
             isFullDiscountFree = offer.isFullDiscountFree || isFullDiscountFree,
             rawPriceMicros = offer.rawPriceMicros,
             rawCurrencyCode = offer.rawCurrencyCode,
-            rawOriginalPriceMicros = offer.rawOriginalPriceMicros
+            rawOriginalPriceMicros = offer.rawOriginalPriceMicros,
+            isOwnedInPlay = owned,
+            hasPaidOrigin = priorPaid || offerPaid
         )
     }
 

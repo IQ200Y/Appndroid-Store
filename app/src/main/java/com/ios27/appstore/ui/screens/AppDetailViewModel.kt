@@ -104,6 +104,15 @@ class AppDetailViewModel(
             initialValue = SettingsRepository.settings.value.showAppMirrorSelector
         )
 
+    val showVersionsButton: StateFlow<Boolean> = SettingsRepository.settings
+        .map { it.showVersionsButton }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = SettingsRepository.settings.value.showVersionsButton
+        )
+
     private val _selectedMirrorOverride = MutableStateFlow<DownloadSourceId?>(null)
     val selectedMirrorOverride: StateFlow<DownloadSourceId?> = _selectedMirrorOverride.asStateFlow()
 

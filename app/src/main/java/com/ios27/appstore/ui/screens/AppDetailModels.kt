@@ -2,6 +2,7 @@ package com.ios27.appstore.ui.screens
 
 import androidx.compose.runtime.Immutable
 import com.ios27.appstore.data.model.AppInfo
+import com.ios27.appstore.data.repos.PaidOwnershipState
 
 enum class ScreenshotOrientation { PORTRAIT, LANDSCAPE, SQUARE, UNKNOWN }
 
@@ -158,5 +159,6 @@ data class AppDetailUiState(
     val copyrightText: String = "",
     val moreByDeveloper: List<AppInfo> = emptyList(),
     val youMightAlsoLike: List<AppInfo> = emptyList(),
-    val youMightAlsoLikeFeedKey: String? = null
+    val youMightAlsoLikeFeedKey: String? = null,
+    val paidOwnershipState: PaidOwnershipState = PaidOwnershipState.FREE
 )

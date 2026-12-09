@@ -1122,4 +1122,20 @@
     <string name="battery_saver_sub_charging">Şarj oluyor · Otomatik etkinleştirme duraklatıldı</string>
     <string name="battery_saver_sub_auto_ready_fmt">%1$d%% seviyesinde otomatik açılır</string>
     <string name="battery_saver_sub_off">Kapalı · Otomatik etkinleştirme kapalı</string>
+    <string name="version_history_pill_label">Sürümler</string>
+    <string name="version_history_installed_label">Yüklü</string>
+    <string name="version_history_empty_mirrors">Kullanılabilir aynalarda sürüm bulunamadı</string>
+    <string name="version_history_error">Sürümler şu anda yüklenemedi</string>
+    <string name="version_history_paid_unavailable">Ücretli uygulama ve oyunlar için önceki sürümler kullanılamaz</string>
+    <string name="settings_show_versions_button">Sürümler Düğmesini Göster</string>
+    <string name="version_history_paid_unpurchased">Bu ücretli uygulama satın alınmadığı için önceki sürümler kullanılamaz</string>
+    <string name="version_history_paid_purchased_waiting">Yeni bir güncelleme yayınlandığında önceki sürüm burada görünür</string>
+    <string name="version_history_play_unavailable">Bu eski sürüm artık Google Play sunucularında mevcut değil</string>
+    <string name="version_history_filter_all">Tümü</string>
+    <string name="version_history_filter_source_fmt">Kaynak: %1$s</string>
+    <string name="version_history_filter_year_fmt">Yıl: %1$s</string>
+    <string name="version_history_filter_reset">Sıfırla</string>
+    <string name="version_history_filter_empty">Seçili filtrelere uyan sürüm bulunamadı</string>
+    <string name="version_history_clear_filters">Filtreleri temizle</string>
+    <string name="version_history_load_older">Daha eski sürümleri yükle</string>
 </resources>

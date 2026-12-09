@@ -20,6 +20,7 @@ import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
 import com.ios27.appstore.data.repository.AppUpdateItem
 import com.ios27.appstore.data.repository.InstalledAppsRepository
+import com.ios27.appstore.data.repository.UpdateOriginWarning
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.BatterySaverManager
@@ -29,6 +30,7 @@ import com.ios27.appstore.data.settings.PurchasesRepository
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.installer.root.InstallPhase
+import com.ios27.appstore.installer.root.InstallSourceTracker
 import com.ios27.appstore.installer.root.InstalledPackageMonitor
 import com.ios27.appstore.installer.root.InstallerEngine
 import com.ios27.appstore.installer.root.InstallerMode
@@ -233,6 +235,8 @@ object AutoUpdateManager {
                     ?.toMutableSet()
                     ?: mutableSetOf()
                 val ignoredPackages = IgnoredUpdatesManager.ignoredPackages.value
+                InstallSourceTracker.hydrateVersionHistory(appContext)
+                val versionHistoryPackages = InstallSourceTracker.versionHistoryPackages.value
                 val ownedPackages = PurchasesRepository.ownedPackages.value
                 val pausedPackages = InstallManager.pausedDownloads.value.keys
                 val progressMap = InstallManager.progressByPackage.value
@@ -246,6 +250,8 @@ object AutoUpdateManager {
                     pkg.isNotEmpty() &&
                         pkg != appContext.packageName &&
                         pkg !in ignoredPackages &&
+                        pkg !in versionHistoryPackages &&
+                        item.originWarning == UpdateOriginWarning.NONE &&
                         pkg !in conflictPackages &&
                         !paidUnavailable &&
                         !inQueue &&
@@ -285,7 +291,12 @@ object AutoUpdateManager {
 
             InstallManager.markSilentAutoUpdate(pkg)
             val outcome = try {
-                InstallerEngine.startDownload(item.playApp, bypassNetworkCheck = false)
+                val forcedSource = UpdatesRepository.resolveUpdateForcedSource(appContext, item)
+                InstallerEngine.startDownload(
+                    item.playApp,
+                    forcedSource = forcedSource,
+                    bypassNetworkCheck = false
+                )
                 awaitTransferOutcome(pkg, PER_APP_TIMEOUT_MS)
             } finally {
                 InstallManager.unmarkSilentAutoUpdate(pkg)
@@ -343,7 +354,12 @@ object AutoUpdateManager {
             stagedCount++
             InstallManager.markSilentAutoUpdate(pkg)
             val outcome = try {
-                InstallerEngine.startDownload(item.playApp, bypassNetworkCheck = false)
+                val forcedSource = UpdatesRepository.resolveUpdateForcedSource(appContext, item)
+                InstallerEngine.startDownload(
+                    item.playApp,
+                    forcedSource = forcedSource,
+                    bypassNetworkCheck = false
+                )
                 awaitTransferOutcome(pkg, PER_APP_TIMEOUT_MS)
             } finally {
                 InstallManager.unmarkSilentAutoUpdate(pkg)

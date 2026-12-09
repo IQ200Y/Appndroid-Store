@@ -1122,4 +1122,20 @@
     <string name="battery_saver_sub_charging">充电中 · 自动开启已暂停</string>
     <string name="battery_saver_sub_auto_ready_fmt">电量低于 %1$d%% 时自动开启</string>
     <string name="battery_saver_sub_off">已关闭 · 自动开启已关闭</string>
+    <string name="version_history_pill_label">历史版本</string>
+    <string name="version_history_installed_label">已安装</string>
+    <string name="version_history_empty_mirrors">可用镜像源中未找到版本</string>
+    <string name="version_history_error">当前无法加载版本列表</string>
+    <string name="version_history_paid_unavailable">付费应用和游戏不提供历史版本</string>
+    <string name="settings_show_versions_button">显示版本按钮</string>
+    <string name="version_history_paid_unpurchased">此付费应用尚未购买，因此无法提供历史版本</string>
+    <string name="version_history_paid_purchased_waiting">当发布新更新时，旧版本将会显示在这里</string>
+    <string name="version_history_play_unavailable">此旧版本在 Google Play 服务器上已不再可用</string>
+    <string name="version_history_filter_all">全部</string>
+    <string name="version_history_filter_source_fmt">来源：%1$s</string>
+    <string name="version_history_filter_year_fmt">年份：%1$s</string>
+    <string name="version_history_filter_reset">重置</string>
+    <string name="version_history_filter_empty">没有符合所选筛选条件的版本</string>
+    <string name="version_history_clear_filters">清除筛选</string>
+    <string name="version_history_load_older">加载更早版本</string>
 </resources>

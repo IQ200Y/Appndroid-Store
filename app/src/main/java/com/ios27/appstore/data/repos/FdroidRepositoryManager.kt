@@ -477,16 +477,46 @@ object FdroidRepositoryManager {
                 trackedSource.equals("IzzyOnDroid", true) ||
                 trackedSource.startsWith(SOURCE_PREFIX, true)
             val installedSigner = readInstalledSignerSha256(pm, pkg)
+            val appInfoFlags = pkgInfo.applicationInfo?.flags ?: 0
+            val isSystemOrUpdatedSystem = (appInfoFlags and
+                (android.content.pm.ApplicationInfo.FLAG_SYSTEM or
+                    android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+            val installerPkg = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    pm.getInstallSourceInfo(pkg).installingPackageName
+                } else {
+                    @Suppress("DEPRECATION")
+                    pm.getInstallerPackageName(pkg)
+                }
+            }.getOrNull().orEmpty()
+            val isPlayOrSystem = isSystemOrUpdatedSystem || installerPkg == "com.android.vending"
 
-            val matchingEntry = repoEntries.firstOrNull { entry ->
+            // Reject any repo entry whose known signer hash disagrees with the installed APK.
+            val signerCompatibleEntries = repoEntries.filter { entry ->
+                if (installedSigner != null && entry.latestSignerSha256.isNotBlank()) {
+                    entry.latestSignerSha256.equals(installedSigner, ignoreCase = true)
+                } else {
+                    true
+                }
+            }
+            if (signerCompatibleEntries.isEmpty()) continue
+
+            val matchingEntry = signerCompatibleEntries.firstOrNull { entry ->
                 val certMatch = installedSigner != null &&
                     entry.latestSignerSha256.isNotBlank() &&
                     entry.latestSignerSha256.equals(installedSigner, ignoreCase = true)
                 val repoMatch = trackedSource.equals("$SOURCE_PREFIX${entry.repoId}", true)
                 certMatch || repoMatch
-            } ?: if (installedFromFdroid) repoEntries.maxByOrNull { it.latestVersionCode } else null
+            } ?: if (installedFromFdroid && (!isPlayOrSystem || trackedSource.isNotBlank())) {
+                signerCompatibleEntries.maxByOrNull { it.latestVersionCode }
+            } else {
+                null
+            }
 
             if (matchingEntry == null) continue
+            if (matchingEntry.latestSignerSha256.isBlank() && isPlayOrSystem && !installedFromFdroid) {
+                continue
+            }
             ownedPackages += pkg
 
             val installedVc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -504,9 +534,12 @@ object FdroidRepositoryManager {
 
             val repoName = reposById[matchingEntry.repoId]?.name ?: "F-Droid"
             val appInfo = entityToAppInfo(matchingEntry, repoName)
+            val localLabel = runCatching {
+                pkgInfo.applicationInfo?.loadLabel(pm)?.toString()?.trim()
+            }.getOrNull()?.takeIf { it.isNotBlank() }
             updates += AppUpdateItem(
                 packageName = pkg,
-                title = matchingEntry.name,
+                title = localLabel ?: matchingEntry.name,
                 iconUrl = matchingEntry.iconUrl,
                 installedVersionName = installedVn.ifBlank { installedVc.toString() },
                 newVersionName = remoteVn.ifBlank { matchingEntry.latestVersionCode.toString() },

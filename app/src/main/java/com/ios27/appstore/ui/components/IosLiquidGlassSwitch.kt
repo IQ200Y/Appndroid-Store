@@ -344,8 +344,9 @@ fun IosLiquidGlassSwitch(
     val switchModeState = rememberUpdatedState(switchMode)
     val isRtlState = rememberUpdatedState(isRtl)
 
-    val agslShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val needsLiquidShader = switchMode == SwitchRenderMode.LIQUID_GLASS
+    val agslShader = remember(needsLiquidShader) {
+        if (needsLiquidShader && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { RuntimeShader(LIQUID_GLASS_SWITCH_BRUSH_AGSL) }.getOrNull()
         } else {
             null

@@ -64,7 +64,9 @@
     <string name="settings_select_app_language_cd">Select App Language</string>
     <string name="language_system_default">System Default</string>
     <string name="settings_store_currency">Store Currency</string>
+    <string name="settings_region_and_currency">Region &amp; Currency</string>
     <string name="settings_downloads">Downloads</string>
+    <string name="settings_download_preferences">Download Preferences</string>
     <string name="settings_limit_download_speed">Limit Download Speed</string>
     <string name="settings_download_sources">Download Sources</string>
     <string name="settings_show_go_to_play">Show \"Go to Google Play\" Button</string>
@@ -143,6 +145,9 @@
     <string name="updates_all_up_to_date_desc">Every installed app on your device is running the latest available version.</string>
     <string name="updates_check_button">Check for Updates</string>
     <string name="updates_available_count">%1$d Available</string>
+    <string name="updates_installed_from_versions">Installed from Versions</string>
+    <string name="updates_warning_confirmed_modded">Modded app — update may fail or replace it</string>
+    <string name="updates_warning_sideloaded_maybe_modded">Sideloaded / modded — update may replace it</string>
     <string name="installed_filter_all">All</string>
     <string name="installed_filter_apps">Apps</string>
     <string name="installed_filter_games">Games</string>
@@ -586,6 +591,7 @@
     <string name="purchases_owned_fmt">Owned (%1$d)</string>
     <string name="purchases_status_purchased">Purchased</string>
     <string name="credits_made_by">Made by IQ200Y (YunsFarqed)</string>
+    <string name="credits_source_github">Source Code on GitHub</string>
     <string name="credits_follow_instagram">Follow me on Instagram</string>
     <string name="credits_join_telegram">Support us by joining to my channel for latest updates</string>
     <string name="preview_game_spotlight_caps">GAME SPOTLIGHT</string>
@@ -1048,6 +1054,7 @@
     <string name="settings_auto_delete_apks_title">Auto-Delete APKs After Install</string>
     <string name="settings_auto_delete_apks_subtitle">Automatically remove downloaded APK and bundle files after installation finishes.</string>
     <string name="settings_clear_downloaded_apks_title">Clear Downloaded APKs</string>
+    <string name="settings_apk_storage">APK Storage</string>
     <string name="settings_clear_downloaded_apks_toast">Downloaded APKs cleared</string>
     <string name="settings_clear_downloaded_apks_empty_toast">No downloaded APKs to clear</string>
 
@@ -1161,4 +1168,24 @@
     <string name="battery_saver_sub_charging">Charging · Auto-enable paused</string>
     <string name="battery_saver_sub_auto_ready_fmt">Auto-enables at %1$d%%</string>
     <string name="battery_saver_sub_off">Off · Auto-enable off</string>
+    <string name="version_history_pill_label">Versions</string>
+    <string name="version_history_installed_label">Installed</string>
+    <string name="version_history_empty_mirrors">No versions found on available mirrors</string>
+    <string name="version_history_error">Couldn\'t load versions right now</string>
+    <string name="version_history_paid_unavailable">Previous versions are not available for paid apps and games</string>
+    <string name="settings_show_versions_button">Show Versions Button</string>
+    <string name="settings_app_page_buttons">App Page Buttons</string>
+    <string name="settings_app_page_buttons_all_on">All On</string>
+    <string name="settings_app_page_buttons_count_on">%1$d On</string>
+    <string name="settings_app_page_buttons_off">Off</string>
+    <string name="version_history_paid_unpurchased">This is a paid app that hasn\'t been purchased, so previous versions aren\'t available</string>
+    <string name="version_history_paid_purchased_waiting">You own this paid app, but Google Play doesn\'t provide an archive of older paid versions. Any versions you download or update here will be saved automatically for future rollback.</string>
+    <string name="version_history_play_unavailable">This older version is no longer available on Google Play servers</string>
+    <string name="version_history_filter_all">All</string>
+    <string name="version_history_filter_source_fmt">Source: %1$s</string>
+    <string name="version_history_filter_year_fmt">Year: %1$s</string>
+    <string name="version_history_filter_reset">Reset</string>
+    <string name="version_history_filter_empty">No versions match the selected filters</string>
+    <string name="version_history_clear_filters">Clear filters</string>
+    <string name="version_history_load_older">Load older versions</string>
 </resources>

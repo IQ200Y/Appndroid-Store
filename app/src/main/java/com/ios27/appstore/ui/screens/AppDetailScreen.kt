@@ -51,9 +51,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
@@ -308,6 +311,7 @@ fun AppDetailScreen(
     val favoriteTranslateLangCodes by viewModel.favoriteTranslateLangCodes.collectAsState()
     val showGoToPlayButton by viewModel.showGoToPlayButton.collectAsState()
     val showAppMirrorSelector by viewModel.showAppMirrorSelector.collectAsState()
+    val showVersionsButton by viewModel.showVersionsButton.collectAsState()
     val selectedMirrorOverride by viewModel.selectedMirrorOverride.collectAsState()
     val mirrorProbes by viewModel.mirrorProbes.collectAsState()
     val isProbingMirrors by viewModel.isProbingMirrors.collectAsState()
@@ -517,6 +521,7 @@ fun AppDetailScreen(
                                     selectedMirrorOverride = selectedMirrorOverride,
                                     showAppMirrorSelector = showAppMirrorSelector,
                                     showGoToPlayButton = showGoToPlayButton,
+                                    showVersionsButton = showVersionsButton,
                                     showMirrorPicker = showMirrorPicker,
                                     mirrorProbes = mirrorProbes,
                                     isProbingMirrors = isProbingMirrors,
@@ -1215,6 +1220,7 @@ private fun DetailHeroHeader(
     selectedMirrorOverride: DownloadSourceId?,
     showAppMirrorSelector: Boolean,
     showGoToPlayButton: Boolean,
+    showVersionsButton: Boolean,
     showMirrorPicker: Boolean,
     mirrorProbes: Map<DownloadSourceId, MirrorProbeResult>,
     isProbingMirrors: Boolean,
@@ -1400,15 +1406,102 @@ private fun DetailHeroHeader(
             ignoreCase = true
         ) || (fdroidMatches.isNotEmpty() && !uiState.appInfo.source.equals("play", ignoreCase = true))
 
+        val pillBg = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
+        val pillFg = if (palette.isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1C1C1E)
+        var showVersionsPopup by remember(uiState.packageName) { mutableStateOf(false) }
+        val versionsAnchor = rememberIosMorphMenuAnchor()
+        LaunchedEffect(showVersionsButton) {
+            if (!showVersionsButton) showVersionsPopup = false
+        }
+        LaunchedEffect(uiState.packageName, uiState.paidOwnershipState) {
+            if (uiState.paidOwnershipState == com.ios27.appstore.data.repos.PaidOwnershipState.PAID_PURCHASED) {
+                com.ios27.appstore.data.repos.PurchasedVersionHistoryStore.snapshotInstalledIfOwned(
+                    context = headerContext,
+                    packageName = uiState.packageName
+                )
+            }
+        }
+
+        @Composable
+        fun VersionsHeaderPill() {
+            Box {
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .morphMenuAnchor(versionsAnchor)
+                        .clip(CircleShape)
+                        .background(pillBg)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = stringResource(R.string.version_history_pill_label),
+                            onClick = { showVersionsPopup = true }
+                        )
+                        .padding(horizontal = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = null,
+                        tint = pillFg,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.version_history_pill_label),
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = pillFg,
+                        maxLines = 1
+                    )
+                }
+
+                val ownedPackages by com.ios27.appstore.data.settings.PurchasesRepository.ownedPackages.collectAsState()
+                val authState by com.ios27.appstore.data.remote.play.GooglePlayAuthManager.authState.collectAsState()
+                val effectiveOwnershipState = remember(
+                    uiState.paidOwnershipState,
+                    uiState.appInfo.packageName,
+                    uiState.appInfo.isFree,
+                    uiState.appInfo.rawPriceMicros,
+                    uiState.appInfo.isOwnedPaidApp,
+                    ownedPackages,
+                    authState
+                ) {
+                    val isRealAccount = authState is com.ios27.appstore.data.remote.play.PlayAuthState.SignedIn
+                    val isPaid = !uiState.appInfo.isFree ||
+                        uiState.appInfo.rawPriceMicros > 0L ||
+                        uiState.appInfo.isOwnedPaidApp ||
+                        uiState.paidOwnershipState == com.ios27.appstore.data.repos.PaidOwnershipState.PAID_UNPURCHASED ||
+                        uiState.paidOwnershipState == com.ios27.appstore.data.repos.PaidOwnershipState.PAID_PURCHASED
+                    if (isRealAccount && isPaid &&
+                        (uiState.appInfo.packageName in ownedPackages ||
+                            uiState.appInfo.isOwnedPaidApp ||
+                            uiState.paidOwnershipState == com.ios27.appstore.data.repos.PaidOwnershipState.PAID_PURCHASED)
+                    ) {
+                        com.ios27.appstore.data.repos.PaidOwnershipState.PAID_PURCHASED
+                    } else {
+                        uiState.paidOwnershipState
+                    }
+                }
+
+                com.ios27.appstore.ui.components.VersionHistoryPopup(
+                    expanded = showVersionsPopup,
+                    app = uiState.appInfo,
+                    ownershipState = effectiveOwnershipState,
+                    onSelectMirror = onSelectMirror,
+                    onDismissRequest = { showVersionsPopup = false },
+                    anchor = versionsAnchor
+                )
+            }
+        }
+
         if (isFdroidSourceApp && fdroidMatches.isNotEmpty()) {
             val activePair = fdroidMatches[selectedFdroidIdx.coerceIn(0, fdroidMatches.lastIndex)]
             val activeEntity = activePair.first
             val activeRepo = activePair.second
-            val pillBg = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
-            val pillFg = if (palette.isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1C1C1E)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1502,13 +1595,15 @@ private fun DetailHeroHeader(
                         modifier = Modifier.size(12.dp)
                     )
                 }
+                if (showVersionsButton) {
+                    VersionsHeaderPill()
+                }
             }
-        } else if (showAppMirrorSelector || showGoToPlayButton) {
-            val pillBg = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
-            val pillFg = if (palette.isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1C1C1E)
+        } else if (showAppMirrorSelector || showGoToPlayButton || showVersionsButton) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
                     .padding(top = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -1540,8 +1635,7 @@ private fun DetailHeroHeader(
                                 fontWeight = FontWeight.Medium,
                                 color = pillFg,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
+                                overflow = TextOverflow.Ellipsis
                             )
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -1590,6 +1684,9 @@ private fun DetailHeroHeader(
                             modifier = Modifier.size(12.dp)
                         )
                     }
+                }
+                if (showVersionsButton) {
+                    VersionsHeaderPill()
                 }
             }
         }
@@ -3727,7 +3824,6 @@ private fun DetailInformationSection(
     val policyUrl = uiState.privacyPolicyUrl
     val reportProblemAnchor = rememberIosMorphMenuAnchor()
     var showReportConfirm by remember(uiState.packageName) { mutableStateOf(false) }
-    var showVersionHistory by remember(uiState.packageName) { mutableStateOf(false) }
 
     val cells = buildList<@Composable () -> Unit> {
         add {
@@ -3774,16 +3870,6 @@ private fun DetailInformationSection(
                 expanded = compatibilityExpanded,
                 onToggle = { compatibilityExpanded = !compatibilityExpanded },
                 palette = palette,
-                horizontalPadding = cellHPad
-            )
-        }
-        add {
-            InfoKeyValueRow(
-                label = stringResource(R.string.version_history_title),
-                value = uiState.versionName.takeIf { it.isNotBlank() }?.let { "v$it" }
-                    ?: stringResource(R.string.version_history_view_all),
-                palette = palette,
-                onClick = { showVersionHistory = true },
                 horizontalPadding = cellHPad
             )
         }
@@ -3976,13 +4062,6 @@ private fun DetailInformationSection(
         }
 
         Spacer(Modifier.height(10.dp))
-    }
-
-    if (showVersionHistory) {
-        com.ios27.appstore.ui.components.VersionHistoryDialogSheet(
-            app = uiState.appInfo,
-            onDismiss = { showVersionHistory = false }
-        )
     }
 }
 

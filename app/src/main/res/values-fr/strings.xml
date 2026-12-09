@@ -1122,4 +1122,20 @@
     <string name="battery_saver_sub_charging">En charge · Activation auto en pause</string>
     <string name="battery_saver_sub_auto_ready_fmt">Activation auto à %1$d%%</string>
     <string name="battery_saver_sub_off">Désactivé · Activation auto désactivée</string>
+    <string name="version_history_pill_label">Versions</string>
+    <string name="version_history_installed_label">Installée</string>
+    <string name="version_history_empty_mirrors">Aucune version trouvée sur les miroirs disponibles</string>
+    <string name="version_history_error">Impossible de charger les versions</string>
+    <string name="version_history_paid_unavailable">Les versions précédentes ne sont pas disponibles pour les apps et jeux payants</string>
+    <string name="settings_show_versions_button">Afficher le bouton Versions</string>
+    <string name="version_history_paid_unpurchased">Cette app payante n\'a pas été achetée, les versions précédentes ne sont donc pas disponibles</string>
+    <string name="version_history_paid_purchased_waiting">Lorsqu\'une nouvelle mise à jour sera publiée, la version précédente sera disponible ici</string>
+    <string name="version_history_play_unavailable">Cette ancienne version n\'est plus disponible sur les serveurs Google Play</string>
+    <string name="version_history_filter_all">Tous</string>
+    <string name="version_history_filter_source_fmt">Source : %1$s</string>
+    <string name="version_history_filter_year_fmt">Année : %1$s</string>
+    <string name="version_history_filter_reset">Réinitialiser</string>
+    <string name="version_history_filter_empty">Aucune version ne correspond aux filtres sélectionnés</string>
+    <string name="version_history_clear_filters">Effacer les filtres</string>
+    <string name="version_history_load_older">Charger d\'anciennes versions</string>
 </resources>

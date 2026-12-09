@@ -59,6 +59,7 @@ object InstalledAppsRepository {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val started = AtomicBoolean(false)
+    private val receiverRegistered = AtomicBoolean(false)
     private val refreshInFlight = AtomicBoolean(false)
     private val refreshQueued = AtomicBoolean(false)
 
@@ -159,6 +160,7 @@ object InstalledAppsRepository {
         val packages = queryInstalledPackages(pm)
         if (packages.isEmpty()) return emptyList()
         val storeManagedPackages = InstallSourceTracker.getStoreManagedPackages(appContext)
+        val launchablePackages = queryLaunchablePackages(pm)
 
         val items = ArrayList<InstalledAppItem>(packages.size / 3)
         for (info in packages) {
@@ -169,13 +171,8 @@ object InstalledAppsRepository {
             val isOwnPackage = pkg == ownPackage
             if (isOwnPackage) continue
 
-            // Only query launch intent for updated system apps so we exclude background system
-            // components (WebView, GMS, overlays) without paying IPC cost for every package.
-            val hasLaunchIntent = if (isSystemApp && isUpdatedSystemApp) {
+            val hasLaunchIntent = pkg in launchablePackages ||
                 runCatching { pm.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
-            } else {
-                true
-            }
             if (!isUserVisibleApp(isSystemApp, isUpdatedSystemApp, hasLaunchIntent, isOwnPackage)) {
                 continue
             }
@@ -224,6 +221,7 @@ object InstalledAppsRepository {
     }
 
     private fun registerPackageReceiver(appContext: Context) {
+        if (!receiverRegistered.compareAndSet(false, true)) return
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_PACKAGE_ADDED)
             addAction(Intent.ACTION_PACKAGE_REMOVED)
@@ -257,6 +255,17 @@ object InstalledAppsRepository {
             pm.getInstalledPackages(0)
         }
     }.getOrDefault(emptyList())
+
+    private fun queryLaunchablePackages(pm: PackageManager): Set<String> = runCatching {
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launcherIntent, 0)
+        }
+        activities.mapNotNullTo(HashSet(activities.size)) { it.activityInfo?.packageName }
+    }.getOrDefault(emptySet())
 
     private fun versionCodeOf(info: PackageInfo): Long =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -379,7 +388,7 @@ object InstalledAppsRepository {
         isOwnPackage: Boolean
     ): Boolean {
         if (isOwnPackage) return false
-        return !isSystemApp || (isUpdatedSystemApp && hasLaunchIntent)
+        return !isSystemApp || hasLaunchIntent
     }
 
     internal fun formatApkSize(bytes: Long): String {

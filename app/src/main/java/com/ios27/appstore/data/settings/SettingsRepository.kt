@@ -88,6 +88,7 @@ object SettingsRepository {
     private const val KEY_FAVORITE_TRANSLATE_LANG_CODES = "favorite_translate_lang_codes"
     private const val KEY_SHOW_GO_TO_PLAY_BUTTON = "show_go_to_play_button"
     private const val KEY_SHOW_APP_MIRROR_SELECTOR = "show_app_mirror_selector"
+    private const val KEY_SHOW_VERSIONS_BUTTON = "show_versions_button"
     private const val KEY_DOWNLOAD_NOTIFICATIONS_ENABLED = "download_notifications_enabled"
     private const val KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED = "recommendation_notifications_enabled"
     private const val KEY_UPDATE_NOTIFICATIONS_ENABLED = "update_notifications_enabled"
@@ -410,6 +411,7 @@ object SettingsRepository {
         }
         val showGoToPlayButton = prefs.getBoolean(KEY_SHOW_GO_TO_PLAY_BUTTON, true)
         val showAppMirrorSelector = prefs.getBoolean(KEY_SHOW_APP_MIRROR_SELECTOR, true)
+        val showVersionsButton = prefs.getBoolean(KEY_SHOW_VERSIONS_BUTTON, true)
         val downloadNotificationsEnabled = prefs.getBoolean(KEY_DOWNLOAD_NOTIFICATIONS_ENABLED, true)
         val recommendationNotificationsEnabled =
             prefs.getBoolean(KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED, true)
@@ -448,6 +450,7 @@ object SettingsRepository {
                     favoriteTranslateLangCodes = favoriteTranslateLangCodes,
                     showGoToPlayButton = showGoToPlayButton,
                     showAppMirrorSelector = showAppMirrorSelector,
+                    showVersionsButton = showVersionsButton,
                     downloadNotificationsEnabled = downloadNotificationsEnabled,
                     recommendationNotificationsEnabled = recommendationNotificationsEnabled,
                     updateNotificationsEnabled = updateNotificationsEnabled,
@@ -816,6 +819,29 @@ object SettingsRepository {
         }
     }
 
+    fun setEnabledDownloadSources(context: Context, sources: Set<DownloadSourceId>) {
+        if (sources.isEmpty()) return
+        val appContext = context.applicationContext
+        init(appContext)
+        var changed = false
+        synchronized(stateLock) {
+            val current = _settings.value
+            if (current.enabledDownloadSources != sources) {
+                changed = true
+                updateSettings { it.copy(enabledDownloadSources = sources) }
+                prefs(appContext).edit()
+                    .putString(
+                        KEY_DOWNLOAD_SOURCES_ENABLED,
+                        sources.joinToString(",") { it.name }
+                    )
+                    .apply()
+            }
+        }
+        if (changed) {
+            DownloadLinkResolver.clearCache()
+        }
+    }
+
     fun toggleDownloadSource(context: Context, source: DownloadSourceId) {
         val appContext = context.applicationContext
         init(appContext)
@@ -900,6 +926,20 @@ object SettingsRepository {
             if (_settings.value.showAppMirrorSelector == enabled) return
             updateSettings { it.copy(showAppMirrorSelector = enabled) }
             prefs.edit().putBoolean(KEY_SHOW_APP_MIRROR_SELECTOR, enabled).apply()
+        }
+    }
+
+    fun setShowVersionsButton(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setShowVersionsButtonInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setShowVersionsButtonInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.showVersionsButton == enabled) return
+            updateSettings { it.copy(showVersionsButton = enabled) }
+            prefs.edit().putBoolean(KEY_SHOW_VERSIONS_BUTTON, enabled).apply()
         }
     }
 

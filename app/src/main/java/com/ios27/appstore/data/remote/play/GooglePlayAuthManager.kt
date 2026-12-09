@@ -74,7 +74,9 @@ data class PlayOfferInfo(
     val isFullDiscountFree: Boolean = false,
     val sizeBytes: Long = 0L,
     val versionCode: Long = 0L,
-    val versionName: String = ""
+    val versionName: String = "",
+    val checkoutFlowRequired: Boolean? = null,
+    val isOwnedInLibrary: Boolean = false
 )
 
 /**
@@ -874,6 +876,7 @@ object GooglePlayAuthManager {
         val micros: Long = 0L,
         val currencyCode: String? = null,
         val formattedAmount: String? = null,
+        val checkoutFlowRequired: Boolean? = null,
         val fullPriceMicros: Long? = null,
         val formattedFullAmount: String? = null,
         val offerType: Int = 0,
@@ -928,12 +931,30 @@ object GooglePlayAuthManager {
         var sizeBytes = 0L
         var versionCode = 0L
         var versionName = ""
+        var isOwnedInLibrary = false
         val offers = ArrayList<RawProtoOffer>(2)
 
         forEachProtoField(bytes, start, end) { field, wire, vStart, vEnd, _ ->
             when {
                 field == 1 && wire == 2 -> itemId = bytes.decodeToString(vStart, vEnd).trim()
                 field == 8 && wire == 2 -> offers.add(parseOfferSlice(bytes, vStart, vEnd))
+                field == 9 && wire == 2 -> { // Availability
+                    forEachProtoField(bytes, vStart, vEnd) { avField, avWire, avStart, avEnd, _ ->
+                        if (avField == 17 && avWire == 2) { // OwnershipInfo
+                            forEachProtoField(bytes, avStart, avEnd) { owField, owWire, _, _, owVarint ->
+                                when {
+                                    owField == 1 && owWire == 0 && owVarint > 0L -> isOwnedInLibrary = true
+                                    owField == 2 && owWire == 0 && owVarint > 0L -> isOwnedInLibrary = true
+                                    owField == 6 && owWire == 2 -> isOwnedInLibrary = true
+                                    owField == 7 && owWire == 0 && owVarint != 0L -> isOwnedInLibrary = true
+                                    owField == 10 && owWire == 2 -> isOwnedInLibrary = true
+                                    owField == 11 && owWire == 2 -> isOwnedInLibrary = true
+                                    owField == 14 && owWire == 0 && owVarint > 0L -> isOwnedInLibrary = true
+                                }
+                            }
+                        }
+                    }
+                }
                 field == 13 && wire == 2 -> { // DocumentDetails
                     forEachProtoField(bytes, vStart, vEnd) { ddField, ddWire, ddStart, ddEnd, _ ->
                         if (ddField == 1 && ddWire == 2) { // AppDetails
@@ -963,7 +984,8 @@ object GooglePlayAuthManager {
                     formattedPrice = null,
                     sizeBytes = sizeBytes,
                     versionCode = versionCode,
-                    versionName = versionName
+                    versionName = versionName,
+                    isOwnedInLibrary = isOwnedInLibrary
                 )
             } else {
                 null
@@ -995,6 +1017,8 @@ object GooglePlayAuthManager {
             null
         }
 
+        val ownedSignal = isOwnedInLibrary || (micros > 0L && offer.checkoutFlowRequired == false)
+
         return PlayOfferInfo(
             packageName = pkg,
             isFree = isFree,
@@ -1006,7 +1030,9 @@ object GooglePlayAuthManager {
             isFullDiscountFree = isFullDiscountFree,
             sizeBytes = sizeBytes,
             versionCode = versionCode,
-            versionName = versionName
+            versionName = versionName,
+            checkoutFlowRequired = offer.checkoutFlowRequired,
+            isOwnedInLibrary = ownedSignal
         )
     }
 
@@ -1014,6 +1040,7 @@ object GooglePlayAuthManager {
         var micros = 0L
         var currencyCode: String? = null
         var formattedAmount: String? = null
+        var checkoutFlowRequired: Boolean? = null
         var fullPriceMicros: Long? = null
         var formattedFullAmount: String? = null
         var offerType = 0
@@ -1023,6 +1050,7 @@ object GooglePlayAuthManager {
                 field == 1 && wire == 0 -> micros = varint
                 field == 2 && wire == 2 -> currencyCode = bytes.decodeToString(vStart, vEnd)
                 field == 3 && wire == 2 -> formattedAmount = bytes.decodeToString(vStart, vEnd)
+                field == 5 && wire == 0 -> checkoutFlowRequired = varint != 0L
                 field == 6 && wire == 0 -> fullPriceMicros = varint
                 field == 7 && wire == 2 -> formattedFullAmount = bytes.decodeToString(vStart, vEnd)
                 field == 8 && wire == 0 -> offerType = varint.toInt()
@@ -1033,6 +1061,7 @@ object GooglePlayAuthManager {
             micros = micros,
             currencyCode = currencyCode,
             formattedAmount = formattedAmount,
+            checkoutFlowRequired = checkoutFlowRequired,
             fullPriceMicros = fullPriceMicros,
             formattedFullAmount = formattedFullAmount,
             offerType = offerType,

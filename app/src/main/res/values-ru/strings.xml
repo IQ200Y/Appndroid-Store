@@ -1122,4 +1122,20 @@
     <string name="battery_saver_sub_charging">Зарядка · Автовключение приостановлено</string>
     <string name="battery_saver_sub_auto_ready_fmt">Автовключение при %1$d%%</string>
     <string name="battery_saver_sub_off">Выключено · Автовключение выкл.</string>
+    <string name="version_history_pill_label">Версии</string>
+    <string name="version_history_installed_label">Установлена</string>
+    <string name="version_history_empty_mirrors">Версии на доступных зеркалах не найдены</string>
+    <string name="version_history_error">Не удалось загрузить версии</string>
+    <string name="version_history_paid_unavailable">Предыдущие версии недоступны для платных приложений и игр</string>
+    <string name="settings_show_versions_button">Показывать кнопку «Версии»</string>
+    <string name="version_history_paid_unpurchased">Это платное приложение не куплено, поэтому предыдущие версии недоступны</string>
+    <string name="version_history_paid_purchased_waiting">Когда выйдет новое обновление, предыдущая версия станет доступна здесь</string>
+    <string name="version_history_play_unavailable">Эта старая версия больше недоступна на серверах Google Play</string>
+    <string name="version_history_filter_all">Все</string>
+    <string name="version_history_filter_source_fmt">Источник: %1$s</string>
+    <string name="version_history_filter_year_fmt">Год: %1$s</string>
+    <string name="version_history_filter_reset">Сбросить</string>
+    <string name="version_history_filter_empty">Нет версий, соответствующих выбранным фильтрам</string>
+    <string name="version_history_clear_filters">Очистить фильтры</string>
+    <string name="version_history_load_older">Загрузить старые версии</string>
 </resources>

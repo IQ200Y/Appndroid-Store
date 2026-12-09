@@ -68,6 +68,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -93,6 +94,8 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
@@ -149,10 +152,13 @@ internal enum class SettingsRoute(val depth: Int, val titleRes: Int) {
     AppIcon(1, R.string.app_icon_title),
     PurchasedApps(1, R.string.settings_purchased),
     HiddenApps(1, R.string.hidden_and_muted_apps_title),
-    StoreCurrency(1, R.string.settings_store_currency),
-    LimitDownloadSpeed(1, R.string.settings_limit_download_speed),
+    StoreCurrency(1, R.string.settings_region_and_currency),
+    DownloadPreferences(1, R.string.settings_download_preferences),
+    LimitDownloadSpeed(2, R.string.settings_limit_download_speed),
     DownloadSources(1, R.string.settings_download_sources),
     DownloadQueue(1, R.string.download_queue_title),
+    ApkStorage(1, R.string.settings_apk_storage),
+    AppPageButtons(1, R.string.settings_app_page_buttons),
     Credits(1, R.string.settings_credits)
 }
 
@@ -302,6 +308,7 @@ fun AccountSettingsSheet(
             showResetGlassHubConfirm -> showResetGlassHubConfirm = false
             activeInfoMode != null -> activeInfoMode = null
             morphController.isActive -> morphController.dismissActive()
+            currentRoute == SettingsRoute.LimitDownloadSpeed -> currentRoute = SettingsRoute.DownloadPreferences
             currentRoute != SettingsRoute.Main -> currentRoute = SettingsRoute.Main
             else -> onDismiss()
         }
@@ -478,9 +485,12 @@ fun AccountSettingsSheet(
         val liquidGlassHubScrollState = rememberScrollState()
         val batterySaverScrollState = rememberScrollState()
         val appIconScrollState = rememberScrollState()
+        val downloadPreferencesScrollState = rememberScrollState()
         val speedLimitScrollState = rememberScrollState()
         val downloadSourcesScrollState = rememberScrollState()
         val downloadQueueScrollState = rememberScrollState()
+        val apkStorageScrollState = rememberScrollState()
+        val appPageButtonsScrollState = rememberScrollState()
         val creditsScrollState = rememberScrollState()
 
         val mainScrolled by remember {
@@ -584,9 +594,12 @@ fun AccountSettingsSheet(
                                     SettingsRoute.PurchasedApps -> purchasedScrolled
                                     SettingsRoute.HiddenApps -> hiddenAppsScrolled
                                     SettingsRoute.StoreCurrency -> currencyScrolled
+                                    SettingsRoute.DownloadPreferences -> downloadPreferencesScrollState.value > 2
                                     SettingsRoute.LimitDownloadSpeed -> speedLimitScrollState.value > 2
                                     SettingsRoute.DownloadSources -> downloadSourcesScrollState.value > 2
                                     SettingsRoute.DownloadQueue -> downloadQueueScrollState.value > 2
+                                    SettingsRoute.ApkStorage -> apkStorageScrollState.value > 2
+                                    SettingsRoute.AppPageButtons -> appPageButtonsScrollState.value > 2
                                     SettingsRoute.Credits -> creditsScrollState.value > 2
                                 }
                             }
@@ -705,7 +718,13 @@ fun AccountSettingsSheet(
                             onHeaderDragStopped = { velocity -> settleAfterDrag(velocity) },
                             isSheetVisible = visible,
                             showBackButton = route != SettingsRoute.Main,
-                            onBackClick = { currentRoute = SettingsRoute.Main },
+                            onBackClick = {
+                                currentRoute = if (currentRoute == SettingsRoute.LimitDownloadSpeed) {
+                                    SettingsRoute.DownloadPreferences
+                                } else {
+                                    SettingsRoute.Main
+                                }
+                            },
                             isScrolled = isScrolled,
                             captureBackdrop = !morphController.isActive,
                             trailingAction = trailingAction
@@ -744,6 +763,7 @@ fun AccountSettingsSheet(
                                         },
                                         onSetShowGoToPlayButton = { viewModel.setShowGoToPlayButton(it) },
                                         onSetShowAppMirrorSelector = { viewModel.setShowAppMirrorSelector(it) },
+                                        onSetShowVersionsButton = { viewModel.setShowVersionsButton(it) },
                                         onSetDownloadNotificationsEnabled = {
                                             viewModel.setDownloadNotificationsEnabled(it)
                                         },
@@ -861,12 +881,36 @@ fun AccountSettingsSheet(
                                     StoreCurrencyScreen(
                                         topContentPadding = topContentPadding,
                                         bottomContentPadding = effectiveBottomContentPadding,
+                                        storeRegionMode = settingsState.storeRegionMode,
+                                        accountRegionLabel = stringResource(
+                                            R.string.settings_account_region_fmt,
+                                            accountCountryName
+                                        ),
+                                        accountCountryName = accountCountryName,
+                                        onSelectRegionMode = { viewModel.setStoreRegionMode(it) },
                                         currencyMode = settingsState.currencyMode,
                                         customCurrencyCode = settingsState.customCurrencyCode,
                                         ratesState = currencyRates,
                                         onSelectMode = { viewModel.setCurrencyMode(it) },
                                         onSelectCustomCurrency = { viewModel.setCustomCurrencyCode(it) },
                                         listState = currencyListState
+                                    )
+                                }
+
+                                SettingsRoute.DownloadPreferences -> {
+                                    DownloadPreferencesSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        isSpeedLimitEnabled = settingsState.isSpeedLimitEnabled,
+                                        speedLimitSummary = settingsState.speedLimitSummary,
+                                        downloadNetworkMode = settingsState.downloadNetworkMode,
+                                        autoUpdateAppsEnabled = settingsState.autoUpdateAppsEnabled,
+                                        onOpenLimitDownloadSpeed = {
+                                            currentRoute = SettingsRoute.LimitDownloadSpeed
+                                        },
+                                        onSetDownloadNetworkMode = { viewModel.setDownloadNetworkMode(it) },
+                                        onSetAutoUpdateAppsEnabled = { viewModel.setAutoUpdateAppsEnabled(it) },
+                                        scrollState = downloadPreferencesScrollState
                                     )
                                 }
 
@@ -908,6 +952,34 @@ fun AccountSettingsSheet(
                                         maxConcurrentDownloads = settingsState.maxConcurrentDownloads,
                                         onSetMaxConcurrentDownloads = { viewModel.setMaxConcurrentDownloads(it) },
                                         scrollState = downloadQueueScrollState
+                                    )
+                                }
+
+                                SettingsRoute.ApkStorage -> {
+                                    ApkStorageSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        autoDeleteApksAfterInstall = settingsState.autoDeleteApksAfterInstall,
+                                        downloadedApksBytes = downloadedApksBytes,
+                                        onSetAutoDeleteApksAfterInstall = {
+                                            viewModel.setAutoDeleteApksAfterInstall(it)
+                                        },
+                                        onClearDownloadedApks = { viewModel.clearDownloadedApks() },
+                                        scrollState = apkStorageScrollState
+                                    )
+                                }
+
+                                SettingsRoute.AppPageButtons -> {
+                                    AppPageButtonsSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        showGoToPlayButton = settingsState.showGoToPlayButton,
+                                        showAppMirrorSelector = settingsState.showAppMirrorSelector,
+                                        showVersionsButton = settingsState.showVersionsButton,
+                                        onSetShowGoToPlayButton = { viewModel.setShowGoToPlayButton(it) },
+                                        onSetShowAppMirrorSelector = { viewModel.setShowAppMirrorSelector(it) },
+                                        onSetShowVersionsButton = { viewModel.setShowVersionsButton(it) },
+                                        scrollState = appPageButtonsScrollState
                                     )
                                 }
 
@@ -968,6 +1040,7 @@ private fun AccountSettingsMainContent(
     onSetIncludeSideloadedUpdates: (Boolean) -> Unit,
     onSetShowGoToPlayButton: (Boolean) -> Unit,
     onSetShowAppMirrorSelector: (Boolean) -> Unit,
+    onSetShowVersionsButton: (Boolean) -> Unit,
     onSetDownloadNotificationsEnabled: (Boolean) -> Unit,
     onSetUpdateNotificationsEnabled: (Boolean) -> Unit,
     onSetRecommendationNotificationsEnabled: (Boolean) -> Unit,
@@ -1483,23 +1556,14 @@ private fun AccountSettingsMainContent(
                     onClick = { onNavigate(SettingsRoute.PurchasedApps) },
                     trailingContent = if (purchasesState.items.isNotEmpty()) {
                         {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 22.dp)
-                                    .clip(CircleShape)
-                                    .background(IosBlue.copy(alpha = 0.14f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = purchasesState.items.size.toString(),
-                                    color = IosBlue,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = purchasesState.items.size.toString(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1
+                            )
                         }
                     } else null
                 )
@@ -1517,23 +1581,14 @@ private fun AccountSettingsMainContent(
                     onClick = { onNavigate(SettingsRoute.HiddenApps) },
                     trailingContent = if (hiddenMutedCount > 0) {
                         {
-                            Box(
-                                modifier = Modifier
-                                    .defaultMinSize(minWidth = 22.dp)
-                                    .clip(CircleShape)
-                                    .background(IosBlue.copy(alpha = 0.14f))
-                                    .padding(horizontal = 7.dp, vertical = 2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = hiddenMutedCount.toString(),
-                                    color = IosBlue,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1
-                                )
-                            }
-                            Spacer(Modifier.width(4.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = hiddenMutedCount.toString(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1
+                            )
                         }
                     } else null
                 )
@@ -1570,73 +1625,6 @@ private fun AccountSettingsMainContent(
                         checked = settingsState.includeSideloadedUpdates,
                         onCheckedChange = onSetIncludeSideloadedUpdates
                     )
-                }
-
-                IosSettingsDivider()
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showRegionMenu = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_store_region),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 188.dp)
-                            .wrapContentSize(Alignment.TopEnd)
-                            .morphMenuAnchor(regionAnchor)
-                            .clip(RoundedCornerShape(12.dp))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (settingsState.storeRegionMode == StoreRegionMode.ACCOUNT_REGION) {
-                                    accountRegionLabel
-                                } else {
-                                    stringResource(R.string.settings_all_regions)
-                                },
-                                color = mutedColor,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.UnfoldMore,
-                                contentDescription = stringResource(R.string.settings_select_store_region_cd),
-                                tint = mutedColor,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        StoreRegionMorphMenu(
-                            expanded = showRegionMenu,
-                            selectedMode = settingsState.storeRegionMode,
-                            accountRegionLabel = accountRegionLabel,
-                            isDark = isDark,
-                            anchor = regionAnchor,
-                            onDismissRequest = { showRegionMenu = false },
-                            onSelectMode = { mode ->
-                                showRegionMenu = false
-                                onSetStoreRegionMode(mode)
-                            }
-                        )
-                    }
                 }
 
                 IosSettingsDivider()
@@ -1703,21 +1691,47 @@ private fun AccountSettingsMainContent(
 
                 IosSettingsDivider()
 
+                val currentRegionLabel = if (settingsState.storeRegionMode == StoreRegionMode.ACCOUNT_REGION) {
+                    accountRegionLabel
+                } else {
+                    stringResource(R.string.settings_all_regions)
+                }
+                val currentCurrencySummary = settingsState.storeCurrencySummary
                 IosSettingsRow(
-                    title = stringResource(R.string.settings_store_currency),
-                    trailingText = settingsState.storeCurrencySummary,
+                    title = stringResource(R.string.settings_region_and_currency),
                     showChevron = true,
-                    onClick = { onNavigate(SettingsRoute.StoreCurrency) }
+                    onClick = { onNavigate(SettingsRoute.StoreCurrency) },
+                    trailingContent = {
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = currentRegionLabel,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "·",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                maxLines = 1
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = currentCurrencySummary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 15.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 )
             }
-            IosSettingsSectionFooter(
-                text = when (settingsState.storeRegionMode) {
-                    StoreRegionMode.ACCOUNT_REGION ->
-                        stringResource(R.string.settings_region_footer_account, accountCountryName)
-                    StoreRegionMode.ALL_REGIONS_GLOBAL ->
-                        stringResource(R.string.settings_region_footer_global)
-                }
-            )
             Spacer(Modifier.height(22.dp))
         }
 
@@ -1725,17 +1739,52 @@ private fun AccountSettingsMainContent(
         item(key = "sec-downloads", contentType = "settings-section") {
             IosSettingsSectionTitle(stringResource(R.string.settings_downloads))
             IosSettingsCard {
+                val downloadNetworkLabel = when (settingsState.downloadNetworkMode) {
+                    DownloadNetworkMode.ANY_NETWORK -> stringResource(R.string.settings_download_network_auto)
+                    DownloadNetworkMode.WIFI_ONLY -> stringResource(R.string.settings_download_network_wifi)
+                    DownloadNetworkMode.MOBILE_DATA_ONLY -> stringResource(R.string.settings_download_network_mobile)
+                }
+                val speedLimitLabel = if (!settingsState.isSpeedLimitEnabled) {
+                    stringResource(R.string.settings_unlimited)
+                } else {
+                    settingsState.speedLimitSummary
+                        .replace("MB/s", stringResource(R.string.settings_speed_unit_mb))
+                        .replace("KB/s", stringResource(R.string.settings_speed_unit_kb))
+                }
                 IosSettingsRow(
-                    title = stringResource(R.string.settings_limit_download_speed),
-                    trailingText = if (!settingsState.isSpeedLimitEnabled) {
-                        stringResource(R.string.settings_unlimited)
-                    } else {
-                        settingsState.speedLimitSummary
-                            .replace("MB/s", stringResource(R.string.settings_speed_unit_mb))
-                            .replace("KB/s", stringResource(R.string.settings_speed_unit_kb))
-                    },
+                    title = stringResource(R.string.settings_download_preferences),
                     showChevron = true,
-                    onClick = { onNavigate(SettingsRoute.LimitDownloadSpeed) }
+                    onClick = { onNavigate(SettingsRoute.DownloadPreferences) },
+                    trailingContent = {
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = downloadNetworkLabel,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "·",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                maxLines = 1
+                            )
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Text(
+                                    text = speedLimitLabel,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 15.sp,
+                                    style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
                 )
 
                 IosSettingsDivider()
@@ -1776,210 +1825,45 @@ private fun AccountSettingsMainContent(
 
                 IosSettingsDivider()
 
-                val selectedDownloadNetworkLabel = when (settingsState.downloadNetworkMode) {
-                    DownloadNetworkMode.ANY_NETWORK -> stringResource(R.string.settings_download_network_auto)
-                    DownloadNetworkMode.WIFI_ONLY -> stringResource(R.string.settings_download_network_wifi)
-                    DownloadNetworkMode.MOBILE_DATA_ONLY -> stringResource(R.string.settings_download_network_mobile)
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { showDownloadNetworkMenu = true }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_download_network),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 188.dp)
-                            .wrapContentSize(Alignment.TopEnd)
-                            .morphMenuAnchor(downloadNetworkAnchor)
-                            .clip(RoundedCornerShape(12.dp))
-                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = selectedDownloadNetworkLabel,
-                                color = mutedColor,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Rounded.UnfoldMore,
-                                contentDescription = stringResource(R.string.settings_download_network_cd),
-                                tint = mutedColor,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        DownloadNetworkMorphMenu(
-                            expanded = showDownloadNetworkMenu,
-                            selectedMode = settingsState.downloadNetworkMode,
-                            isDark = isDark,
-                            anchor = downloadNetworkAnchor,
-                            onDismissRequest = { showDownloadNetworkMenu = false },
-                            onSelectMode = { mode ->
-                                showDownloadNetworkMenu = false
-                                onSetDownloadNetworkMode(mode)
-                            }
-                        )
-                    }
-                }
-
-                IosSettingsDivider()
-
-                val toggleAutoUpdateApps: (Boolean) -> Unit = { next ->
-                    onSetAutoUpdateAppsEnabled(next)
-                    if (next) requestPostNotificationsIfNeeded()
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { clip = false }
-                        .clickable { toggleAutoUpdateApps(!settingsState.autoUpdateAppsEnabled) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.settings_auto_update_title),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Normal
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.settings_auto_update_subtitle),
-                            color = mutedColor,
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.sp
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    IosLiquidGlassSwitch(
-                        checked = settingsState.autoUpdateAppsEnabled,
-                        onCheckedChange = toggleAutoUpdateApps
-                    )
-                }
-
-                IosSettingsDivider()
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { clip = false }
-                        .clickable {
-                            onSetAutoDeleteApksAfterInstall(!settingsState.autoDeleteApksAfterInstall)
-                        }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.settings_auto_delete_apks_title),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.Normal
-                        )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.settings_auto_delete_apks_subtitle),
-                            color = mutedColor,
-                            fontSize = 12.5.sp,
-                            lineHeight = 16.sp
-                        )
-                    }
-                    Spacer(Modifier.width(12.dp))
-                    IosLiquidGlassSwitch(
-                        checked = settingsState.autoDeleteApksAfterInstall,
-                        onCheckedChange = onSetAutoDeleteApksAfterInstall
-                    )
-                }
-
-                IosSettingsDivider()
-
                 val formattedApkCacheSize = remember(downloadedApksBytes) {
-                    when {
-                        downloadedApksBytes <= 0L -> "0 MB"
-                        downloadedApksBytes < 1024L * 1024L -> {
-                            val kb = (downloadedApksBytes / 1024L).coerceAtLeast(1L)
-                            "$kb KB"
-                        }
-                        else -> {
-                            val mb = downloadedApksBytes.toDouble() / (1024.0 * 1024.0)
-                            String.format(java.util.Locale.US, "%.1f MB", mb)
-                        }
-                    }
+                    formatApkCacheBytes(downloadedApksBytes)
                 }
                 IosSettingsRow(
-                    title = stringResource(R.string.settings_clear_downloaded_apks_title),
-                    trailingText = formattedApkCacheSize,
-                    showChevron = false,
-                    onClick = onClearDownloadedApks
+                    title = stringResource(R.string.settings_apk_storage),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.ApkStorage) },
+                    trailingContent = {
+                        Spacer(Modifier.width(8.dp))
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Text(
+                                text = formattedApkCacheSize,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 15.sp,
+                                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                maxLines = 1
+                            )
+                        }
+                    }
                 )
 
                 IosSettingsDivider()
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { clip = false }
-                        .clickable { onSetShowGoToPlayButton(!settingsState.showGoToPlayButton) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_show_go_to_play),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    IosLiquidGlassSwitch(
-                        checked = settingsState.showGoToPlayButton,
-                        onCheckedChange = onSetShowGoToPlayButton
-                    )
+                val appPageButtonsEnabledCount = listOf(
+                    settingsState.showGoToPlayButton,
+                    settingsState.showAppMirrorSelector,
+                    settingsState.showVersionsButton
+                ).count { it }
+                val appPageButtonsStatus = when (appPageButtonsEnabledCount) {
+                    3 -> stringResource(R.string.settings_app_page_buttons_all_on)
+                    0 -> stringResource(R.string.settings_app_page_buttons_off)
+                    else -> stringResource(R.string.settings_app_page_buttons_count_on, appPageButtonsEnabledCount)
                 }
-
-                IosSettingsDivider()
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .graphicsLayer { clip = false }
-                        .clickable { onSetShowAppMirrorSelector(!settingsState.showAppMirrorSelector) }
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = stringResource(R.string.settings_show_mirror_selector),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Normal,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    IosLiquidGlassSwitch(
-                        checked = settingsState.showAppMirrorSelector,
-                        onCheckedChange = onSetShowAppMirrorSelector
-                    )
-                }
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_app_page_buttons),
+                    trailingText = appPageButtonsStatus,
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.AppPageButtons) }
+                )
             }
             Spacer(Modifier.height(22.dp))
         }
@@ -2509,6 +2393,367 @@ internal fun IosSettingsChevron() {
         tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.58f),
         modifier = Modifier.size(20.dp)
     )
+}
+
+@Composable
+private fun DownloadPreferencesSubPage(
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    isSpeedLimitEnabled: Boolean,
+    speedLimitSummary: String,
+    downloadNetworkMode: DownloadNetworkMode,
+    autoUpdateAppsEnabled: Boolean,
+    onOpenLimitDownloadSpeed: () -> Unit,
+    onSetDownloadNetworkMode: (DownloadNetworkMode) -> Unit,
+    onSetAutoUpdateAppsEnabled: (Boolean) -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState
+) {
+    val context = LocalContext.current
+    val isDark = LocalAppColors.current.isDark
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    var showDownloadNetworkMenu by remember { mutableStateOf(false) }
+    val downloadNetworkAnchor = rememberIosMorphMenuAnchor()
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {}
+    val toggleAutoUpdate: (Boolean) -> Unit = { next ->
+        onSetAutoUpdateAppsEnabled(next)
+        if (next && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+        }
+    }
+
+    val speedLabel = if (!isSpeedLimitEnabled) {
+        stringResource(R.string.settings_unlimited)
+    } else {
+        speedLimitSummary
+            .replace("MB/s", stringResource(R.string.settings_speed_unit_mb))
+            .replace("KB/s", stringResource(R.string.settings_speed_unit_kb))
+    }
+    val selectedDownloadNetworkLabel = when (downloadNetworkMode) {
+        DownloadNetworkMode.ANY_NETWORK -> stringResource(R.string.settings_download_network_auto)
+        DownloadNetworkMode.WIFI_ONLY -> stringResource(R.string.settings_download_network_wifi)
+        DownloadNetworkMode.MOBILE_DATA_ONLY -> stringResource(R.string.settings_download_network_mobile)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(
+                top = topContentPadding + 10.dp,
+                start = 16.dp,
+                end = 16.dp,
+                bottom = bottomContentPadding + 24.dp
+            )
+    ) {
+        IosSettingsCard {
+            IosSettingsRow(
+                title = stringResource(R.string.settings_limit_download_speed),
+                showChevron = true,
+                onClick = onOpenLimitDownloadSpeed,
+                trailingContent = {
+                    Spacer(Modifier.width(8.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = speedLabel,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1
+                        )
+                    }
+                }
+            )
+
+            IosSettingsDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showDownloadNetworkMenu = true }
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_download_network),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .widthIn(max = 188.dp)
+                        .wrapContentSize(Alignment.TopEnd)
+                        .morphMenuAnchor(downloadNetworkAnchor)
+                        .clip(RoundedCornerShape(12.dp))
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = selectedDownloadNetworkLabel,
+                            color = mutedColor,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.UnfoldMore,
+                            contentDescription = stringResource(R.string.settings_download_network_cd),
+                            tint = mutedColor,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+
+                    DownloadNetworkMorphMenu(
+                        expanded = showDownloadNetworkMenu,
+                        selectedMode = downloadNetworkMode,
+                        isDark = isDark,
+                        anchor = downloadNetworkAnchor,
+                        onDismissRequest = { showDownloadNetworkMenu = false },
+                        onSelectMode = { mode ->
+                            showDownloadNetworkMenu = false
+                            onSetDownloadNetworkMode(mode)
+                        }
+                    )
+                }
+            }
+
+            IosSettingsDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { clip = false }
+                    .clickable { toggleAutoUpdate(!autoUpdateAppsEnabled) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_auto_update_title),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_auto_update_subtitle),
+                        color = mutedColor,
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                IosLiquidGlassSwitch(
+                    checked = autoUpdateAppsEnabled,
+                    onCheckedChange = toggleAutoUpdate
+                )
+            }
+        }
+    }
+}
+
+private fun formatApkCacheBytes(bytes: Long): String = when {
+    bytes <= 0L -> "0 MB"
+    bytes < 1024L * 1024L -> {
+        val kb = (bytes / 1024L).coerceAtLeast(1L)
+        "$kb KB"
+    }
+    else -> {
+        val mb = bytes.toDouble() / (1024.0 * 1024.0)
+        String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+}
+
+@Composable
+private fun ApkStorageSubPage(
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    autoDeleteApksAfterInstall: Boolean,
+    downloadedApksBytes: Long,
+    onSetAutoDeleteApksAfterInstall: (Boolean) -> Unit,
+    onClearDownloadedApks: () -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState
+) {
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val formattedSize = remember(downloadedApksBytes) {
+        formatApkCacheBytes(downloadedApksBytes)
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(
+                top = topContentPadding + 10.dp,
+                start = 16.dp,
+                end = 16.dp,
+                bottom = bottomContentPadding + 24.dp
+            )
+    ) {
+        IosSettingsCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { clip = false }
+                    .clickable {
+                        onSetAutoDeleteApksAfterInstall(!autoDeleteApksAfterInstall)
+                    }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.settings_auto_delete_apks_title),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Normal
+                    )
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        text = stringResource(R.string.settings_auto_delete_apks_subtitle),
+                        color = mutedColor,
+                        fontSize = 12.5.sp,
+                        lineHeight = 16.sp
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                IosLiquidGlassSwitch(
+                    checked = autoDeleteApksAfterInstall,
+                    onCheckedChange = onSetAutoDeleteApksAfterInstall
+                )
+            }
+
+            IosSettingsDivider()
+
+            IosSettingsRow(
+                title = stringResource(R.string.settings_clear_downloaded_apks_title),
+                showChevron = false,
+                onClick = onClearDownloadedApks,
+                trailingContent = {
+                    Spacer(Modifier.width(8.dp))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = formattedSize,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                            maxLines = 1
+                        )
+                    }
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppPageButtonsSubPage(
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    showGoToPlayButton: Boolean,
+    showAppMirrorSelector: Boolean,
+    showVersionsButton: Boolean,
+    onSetShowGoToPlayButton: (Boolean) -> Unit,
+    onSetShowAppMirrorSelector: (Boolean) -> Unit,
+    onSetShowVersionsButton: (Boolean) -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(
+                top = topContentPadding + 10.dp,
+                start = 16.dp,
+                end = 16.dp,
+                bottom = bottomContentPadding + 24.dp
+            )
+    ) {
+        IosSettingsCard {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { clip = false }
+                    .clickable { onSetShowGoToPlayButton(!showGoToPlayButton) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_show_go_to_play),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                IosLiquidGlassSwitch(
+                    checked = showGoToPlayButton,
+                    onCheckedChange = onSetShowGoToPlayButton
+                )
+            }
+
+            IosSettingsDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { clip = false }
+                    .clickable { onSetShowAppMirrorSelector(!showAppMirrorSelector) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_show_mirror_selector),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                IosLiquidGlassSwitch(
+                    checked = showAppMirrorSelector,
+                    onCheckedChange = onSetShowAppMirrorSelector
+                )
+            }
+
+            IosSettingsDivider()
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { clip = false }
+                    .clickable { onSetShowVersionsButton(!showVersionsButton) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = stringResource(R.string.settings_show_versions_button),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Normal,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(12.dp))
+                IosLiquidGlassSwitch(
+                    checked = showVersionsButton,
+                    onCheckedChange = onSetShowVersionsButton
+                )
+            }
+        }
+    }
 }
 
 @Composable

@@ -879,11 +879,7 @@ fun IosLiquidGlassMorphMenuHost(
                             }
                             .drawBackdrop(
                                 backdrop = backdrop,
-                                shape = {
-                                    RoundedCornerShape(
-                                        frameHolder.currentLocalCornerRadiusPx(animProgress.value)
-                                    )
-                                },
+                                shape = { RoundedCornerShape(targetCornerPx) },
                                 effects = {
                                     val minDim = minOf(size.width, size.height)
                                     if (minDim.isFinite() && minDim > 2f) {

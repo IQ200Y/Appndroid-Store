@@ -6,6 +6,8 @@ import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.repos.FdroidRepositoryManager
 import com.ios27.appstore.data.repos.GitHubReleasesRepository
 import com.ios27.appstore.data.repository.UpdatesRepository
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -92,6 +94,7 @@ object StoreBackupManager {
                         put("customCurrencyCode", settings.customCurrencyCode)
                         put("showGoToPlayButton", settings.showGoToPlayButton)
                         put("showAppMirrorSelector", settings.showAppMirrorSelector)
+                        put("showVersionsButton", settings.showVersionsButton)
                         put("buttonsAndPillsStyle", settings.liquidGlassConfig.buttonsAndPillsStyle.name)
                         put("popupsAndMenusStyle", settings.liquidGlassConfig.popupsAndMenusStyle.name)
                         put("controlsStyle", settings.liquidGlassConfig.controlsStyle.name)
@@ -113,6 +116,7 @@ object StoreBackupManager {
                 trackedGitHub.size
             BackupOperationResult.Success(totalItems)
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
             BackupOperationResult.Error(err.message ?: "Export failed")
         }
     }
@@ -123,11 +127,19 @@ object StoreBackupManager {
             val inputStream = appContext.contentResolver.openInputStream(uri)
                 ?: return@withContext BackupOperationResult.Error("Cannot open backup file")
             val rawBytes = inputStream.use { stream ->
-                val bytes = stream.readBytes()
-                if (bytes.size > MAX_IMPORT_BYTES) {
-                    return@withContext BackupOperationResult.Error("Backup file too large")
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var totalRead = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read == -1) break
+                    totalRead += read
+                    if (totalRead > MAX_IMPORT_BYTES) {
+                        return@withContext BackupOperationResult.Error("Backup file too large")
+                    }
+                    out.write(buf, 0, read)
                 }
-                bytes
+                out.toByteArray()
             }
             val text = rawBytes.toString(Charsets.UTF_8).trim()
             if (!text.startsWith("{")) {
@@ -248,6 +260,17 @@ object StoreBackupManager {
                         prefs.optBoolean("downloadSourceAutoMode", true)
                     )
                 }
+                prefs.optJSONArray("enabledDownloadSources")?.let { arr ->
+                    val parsedSources = buildSet {
+                        for (i in 0 until arr.length()) {
+                            val name = arr.optString(i).trim()
+                            DownloadSourceId.entries.firstOrNull { it.name == name }?.let { add(it) }
+                        }
+                    }
+                    if (parsedSources.isNotEmpty()) {
+                        SettingsRepository.setEnabledDownloadSources(appContext, parsedSources)
+                    }
+                }
                 if (prefs.has("downloadNetworkMode")) {
                     DownloadNetworkMode.entries
                         .firstOrNull { it.name == prefs.optString("downloadNetworkMode") }
@@ -277,6 +300,12 @@ object StoreBackupManager {
                     SettingsRepository.setShowAppMirrorSelector(
                         appContext,
                         prefs.optBoolean("showAppMirrorSelector", true)
+                    )
+                }
+                if (prefs.has("showVersionsButton")) {
+                    SettingsRepository.setShowVersionsButton(
+                        appContext,
+                        prefs.optBoolean("showVersionsButton", true)
                     )
                 }
                 val curGlass = SettingsRepository.settings.value.liquidGlassConfig
@@ -310,6 +339,7 @@ object StoreBackupManager {
             UpdatesRepository.reapplyFilters(appContext)
             BackupOperationResult.Success(restoredCount)
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
             BackupOperationResult.Error(err.message ?: "Import failed")
         }
     }

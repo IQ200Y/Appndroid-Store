@@ -222,6 +222,7 @@ data class AppSettingsState(
     val favoriteTranslateLangCodes: Set<String> = setOf("ar", "en"),
     val showGoToPlayButton: Boolean = true,
     val showAppMirrorSelector: Boolean = true,
+    val showVersionsButton: Boolean = true,
     val downloadNotificationsEnabled: Boolean = true,
     val recommendationNotificationsEnabled: Boolean = true,
     val updateNotificationsEnabled: Boolean = true,

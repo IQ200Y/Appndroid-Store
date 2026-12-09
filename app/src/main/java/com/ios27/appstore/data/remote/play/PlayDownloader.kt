@@ -11,6 +11,7 @@ import com.aurora.gplayapi.model.ItemFields
 import com.aurora.gplayapi.session.AuthenticatedSession
 import com.aurora.gplayapi.session.PlaySessions
 import com.ios27.appstore.data.remote.NetworkModule
+import com.ios27.appstore.data.repos.PurchasedVersionHistoryStore
 import com.ios27.appstore.data.settings.DownloadSpeedLimiter
 import com.ios27.appstore.installer.root.DownloadPausedException
 import com.ios27.appstore.installer.root.Downloader
@@ -66,6 +67,13 @@ class PaidAppNotOwnedException(
     val packageName: String,
     val price: String
 ) : IOException("Paid app ($price) is not owned by this Google account")
+
+/** Thrown when Google Play rejects or cannot deliver a requested historical versionCode. */
+class PlayHistoricalVersionUnavailableException(
+    val packageName: String,
+    val targetVersionCode: Long,
+    reason: String
+) : IOException(reason)
 
 object PlayDownloader {
     /** Result of a full resolve + concurrent download cycle. */
@@ -191,16 +199,118 @@ object PlayDownloader {
      * 5. When signed out (or if authenticated delivery fails for device/region reasons),
      *    falls back to the shared anonymous `PlayClientProvider` path.
      */
+    /**
+     * Resolves a specific historical [targetVersionCode] strictly through the authenticated
+     * Google Play `purchase` + `delivery` pipeline, never falling back to anonymous sessions
+     * or third-party mirrors.
+     */
+    suspend fun resolveHistoricalPurchasedVersion(
+        context: Context,
+        packageName: String,
+        targetVersionCode: Long,
+        offerType: Int = PlaySource.OFFER_TYPE_NORMAL
+    ): List<FileData> {
+        if (targetVersionCode <= 0L) {
+            throw PlayHistoricalVersionUnavailableException(
+                packageName = packageName,
+                targetVersionCode = targetVersionCode,
+                reason = "Invalid target versionCode"
+            )
+        }
+        return resolveWithDetails(
+            context = context,
+            packageName = packageName,
+            offerType = offerType,
+            targetVersionCode = targetVersionCode
+        )
+    }
+
+    /**
+     * Attempts to resolve a historical [targetVersionCode] for a free app via Google Play DFE
+     * (using the active authenticated session when signed in, or Anonymous Play session otherwise).
+     * Returns `null` cleanly if Play rejects or no longer serves that versionCode so the caller
+     * can seamlessly fall back to the host mirror.
+     */
+    suspend fun resolveFreeHistoricalVersion(
+        context: Context,
+        packageName: String,
+        targetVersionCode: Long,
+        offerType: Int = PlaySource.OFFER_TYPE_NORMAL
+    ): List<FileData>? {
+        if (targetVersionCode <= 0L || packageName.isBlank()) return null
+        val appContext = context.applicationContext
+        val signedInSession = GooglePlayAuthManager.refreshSessionIfNeeded(
+            context = appContext,
+            force = false
+        ).getOrNull() ?: GooglePlayAuthManager.currentAuthenticatedSession(appContext)
+
+        if (signedInSession != null) {
+            val authFiles = try {
+                resolveAuthenticatedWithRetry(
+                    context = appContext,
+                    initialSession = signedInSession,
+                    packageName = packageName,
+                    defaultOfferType = offerType,
+                    targetVersionCode = targetVersionCode
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (!authFiles.isNullOrEmpty() && authFiles.any { !it.isObb && it.url.isNotBlank() }) {
+                return authFiles
+            }
+        }
+
+        return try {
+            val manager = PlayClientProvider.get(appContext)
+            val delivery = manager.withRetry { playClient ->
+                playClient.delivery.resolveDelivery(
+                    packageName = packageName,
+                    versionCode = targetVersionCode,
+                    offerType = offerType
+                )
+            }
+            val files = mapDeliveryFiles(delivery, targetVersionCode)
+            val apkFiles = files.filter { !it.isObb && it.url.isNotBlank() }
+            if (apkFiles.isEmpty()) return null
+            if (delivery.versionCode > 0L && delivery.versionCode != targetVersionCode) return null
+            if (apkFiles.any { it.versionCode > 0L && it.versionCode != targetVersionCode }) return null
+            files
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     suspend fun resolveWithDetails(
         context: Context,
         packageName: String,
-        offerType: Int = PlaySource.OFFER_TYPE_NORMAL
+        offerType: Int = PlaySource.OFFER_TYPE_NORMAL,
+        targetVersionCode: Long? = null
     ): List<FileData> {
         val appContext = context.applicationContext
         val signedInSession = GooglePlayAuthManager.refreshSessionIfNeeded(
             context = appContext,
             force = false
         ).getOrNull() ?: GooglePlayAuthManager.currentAuthenticatedSession(appContext)
+
+        if (targetVersionCode != null && targetVersionCode > 0L) {
+            val session = signedInSession ?: throw PlayHistoricalVersionUnavailableException(
+                packageName = packageName,
+                targetVersionCode = targetVersionCode,
+                reason = "Google Play account sign-in required for historical version re-download"
+            )
+            return resolveAuthenticatedWithRetry(
+                context = appContext,
+                initialSession = session,
+                packageName = packageName,
+                defaultOfferType = offerType,
+                targetVersionCode = targetVersionCode
+            )
+        }
 
         if (signedInSession != null) {
             logD(
@@ -212,7 +322,8 @@ object PlayDownloader {
                     context = appContext,
                     initialSession = signedInSession,
                     packageName = packageName,
-                    defaultOfferType = offerType
+                    defaultOfferType = offerType,
+                    targetVersionCode = null
                 )
             } catch (e: CancellationException) {
                 throw e
@@ -262,13 +373,16 @@ object PlayDownloader {
         context: Context,
         initialSession: AuthenticatedSession,
         packageName: String,
-        defaultOfferType: Int
+        defaultOfferType: Int,
+        targetVersionCode: Long? = null
     ): List<FileData> {
         return try {
             executeAuthenticatedPurchaseAndDelivery(
+                context = context,
                 session = initialSession,
                 packageName = packageName,
-                defaultOfferType = defaultOfferType
+                defaultOfferType = defaultOfferType,
+                targetVersionCode = targetVersionCode
             )
         } catch (e: CancellationException) {
             throw e
@@ -277,7 +391,17 @@ object PlayDownloader {
                 is PlayException.Unauthorized -> e.code
                 is PlayException.AppNotPurchased -> if (e.code == 403) 403 else null
                 else -> null
-            } ?: throw e
+            }
+            if (statusCode == null) {
+                if (targetVersionCode != null && targetVersionCode > 0L) {
+                    throw PlayHistoricalVersionUnavailableException(
+                        packageName = packageName,
+                        targetVersionCode = targetVersionCode,
+                        reason = e.message ?: "Google Play rejected versionCode=$targetVersionCode"
+                    )
+                }
+                throw e
+            }
 
             logW(
                 DELIVERY_TAG,
@@ -286,53 +410,97 @@ object PlayDownloader {
             val refreshed = GooglePlayAuthManager.refreshSessionIfNeeded(
                 context = context,
                 force = true
-            ).getOrNull() ?: throw e
+            ).getOrNull() ?: if (targetVersionCode != null && targetVersionCode > 0L) {
+                throw PlayHistoricalVersionUnavailableException(
+                    packageName = packageName,
+                    targetVersionCode = targetVersionCode,
+                    reason = e.message ?: "Google Play rejected versionCode=$targetVersionCode"
+                )
+            } else {
+                throw e
+            }
 
             logD(
                 DELIVERY_TAG,
                 "Auth refresh OK pkg=$packageName email=${refreshed.email} gsfId=${refreshed.gsfId}"
             )
-            executeAuthenticatedPurchaseAndDelivery(
-                session = refreshed,
-                packageName = packageName,
-                defaultOfferType = defaultOfferType
-            )
+            try {
+                executeAuthenticatedPurchaseAndDelivery(
+                    context = context,
+                    session = refreshed,
+                    packageName = packageName,
+                    defaultOfferType = defaultOfferType,
+                    targetVersionCode = targetVersionCode
+                )
+            } catch (retryEx: CancellationException) {
+                throw retryEx
+            } catch (retryEx: PlayHistoricalVersionUnavailableException) {
+                throw retryEx
+            } catch (retryEx: Throwable) {
+                if (targetVersionCode != null && targetVersionCode > 0L) {
+                    throw PlayHistoricalVersionUnavailableException(
+                        packageName = packageName,
+                        targetVersionCode = targetVersionCode,
+                        reason = retryEx.message ?: "Google Play rejected versionCode=$targetVersionCode"
+                    )
+                }
+                throw retryEx
+            }
         }
     }
 
     private suspend fun executeAuthenticatedPurchaseAndDelivery(
+        context: Context,
         session: AuthenticatedSession,
         packageName: String,
-        defaultOfferType: Int
+        defaultOfferType: Int,
+        targetVersionCode: Long? = null
     ): List<FileData> {
         val playClient = PlayClient(
             engine = playHttpEngine,
             sessions = PlaySessions { session }
         )
-        val details = playClient.apps.details(
-            packageName = packageName,
-            fields = ItemFields.of(
-                AppField.VERSION,
-                AppField.SIZE,
-                AppField.PRICE,
-                AppField.RESTRICTION
+        val details = try {
+            playClient.apps.details(
+                packageName = packageName,
+                fields = ItemFields.of(
+                    AppField.VERSION,
+                    AppField.SIZE,
+                    AppField.PRICE,
+                    AppField.RESTRICTION
+                )
             )
-        )
-        val versionCode = details.versionCode
-        val offerType = if (details.offerType > 0) details.offerType else defaultOfferType
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            if (targetVersionCode != null && targetVersionCode > 0L) null else throw t
+        }
+        val versionCode = targetVersionCode?.takeIf { it > 0L } ?: (details?.versionCode ?: 0L)
+        val offerType = if (details != null && details.offerType > 0) details.offerType else defaultOfferType
         if (versionCode <= 0L) {
             throw PlayException.NotFound(reason = "Play returned versionCode=0 for $packageName")
         }
 
-        // Executes AuthenticatedDeliveryApi: /fdfe/acquire + /fdfe/purchase + /fdfe/delivery
+        // Executes AuthenticatedDeliveryApi: /fdfe/acquire + /fdfe/purchase(vc) + /fdfe/delivery(vc, dtok)
         val delivery = try {
             playClient.delivery.resolveDelivery(
                 packageName = packageName,
                 versionCode = versionCode,
                 offerType = offerType
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: PlayException.AppNotPurchased) {
-            val isTrulyPaid = !details.isFree &&
+            if (targetVersionCode != null && targetVersionCode > 0L) {
+                if (e.code == 403) throw e
+                throw PlayHistoricalVersionUnavailableException(
+                    packageName = packageName,
+                    targetVersionCode = targetVersionCode,
+                    reason = e.message ?: "Google Play rejected historical versionCode=$targetVersionCode"
+                )
+            }
+            val isTrulyPaid = details != null &&
+                !details.isFree &&
                 details.price.isNotBlank() &&
                 !details.price.equals("Free", ignoreCase = true) &&
                 details.price != "0"
@@ -343,14 +511,57 @@ object PlayDownloader {
                 )
             }
             throw e
+        } catch (e: PlayException) {
+            if (targetVersionCode != null && targetVersionCode > 0L && e !is PlayException.Unauthorized) {
+                throw PlayHistoricalVersionUnavailableException(
+                    packageName = packageName,
+                    targetVersionCode = targetVersionCode,
+                    reason = e.message ?: "Google Play rejected historical versionCode=$targetVersionCode"
+                )
+            }
+            throw e
         }
         val files = mapDeliveryFiles(delivery, versionCode)
-        val apkSplits = files.count { !it.isObb }
+        val apkFiles = files.filter { !it.isObb && it.url.isNotBlank() }
+
+        if (targetVersionCode != null && targetVersionCode > 0L) {
+            if (apkFiles.isEmpty()) {
+                throw PlayHistoricalVersionUnavailableException(
+                    packageName = packageName,
+                    targetVersionCode = targetVersionCode,
+                    reason = "Google Play returned no downloadable APK files for versionCode=$targetVersionCode"
+                )
+            }
+            val deliveredVc = delivery.versionCode
+            val mismatchedApk = apkFiles.firstOrNull { it.versionCode > 0L && it.versionCode != targetVersionCode }
+            if ((deliveredVc > 0L && deliveredVc != targetVersionCode) || mismatchedApk != null) {
+                val actualVc = if (deliveredVc > 0L) deliveredVc else (mismatchedApk?.versionCode ?: 0L)
+                throw PlayHistoricalVersionUnavailableException(
+                    packageName = packageName,
+                    targetVersionCode = targetVersionCode,
+                    reason = "Google Play returned versionCode=$actualVc instead of requested $targetVersionCode"
+                )
+            }
+        } else if (details != null && !details.isFree && apkFiles.isNotEmpty()) {
+            // Record verified purchased paid app version for local re-download history.
+            val totalApkSize = apkFiles.sumOf { it.sizeBytes }.takeIf { it > 0L }
+                ?: details.size.takeIf { it > 0L }
+            PurchasedVersionHistoryStore.recordVersion(
+                context = context,
+                packageName = packageName,
+                versionCode = versionCode,
+                versionName = details.versionName.ifBlank { versionCode.toString() },
+                releaseDateMillis = System.currentTimeMillis(),
+                sizeBytes = totalApkSize
+            )
+        }
+
+        val apkSplits = apkFiles.size
         val obbCount = files.count { it.isObb }
         logD(
             DELIVERY_TAG,
             "Purchase/License OK pkg=$packageName vc=$versionCode ot=$offerType " +
-                "isFree=${details.isFree} apkSplits=$apkSplits obbs=$obbCount"
+                "isFree=${details?.isFree} apkSplits=$apkSplits obbs=$obbCount"
         )
         return files
     }

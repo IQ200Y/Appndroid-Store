@@ -177,15 +177,35 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
         val process = ProcessBuilder(*command)
             .redirectErrorStream(true)
             .start()
-        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+        val outputBuffer = StringBuilder()
+        val readerThread = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        if (outputBuffer.length < MAX_OUTPUT_CHARS) {
+                            if (outputBuffer.isNotEmpty()) outputBuffer.append('\n')
+                            outputBuffer.append(line)
+                        }
+                    }
+                }
+            }
+        }.apply {
+            isDaemon = true
+            start()
+        }
         val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
         if (!finished) {
             process.destroyForcibly()
+            runCatching { readerThread.join(1_000L) }
             "ERR:${command.firstOrNull().orEmpty()} timed out"
-        } else if (process.exitValue() == 0) {
-            "OK:$output"
         } else {
-            "ERR:${output.ifBlank { "Command failed with exit ${process.exitValue()}" }}"
+            runCatching { readerThread.join(1_000L) }
+            val output = outputBuffer.toString().trim()
+            if (process.exitValue() == 0) {
+                "OK:$output"
+            } else {
+                "ERR:${output.ifBlank { "Command failed with exit ${process.exitValue()}" }}"
+            }
         }
     } catch (e: IOException) {
         "ERR:${e.message ?: e.javaClass.simpleName}"

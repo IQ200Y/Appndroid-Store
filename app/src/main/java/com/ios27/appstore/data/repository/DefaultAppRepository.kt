@@ -25,6 +25,7 @@ import com.ios27.appstore.data.remote.GithubApi
 import com.ios27.appstore.data.remote.NetworkModule
 import com.ios27.appstore.data.remote.StreamingFdroidParser
 import com.ios27.appstore.installer.root.InstalledPackageMonitor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -577,6 +578,8 @@ class DefaultAppRepository(private val context: Context) : AppRepository {
                 },
                 fetchedAt = System.currentTimeMillis()
             )
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (http: HttpException) {
             // Unauthenticated GitHub rate limit (403/429): halt remaining fetches this sync.
             if (http.code() == 403 || http.code() == 429) {

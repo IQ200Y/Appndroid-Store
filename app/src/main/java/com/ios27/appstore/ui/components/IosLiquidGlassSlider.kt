@@ -383,8 +383,9 @@ fun IosLiquidGlassSlider(
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnFinished by rememberUpdatedState(onValueChangeFinished)
 
-    val agslShader = remember {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val needsLiquidShader = sliderMode == SliderRenderMode.LIQUID_GLASS
+    val agslShader = remember(needsLiquidShader) {
+        if (needsLiquidShader && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching { RuntimeShader(LIQUID_GLASS_SLIDER_AGSL) }.getOrNull()
         } else {
             null

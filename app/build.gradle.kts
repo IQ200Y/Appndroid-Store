@@ -30,8 +30,8 @@ android {
         applicationId = "com.ios27.appstore"
         minSdk = 26
         targetSdk = 37
-        versionCode = 218
-        versionName = "2.1.0"
+        versionCode = 219
+        versionName = "2.2.0"
     }
 
     buildTypes {

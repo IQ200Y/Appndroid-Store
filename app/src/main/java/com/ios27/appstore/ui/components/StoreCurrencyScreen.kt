@@ -53,6 +53,7 @@ import com.ios27.appstore.data.settings.CurrencyCatalog
 import com.ios27.appstore.data.settings.CurrencyInfo
 import com.ios27.appstore.data.settings.CurrencyRatesState
 import com.ios27.appstore.data.settings.StoreCurrencyMode
+import com.ios27.appstore.data.settings.StoreRegionMode
 import com.ios27.appstore.ui.theme.IosFontFamily
 import com.ios27.appstore.ui.theme.LocalAppColors
 
@@ -63,6 +64,10 @@ import com.ios27.appstore.ui.theme.LocalAppColors
 internal fun StoreCurrencyScreen(
     topContentPadding: Dp,
     bottomContentPadding: Dp,
+    storeRegionMode: StoreRegionMode = StoreRegionMode.ALL_REGIONS_GLOBAL,
+    accountRegionLabel: String = "",
+    accountCountryName: String = "",
+    onSelectRegionMode: (StoreRegionMode) -> Unit = {},
     currencyMode: StoreCurrencyMode,
     customCurrencyCode: String,
     ratesState: CurrencyRatesState,
@@ -111,6 +116,35 @@ internal fun StoreCurrencyScreen(
             bottom = bottomContentPadding
         )
     ) {
+        // ---- Store Region Card ----
+        item(key = "store-region-section") {
+            IosSettingsSectionTitle(stringResource(R.string.settings_store_region))
+            IosSettingsCard {
+                IosSettingsRow(
+                    title = accountRegionLabel.ifBlank {
+                        stringResource(R.string.settings_account_region_fmt, accountCountryName)
+                    },
+                    showCheckmark = storeRegionMode == StoreRegionMode.ACCOUNT_REGION,
+                    onClick = { onSelectRegionMode(StoreRegionMode.ACCOUNT_REGION) }
+                )
+                IosSettingsDivider()
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_all_regions),
+                    showCheckmark = storeRegionMode == StoreRegionMode.ALL_REGIONS_GLOBAL,
+                    onClick = { onSelectRegionMode(StoreRegionMode.ALL_REGIONS_GLOBAL) }
+                )
+            }
+            IosSettingsSectionFooter(
+                text = when (storeRegionMode) {
+                    StoreRegionMode.ACCOUNT_REGION ->
+                        stringResource(R.string.settings_region_footer_account, accountCountryName)
+                    StoreRegionMode.ALL_REGIONS_GLOBAL ->
+                        stringResource(R.string.settings_region_footer_global)
+                }
+            )
+            Spacer(Modifier.height(18.dp))
+        }
+
         // ---- Currency Display Mode Card ----
         item(key = "currency-mode-section") {
             IosSettingsSectionTitle(stringResource(R.string.settings_display_currency))

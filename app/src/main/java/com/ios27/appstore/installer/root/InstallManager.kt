@@ -24,6 +24,7 @@ import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.data.repository.ResolvedDownload
 import com.ios27.appstore.data.remote.play.PlayDownloader
 import com.ios27.appstore.data.remote.play.PlaySource
+import com.ios27.appstore.data.repos.PurchasedVersionHistoryStore
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.BatterySaverManager
 import com.ios27.appstore.data.settings.DownloadNetworkMode
@@ -82,7 +83,8 @@ data class NetworkRestrictionPrompt(
     val transport: ActiveNetworkTransport,
     val apps: List<AppInfo>,
     val forcedSource: DownloadSourceId? = null,
-    val isResume: Boolean = false
+    val isResume: Boolean = false,
+    val fromVersionHistory: Boolean = false
 )
 
 /**
@@ -136,7 +138,8 @@ data class PausedDownloadState(
     val directUrl: String? = null,
     val directExtraUrls: List<String> = emptyList(),
     val directFileName: String? = null,
-    val sourcePlatform: String? = null
+    val sourcePlatform: String? = null,
+    val fromVersionHistory: Boolean = false
 )
 
 /**
@@ -218,6 +221,9 @@ object InstallManager {
         rawMessage: String
     ) {
         if (!isSignatureConflictMessage(rawMessage)) return
+        contextOrNull()?.let { ctx ->
+            runCatching { InstallSourceTracker.recordSignatureConflict(ctx, packageName) }
+        }
         if (packageName in silentAutoUpdatePackages) return
         val displayName = app?.name?.trim()?.takeIf { it.isNotEmpty() } ?: packageName
         val localizedMsg = localizedString(
@@ -248,7 +254,12 @@ object InstallManager {
         if (prompt.isResume && prompt.apps.size == 1) {
             resume(prompt.apps.first(), forcedSource = prompt.forcedSource, bypassNetworkCheck = true)
         } else if (prompt.apps.size == 1) {
-            installSmart(prompt.apps.first(), forcedSource = prompt.forcedSource, bypassNetworkCheck = true)
+            installSmart(
+                app = prompt.apps.first(),
+                forcedSource = prompt.forcedSource,
+                bypassNetworkCheck = true,
+                fromVersionHistory = prompt.fromVersionHistory
+            )
         } else {
             updateAll(prompt.apps, bypassNetworkCheck = true)
         }
@@ -298,7 +309,8 @@ object InstallManager {
         val directUrl: String? = null,
         val directExtraUrls: List<String> = emptyList(),
         val directFileName: String? = null,
-        val sourcePlatform: String? = null
+        val sourcePlatform: String? = null,
+        val fromVersionHistory: Boolean = false
     ) {
         fun toPausedState(): PausedDownloadState = PausedDownloadState(
             packageName = packageName,
@@ -311,7 +323,8 @@ object InstallManager {
             directUrl = directUrl,
             directExtraUrls = directExtraUrls,
             directFileName = directFileName,
-            sourcePlatform = sourcePlatform
+            sourcePlatform = sourcePlatform,
+            fromVersionHistory = fromVersionHistory
         )
     }
 
@@ -323,7 +336,8 @@ object InstallManager {
     internal data class PendingProvenance(
         val sourceLabel: String,
         val versionName: String,
-        val versionCode: Long
+        val versionCode: Long,
+        val fromVersionHistory: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -609,6 +623,7 @@ object InstallManager {
      * supports independent per-package cooperative pause/resume/cancel.
      */
     private val pendingDowngradePackages = ConcurrentHashMap.newKeySet<String>()
+    private val pendingVersionHistoryPackages = ConcurrentHashMap<String, Boolean>()
 
     private val _downgradeFallbackAlert = MutableStateFlow<AppInfo?>(null)
     val downgradeFallbackAlert: StateFlow<AppInfo?> = _downgradeFallbackAlert.asStateFlow()
@@ -620,24 +635,37 @@ object InstallManager {
     fun startDownload(
         app: AppInfo,
         forcedSource: DownloadSourceId? = null,
-        allowDowngrade: Boolean = false
+        allowDowngrade: Boolean = false,
+        fromVersionHistory: Boolean = false
     ) {
+        if (app.source == "fdroid_repo:version_history" && isPackageActiveLocked(app.packageName)) {
+            cancel(app.packageName)
+        }
         if (allowDowngrade) {
             pendingDowngradePackages.add(app.packageName)
         } else {
             pendingDowngradePackages.remove(app.packageName)
         }
-        installSmart(app, forcedSource = forcedSource)
+        installSmart(app, forcedSource = forcedSource, fromVersionHistory = fromVersionHistory)
     }
 
     fun installSmart(
         app: AppInfo,
         forcedSource: DownloadSourceId? = null,
-        bypassNetworkCheck: Boolean = false
+        bypassNetworkCheck: Boolean = false,
+        fromVersionHistory: Boolean = false
     ) {
-        if (!checkNetworkPolicyBeforeStart(listOf(app), forcedSource, isResume = false, bypassNetworkCheck = bypassNetworkCheck)) {
+        if (!checkNetworkPolicyBeforeStart(
+                apps = listOf(app),
+                forcedSource = forcedSource,
+                isResume = false,
+                bypassNetworkCheck = bypassNetworkCheck,
+                fromVersionHistory = fromVersionHistory
+            )
+        ) {
             return
         }
+        pendingVersionHistoryPackages[app.packageName] = fromVersionHistory
         val prepared = preparePackageOperation(
             app = app,
             forcedSource = forcedSource,
@@ -645,7 +673,8 @@ object InstallManager {
             message = "Connecting…",
             queuedMessage = "Queued…",
             cancelOwnPriorIfActive = true,
-            clearPausedBeforeStart = true
+            clearPausedBeforeStart = true,
+            fromVersionHistory = fromVersionHistory
         ) ?: return
         onDownloadInitiated(app)
         launchPackageOperation(app.packageName, prepared.token) {
@@ -743,9 +772,17 @@ object InstallManager {
             installSmart(app, forcedSource, bypassNetworkCheck = bypassNetworkCheck)
             return
         }
-        if (!checkNetworkPolicyBeforeStart(listOf(app), effectiveForcedSource, isResume = true, bypassNetworkCheck = bypassNetworkCheck)) {
+        if (!checkNetworkPolicyBeforeStart(
+                apps = listOf(app),
+                forcedSource = effectiveForcedSource,
+                isResume = true,
+                bypassNetworkCheck = bypassNetworkCheck,
+                fromVersionHistory = pausedState.fromVersionHistory
+            )
+        ) {
             return
         }
+        pendingVersionHistoryPackages[app.packageName] = pausedState.fromVersionHistory
 
         val prepared = preparePackageOperation(
             app = app,
@@ -761,7 +798,8 @@ object InstallManager {
             message = "Resuming…",
             queuedMessage = "Queued…",
             cancelOwnPriorIfActive = false,
-            clearPausedBeforeStart = true
+            clearPausedBeforeStart = true,
+            fromVersionHistory = pausedState.fromVersionHistory
         ) ?: return
         onDownloadInitiated(app)
         launchPackageOperation(app.packageName, prepared.token) {
@@ -781,22 +819,51 @@ object InstallManager {
         }
     }
 
+    /** Clears stale terminal SUCCESS entries for packages that still have a newer update available. */
+    fun clearStaleSuccessForPackages(packages: Collection<String>) {
+        if (packages.isEmpty()) return
+        val targets = packages.filter { it.isNotBlank() }.toSet()
+        if (targets.isEmpty()) return
+        synchronized(stateLock) {
+            val currentMap = _progressByPackage.value
+            val toClear = targets.filter { pkg -> currentMap[pkg]?.phase == InstallPhase.SUCCESS }
+            if (toClear.isEmpty()) return
+            _progressByPackage.update { it - toClear.toSet() }
+            if (_progress.value.packageName in toClear && _progress.value.phase == InstallPhase.SUCCESS) {
+                _progress.value = InstallProgress("", InstallPhase.IDLE, 0f)
+            }
+        }
+    }
+
     /**
      * Variant for callers (e.g. the UI/catalog layer) that already resolved the
      * Play delivery into [FileData] and only need the concurrent download +
      * single-session install. The files are base-first sorted by [PlayDownloader].
      */
-    fun installPlayBundle(app: AppInfo, files: List<FileData>) {
+    fun installPlayBundle(
+        app: AppInfo,
+        files: List<FileData>,
+        allowDowngrade: Boolean = false,
+        fromVersionHistory: Boolean = false
+    ) {
         if (files.isEmpty()) {
             publish(app.packageName, InstallPhase.FAILED, 0f, "No Play files supplied")
             return
         }
+        if (allowDowngrade) {
+            pendingDowngradePackages.add(app.packageName)
+        } else {
+            pendingDowngradePackages.remove(app.packageName)
+        }
+        pendingVersionHistoryPackages[app.packageName] = fromVersionHistory
         val prepared = preparePackageOperation(
             app = app,
+            forcedSource = DownloadSourceId.GOOGLE_PLAY,
             progress = 0f,
             message = "Connecting…",
             queuedMessage = "Queued…",
-            cancelOwnPriorIfActive = true
+            cancelOwnPriorIfActive = true,
+            fromVersionHistory = fromVersionHistory
         ) ?: return
         onDownloadInitiated(app)
         launchPackageOperation(app.packageName, prepared.token) {
@@ -833,7 +900,9 @@ object InstallManager {
                         return@launchPackageOperation
                     }
                     if (submission.usedFallback) {
-                        InstalledPackageMonitor.refreshPackageSync(applicationContext(), packageName)
+                        val ctx = applicationContext()
+                        runCatching { InstallSourceTracker.clearVersionHistoryPackage(ctx, packageName) }
+                        InstalledPackageMonitor.refreshPackageSync(ctx, packageName)
                         publishIfCurrent(token, packageName, InstallPhase.SUCCESS, 1f, submission.message)
                         return@launchPackageOperation
                     }
@@ -926,7 +995,11 @@ object InstallManager {
      * Enqueues every app in [apps] into the multi-download queue (up to 3
      * simultaneous active network downloads, queueing any remainder).
      */
-    fun updateAll(apps: List<AppInfo>, bypassNetworkCheck: Boolean = false) {
+    fun updateAll(
+        apps: List<AppInfo>,
+        bypassNetworkCheck: Boolean = false,
+        forcedSourcesByPackage: Map<String, DownloadSourceId?> = emptyMap()
+    ) {
         val distinct = apps.distinctBy { it.packageName }
         if (distinct.isEmpty()) return
         if (!checkNetworkPolicyBeforeStart(distinct, forcedSource = null, isResume = false, bypassNetworkCheck = bypassNetworkCheck)) {
@@ -934,7 +1007,11 @@ object InstallManager {
         }
         distinct.forEach { app ->
             recordRecentAppMetadata(app)
-            installSmart(app, bypassNetworkCheck = true)
+            installSmart(
+                app = app,
+                forcedSource = forcedSourcesByPackage[app.packageName],
+                bypassNetworkCheck = true
+            )
         }
     }
 
@@ -977,7 +1054,12 @@ object InstallManager {
                 runCatching { InstalledAppsRepository.refreshInstalledApps(ctx) }
             }
         } else if (success) {
-            runCatching { contextOrNull()?.let { InstalledPackageMonitor.refreshPackage(it, packageName) } }
+            runCatching {
+                contextOrNull()?.let { ctx ->
+                    InstallSourceTracker.clearVersionHistoryPackage(ctx, packageName)
+                    InstalledPackageMonitor.refreshPackage(ctx, packageName)
+                }
+            }
         } else if (!isUninstall) {
             pendingInstallProvenance.remove(packageName)
             maybeEmitSignatureConflictAlert(packageName, appMetadataFor(packageName), message)
@@ -1307,6 +1389,8 @@ object InstallManager {
      * with pause/resume `.part` support, validates integrity, then commits everything
      * in a single [RootPackageInstaller.install] session (serialized via [installMutex]).
      */
+    private class IncompatibleAbiFallbackException(val formattedMessage: String) : Exception(formattedMessage)
+
     private suspend fun performSmartInstall(
         app: AppInfo,
         forcedSource: DownloadSourceId?,
@@ -1350,14 +1434,47 @@ object InstallManager {
                             )
                             throw DownloadPausedException(0L, target.sizeBytes, defaultPart.absolutePath)
                         }
-                        downloadDirectApkToStage(
-                            app = app,
-                            target = target,
-                            forcedSource = forcedSource,
-                            token = token,
-                            cacheDir = cacheDir,
-                            staged = staged
-                        )
+                        val canFallbackToPlayOnAbiMismatch =
+                            forcedSource != DownloadSourceId.GOOGLE_PLAY &&
+                                app.source != "fdroid_repo:version_history" &&
+                                !app.source.startsWith("fdroid_repo:", ignoreCase = true) &&
+                                !app.source.startsWith("github_releases:", ignoreCase = true)
+                        try {
+                            downloadDirectApkToStage(
+                                app = app,
+                                target = target,
+                                forcedSource = forcedSource,
+                                token = token,
+                                cacheDir = cacheDir,
+                                staged = staged,
+                                allowAbiFallback = canFallbackToPlayOnAbiMismatch
+                            )
+                        } catch (abiEx: IncompatibleAbiFallbackException) {
+                            logW(TAG, "ABI mismatch from mirror for ${app.packageName}; retrying via Google Play")
+                            staged.forEach { runCatching { it.delete() } }
+                            staged.clear()
+                            publishIfCurrent(token, app.packageName, InstallPhase.CONNECTING, 0f, "Retrying via Google Play…")
+                            val playFallback = resolveAppDownload(
+                                app = app.copy(apkUrl = null),
+                                forcedSource = DownloadSourceId.GOOGLE_PLAY
+                            )
+                            if (playFallback is ResolvedDownload.PlayFiles && !isCancelledFor(token)) {
+                                downloadPlayFilesToStage(
+                                    app = app,
+                                    files = playFallback.files,
+                                    forcedSource = DownloadSourceId.GOOGLE_PLAY,
+                                    token = token,
+                                    cacheDir = cacheDir,
+                                    staged = staged
+                                )
+                            } else {
+                                if (!isCancelledFor(token)) {
+                                    publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, abiEx.formattedMessage)
+                                    notifyUser(abiEx.formattedMessage)
+                                }
+                                null
+                            }
+                        }
                     }
 
                     is ResolvedDownload.PaidOnPlay -> {
@@ -1630,6 +1747,18 @@ object InstallManager {
         app: AppInfo,
         forcedSource: DownloadSourceId?
     ): ResolvedDownload {
+        val preResolvedUrl = app.apkUrl?.trim().orEmpty()
+        if (app.source == "fdroid_repo:version_history" && preResolvedUrl.startsWith("http", ignoreCase = true)) {
+            val platform = forcedSource?.displayName
+                ?: inferSourceLabelFromUrlAndSource(preResolvedUrl, app.source)
+            return ResolvedDownload.DirectApk(
+                url = preResolvedUrl,
+                fileName = app.apkName.ifBlank { "${app.packageName}.apk" },
+                sizeBytes = app.sizeBytes.coerceAtLeast(0L),
+                sourcePlatform = platform,
+                displayName = app.name
+            )
+        }
         val cfg = testResolverConfigOverride
         val resolver = testResolverOverride
             ?: if (cfg != null) ApkDownloadRepository.forTesting() else downloadResolver(applicationContext())
@@ -1683,6 +1812,25 @@ object InstallManager {
             publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
             return null
         }
+        val isPaidOwned = app.isOwnedPaidApp ||
+            (app.packageName in PurchasesRepository.ownedPackages.value &&
+                (!app.isFree || app.rawPriceMicros > 0L))
+        if (isPaidOwned) {
+            val recordedVc = files.firstOrNull { !it.isObb && it.versionCode > 0L }?.versionCode
+                ?: app.versionCode
+            if (recordedVc > 0L) {
+                val recordedSize = files.filter { !it.isObb }.sumOf { it.sizeBytes }.takeIf { it > 0L }
+                    ?: app.sizeBytes.takeIf { it > 0L }
+                PurchasedVersionHistoryStore.recordVersion(
+                    context = applicationContext(),
+                    packageName = app.packageName,
+                    versionCode = recordedVc,
+                    versionName = app.versionName.ifBlank { recordedVc.toString() },
+                    releaseDateMillis = app.updatedAt.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                    sizeBytes = recordedSize
+                )
+            }
+        }
         publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 1f, "Installing…")
         return PreparedInstallPayload(localFiles, "Google Play")
     }
@@ -1695,7 +1843,8 @@ object InstallManager {
         cacheDir: File,
         staged: MutableList<File>,
         existingPartFile: File? = null,
-        preservePartOnStatusCodes: Set<Int> = emptySet()
+        preservePartOnStatusCodes: Set<Int> = emptySet(),
+        allowAbiFallback: Boolean = false
     ): PreparedInstallPayload? {
         val pkgDir = resumableDirForPackage(cacheDir, app.packageName)
         val urls = listOf(target.url) + target.extraUrls
@@ -1811,6 +1960,9 @@ object InstallManager {
             if (compat !is ApkCompatibilityResult.Compatible) {
                 val msg = ApkCompatibilityValidator.formatErrorMessage(applicationContext(), compat)
                 logE(TAG, "compatibility check failed pkg=${app.packageName}: $msg")
+                if (allowAbiFallback && compat is ApkCompatibilityResult.IncompatibleAbi) {
+                    throw IncompatibleAbiFallbackException(msg)
+                }
                 publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, msg)
                 notifyUser(msg)
                 return null
@@ -1914,10 +2066,12 @@ object InstallManager {
                     publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
                     return
                 }
+                val fromHistory = pendingVersionHistoryPackages.remove(app.packageName) ?: false
                 val pending = PendingProvenance(
                     sourceLabel = normalizedSource,
                     versionName = app.versionName,
-                    versionCode = app.versionCode
+                    versionCode = app.versionCode,
+                    fromVersionHistory = fromHistory
                 )
                 pendingInstallProvenance[app.packageName] = pending
                 publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 0f, "Installing…")
@@ -2252,10 +2406,12 @@ object InstallManager {
                     return
                 }
             }
+            val fromHistory = pendingVersionHistoryPackages.remove(app.packageName) ?: false
             val pending = PendingProvenance(
                 sourceLabel = normalizedSource,
                 versionName = app.versionName,
-                versionCode = app.versionCode
+                versionCode = app.versionCode,
+                fromVersionHistory = fromHistory
             )
             pendingInstallProvenance[app.packageName] = pending
             publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 0f, "Installing…")
@@ -2346,6 +2502,7 @@ object InstallManager {
             lowerPlatform == "aptoide" -> return "Aptoide"
             lowerPlatform == "izzyondroid" || lowerPlatform == "izzysoft" -> return "IzzyOnDroid"
             lowerPlatform == "f-droid" || lowerPlatform == "fdroid" -> return "F-Droid"
+            lowerPlatform == "github" || lowerPlatform == "github releases" -> return "GitHub"
             lowerPlatform == "apkmirror" -> return "APKMirror"
         }
         return inferSourceLabelFromUrlAndSource(
@@ -2370,6 +2527,7 @@ object InstallManager {
             lowerUrl.contains("apkcombo") -> "APKCombo"
             lowerUrl.contains("apkmirror") -> "APKMirror"
             lowerUrl.contains("aptoide") -> "Aptoide"
+            lowerUrl.contains("github.com") || lowerUrl.contains("githubusercontent.com") -> "GitHub"
             lowerSource == "play" || lowerSource == "google play" -> "Google Play"
             lowerSource == "apkpure" -> "APKPure"
             lowerSource == "uptodown" -> "Uptodown"
@@ -2377,6 +2535,7 @@ object InstallManager {
             lowerSource == "aptoide" -> "Aptoide"
             lowerSource == "izzyondroid" || lowerSource == "izzysoft" -> "IzzyOnDroid"
             lowerSource == "fdroid" || lowerSource == "f-droid" -> "F-Droid"
+            lowerSource == "github" || lowerSource == "github releases" || lowerSource.startsWith("github_releases:") -> "GitHub"
             lowerSource == "apkmirror" -> "APKMirror"
             source.isNotBlank() && !lowerSource.equals("mirror", ignoreCase = true) ->
                 InstallSourceTracker.normalizeSourceLabel(source)
@@ -2408,6 +2567,11 @@ object InstallManager {
             sourceLabel = pending.sourceLabel,
             versionName = liveVersionName,
             versionCode = liveVersionCode
+        )
+        InstallSourceTracker.setInstalledFromVersionHistory(
+            context = context,
+            packageName = packageName,
+            fromVersionHistory = pending.fromVersionHistory
         )
     }
 
@@ -2496,7 +2660,8 @@ object InstallManager {
         queuedMessage: String = "Queued…",
         forceInitialPhase: InstallPhase? = null,
         cancelOwnPriorIfActive: Boolean = false,
-        clearPausedBeforeStart: Boolean = false
+        clearPausedBeforeStart: Boolean = false,
+        fromVersionHistory: Boolean = false
     ): PreparedOperation? = synchronized(stateLock) {
         val pkg = app.packageName
         if (pkg.isBlank() || isPackageActiveLocked(pkg)) {
@@ -2531,7 +2696,8 @@ object InstallManager {
             directUrl = directUrl,
             directExtraUrls = directExtraUrls,
             directFileName = directFileName,
-            sourcePlatform = sourcePlatform
+            sourcePlatform = sourcePlatform,
+            fromVersionHistory = fromVersionHistory
         )
         val activeDownloadCount = _progressByPackage.value.values.count {
             it.phase == InstallPhase.QUEUED ||
@@ -2594,7 +2760,8 @@ object InstallManager {
         apps: List<AppInfo>,
         forcedSource: DownloadSourceId?,
         isResume: Boolean,
-        bypassNetworkCheck: Boolean
+        bypassNetworkCheck: Boolean,
+        fromVersionHistory: Boolean = false
     ): Boolean {
         if (bypassNetworkCheck) {
             apps.forEach { if (it.packageName.isNotBlank()) bypassedNetworkPackages.add(it.packageName) }
@@ -2623,7 +2790,8 @@ object InstallManager {
                     transport = transport,
                     apps = apps,
                     forcedSource = forcedSource,
-                    isResume = isResume
+                    isResume = isResume,
+                    fromVersionHistory = fromVersionHistory
                 )
                 false
             }

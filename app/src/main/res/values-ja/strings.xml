@@ -1122,4 +1122,20 @@
     <string name="battery_saver_sub_charging">充電中 · 自動有効化を一時停止</string>
     <string name="battery_saver_sub_auto_ready_fmt">%1$d%% で自動的に有効化</string>
     <string name="battery_saver_sub_off">オフ · 自動有効化オフ</string>
+    <string name="version_history_pill_label">バージョン</string>
+    <string name="version_history_installed_label">インストール済み</string>
+    <string name="version_history_empty_mirrors">利用可能なミラーにバージョンが見つかりません</string>
+    <string name="version_history_error">バージョンを読み込めませんでした</string>
+    <string name="version_history_paid_unavailable">有料アプリやゲームでは以前のバージョンを利用できません</string>
+    <string name="settings_show_versions_button">バージョンボタンを表示</string>
+    <string name="version_history_paid_unpurchased">未購入の有料アプリのため、以前のバージョンは利用できません</string>
+    <string name="version_history_paid_purchased_waiting">新しいアップデートが配信されると、以前のバージョンがここに表示されます</string>
+    <string name="version_history_play_unavailable">この古いバージョンはGoogle Playサーバーで利用できなくなりました</string>
+    <string name="version_history_filter_all">すべて</string>
+    <string name="version_history_filter_source_fmt">ソース: %1$s</string>
+    <string name="version_history_filter_year_fmt">年: %1$s</string>
+    <string name="version_history_filter_reset">リセット</string>
+    <string name="version_history_filter_empty">選択したフィルターに一致するバージョンはありません</string>
+    <string name="version_history_clear_filters">フィルターをクリア</string>
+    <string name="version_history_load_older">古いバージョンを読み込む</string>
 </resources>

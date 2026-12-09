@@ -2,6 +2,7 @@ package com.ios27.appstore.installer.root
 
 import android.content.Context
 import com.ios27.appstore.data.remote.NetworkModule
+import com.ios27.appstore.data.repos.DeepArchiveWebEngine
 import com.ios27.appstore.data.settings.DownloadSpeedLimiter
 import java.io.File
 import java.io.FileOutputStream
@@ -98,10 +99,13 @@ object Downloader {
 
         var completed = false
         try {
-            val request = Request.Builder()
+            val requestBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", "iOS27AppStore/1.0 (Android)")
-                .build()
+            DeepArchiveWebEngine.getHeadersForUrl(url)?.forEach { (key, value) ->
+                requestBuilder.header(key, value)
+            }
+            val request = requestBuilder.build()
 
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
@@ -216,6 +220,9 @@ object Downloader {
             val requestBuilder = Request.Builder()
                 .url(url)
                 .header("User-Agent", "iOS27AppStore/1.0 (Android)")
+            DeepArchiveWebEngine.getHeadersForUrl(url)?.forEach { (key, value) ->
+                requestBuilder.header(key, value)
+            }
             if (startOffset > 0L) {
                 requestBuilder.header("Range", "bytes=$startOffset-")
             }

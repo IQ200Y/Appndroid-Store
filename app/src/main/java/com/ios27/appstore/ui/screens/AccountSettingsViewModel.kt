@@ -306,6 +306,10 @@ class AccountSettingsViewModel(
         SettingsRepository.setShowAppMirrorSelector(appContext, enabled)
     }
 
+    fun setShowVersionsButton(enabled: Boolean) {
+        SettingsRepository.setShowVersionsButton(appContext, enabled)
+    }
+
     fun setDownloadNotificationsEnabled(enabled: Boolean) {
         SettingsRepository.setDownloadNotificationsEnabled(appContext, enabled)
     }

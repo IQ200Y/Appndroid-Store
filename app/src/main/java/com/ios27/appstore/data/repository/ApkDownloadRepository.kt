@@ -406,7 +406,12 @@ class ApkDownloadRepository private constructor() {
     ): ResolvedDownload.DirectApk? {
         if (packageName.isBlank()) return null
         val activeDebugTier = config.debugForceTierProvider()
-        val kinds = if (activeDebugTier == "apkpure_xapk") listOf("XAPK") else listOf("APK", "XAPK")
+        val is64BitOnly = Build.SUPPORTED_32_BIT_ABIS.isEmpty()
+        val kinds = when {
+            activeDebugTier == "apkpure_xapk" -> listOf("XAPK")
+            is64BitOnly -> listOf("XAPK", "APK")
+            else -> listOf("APK", "XAPK")
+        }
         val baseUrl = config.apkPureBaseUrl.trimEnd('/')
         for (kind in kinds) {
             val url = "$baseUrl/b/$kind/$packageName?version=latest"

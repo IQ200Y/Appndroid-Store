@@ -2108,63 +2108,90 @@ internal fun CreditsSubPage(
                 bottom = bottomContentPadding
             )
     ) {
-        // Sleek Hero Developer Showcase Card
-        IosSettingsCard {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = if (isDark) {
-                                listOf(Color(0xFF1F273B), Color(0xFF1C1C1E))
-                            } else {
-                                listOf(Color(0xFFEEF4FF), Color(0xFFFFFFFF))
-                            }
-                        )
-                    )
-                    .padding(horizontal = 20.dp, vertical = 28.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    val portraitShape = RoundedCornerShape(28.dp)
-                    val rimColor = if (isDark) {
-                        Color.White.copy(alpha = 0.22f)
-                    } else {
-                        Color.Black.copy(alpha = 0.10f)
-                    }
-
-                    Image(
-                        painter = painterResource(R.drawable.credits_dev_portrait),
-                        contentDescription = "IQ200Y (YunsFarqed)",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(112.dp)
-                            .shadow(
-                                elevation = 14.dp,
-                                shape = portraitShape,
-                                clip = false,
-                                ambientColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.18f),
-                                spotColor = Color.Black.copy(alpha = if (isDark) 0.48f else 0.18f)
-                            )
-                            .clip(portraitShape)
-                            .border(1.dp, rimColor, portraitShape)
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    Text(
-                        text = stringResource(R.string.credits_made_by),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                }
+        // Clean centered iOS Developer Profile Header
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val rimColor = if (isDark) {
+                Color.White.copy(alpha = 0.14f)
+            } else {
+                Color.Black.copy(alpha = 0.10f)
             }
+
+            Image(
+                painter = painterResource(R.drawable.credits_dev_portrait),
+                contentDescription = "Yuns Farqed",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(92.dp)
+                    .clip(CircleShape)
+                    .border(1.dp, rimColor, CircleShape)
+            )
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = "Yuns Farqed",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = "IQ200Y · Appndroid Store Developer",
+                color = mutedColor,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center
+            )
         }
 
-        Spacer(Modifier.height(22.dp))
+        Spacer(Modifier.height(24.dp))
 
         IosSettingsSectionTitle(stringResource(R.string.settings_community_social))
         IosSettingsCard {
+            // GitHub Repository Link
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { openExternalUrl("https://github.com/IQ200Y/Appndroid-Store") }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_github_mark),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.credits_source_github),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "\u2066github.com/IQ200Y/Appndroid-Store\u2069",
+                        color = mutedColor,
+                        fontSize = 12.5.sp,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                IosSettingsChevron()
+            }
+
+            IosSettingsDivider(indented = true)
+
             // Instagram Link
             Row(
                 modifier = Modifier

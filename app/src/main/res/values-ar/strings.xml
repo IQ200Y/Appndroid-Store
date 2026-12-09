@@ -56,7 +56,9 @@
     <string name="settings_select_app_language_cd">اختر لغة التطبيق</string>
     <string name="language_system_default">لغة النظام</string>
     <string name="settings_store_currency">عملة المتجر</string>
+    <string name="settings_region_and_currency">المنطقة والعملة</string>
     <string name="settings_downloads">التنزيلات</string>
+    <string name="settings_download_preferences">تفضيلات التنزيل</string>
     <string name="settings_limit_download_speed">تحديد سرعة التنزيل</string>
     <string name="settings_download_sources">مصادر التنزيل</string>
     <string name="settings_show_go_to_play">زر الانتقال إلى Google Play</string>
@@ -131,6 +133,9 @@
     <string name="updates_all_up_to_date_desc">جميع التطبيقات المثبتة على جهازك تعمل بأحدث إصدار متوفر.</string>
     <string name="updates_check_button">التحقق من التحديثات</string>
     <string name="updates_available_count">%1$d متوفرة</string>
+    <string name="updates_installed_from_versions">مثبّتة من سجل الإصدارات</string>
+    <string name="updates_warning_confirmed_modded">تطبيق معدّل — التحديث قد يفشل أو يستبدله</string>
+    <string name="updates_warning_sideloaded_maybe_modded">مثبّت من الخارج — التحديث قد يستبدله</string>
     <string name="installed_filter_all">الكل</string>
     <string name="installed_filter_apps">التطبيقات</string>
     <string name="installed_filter_games">الألعاب</string>
@@ -553,6 +558,7 @@
     <string name="purchases_owned_fmt">المملوكة (%1$d)</string>
     <string name="purchases_status_purchased">مُشترى</string>
     <string name="credits_made_by">صُنع بواسطة IQ200Y (YunsFarqed)</string>
+    <string name="credits_source_github">الكود المصدري على GitHub</string>
     <string name="credits_follow_instagram">تابعني على Instagram</string>
     <string name="credits_join_telegram">ادعمني بالانضمام إلى قناتي لأحدث التحديثات</string>
     <string name="preview_game_spotlight_caps">لعبة مميزة</string>
@@ -1009,6 +1015,7 @@
     <string name="settings_auto_delete_apks_title">حذف ملفات APK تلقائياً بعد التثبيت</string>
     <string name="settings_auto_delete_apks_subtitle">إزالة ملفات APK والحزم التي تم تنزيلها تلقائياً بعد اكتمال التثبيت.</string>
     <string name="settings_clear_downloaded_apks_title">مسح ملفات APK المُنزَّلة</string>
+    <string name="settings_apk_storage">تخزين ملفات APK</string>
     <string name="settings_clear_downloaded_apks_toast">تم مسح ملفات APK المُنزَّلة</string>
     <string name="settings_clear_downloaded_apks_empty_toast">لا توجد ملفات APK مُنزَّلة لمسحها</string>
 
@@ -1122,4 +1129,24 @@
     <string name="battery_saver_sub_charging">قيد الشحن · التفعيل التلقائي متوقف مؤقتاً</string>
     <string name="battery_saver_sub_auto_ready_fmt">يتفعّل تلقائياً عند %1$d%%</string>
     <string name="battery_saver_sub_off">متوقف · التفعيل التلقائي متوقف</string>
+    <string name="version_history_pill_label">الإصدارات</string>
+    <string name="version_history_installed_label">مثبّت</string>
+    <string name="version_history_empty_mirrors">لم يتم العثور على إصدارات في الخوادم المتاحة</string>
+    <string name="version_history_error">تعذّر تحميل الإصدارات حالياً</string>
+    <string name="version_history_paid_unavailable">لا توجد إصدارات سابقة للتطبيقات والألعاب المدفوعة</string>
+    <string name="settings_show_versions_button">إظهار زر الإصدارات</string>
+    <string name="settings_app_page_buttons">أزرار صفحة التطبيق</string>
+    <string name="settings_app_page_buttons_all_on">الكل مفعّل</string>
+    <string name="settings_app_page_buttons_count_on">%1$d مفعّل</string>
+    <string name="settings_app_page_buttons_off">متوقف</string>
+    <string name="version_history_paid_unpurchased">هذا التطبيق مدفوع ولم يتم شراؤه، لذا لا تتوفر له إصدارات سابقة</string>
+    <string name="version_history_paid_purchased_waiting">أنت تمتلك هذا التطبيق المدفوع، لكن Google Play لا يوفّر أرشيفاً للإصدارات المدفوعة السابقة. أي إصدار تحمّله أو تحدّثه من هنا سيُحفظ تلقائياً لتتمكن من الرجوع إليه لاحقاً.</string>
+    <string name="version_history_play_unavailable">لم يعد هذا الإصدار القديم متوفراً على خوادم Google Play</string>
+    <string name="version_history_filter_all">الكل</string>
+    <string name="version_history_filter_source_fmt">المصدر: %1$s</string>
+    <string name="version_history_filter_year_fmt">السنة: %1$s</string>
+    <string name="version_history_filter_reset">إعادة ضبط</string>
+    <string name="version_history_filter_empty">لا توجد إصدارات مطابقة للفلاتر</string>
+    <string name="version_history_clear_filters">مسح الفلاتر</string>
+    <string name="version_history_load_older">تحميل إصدارات أقدم</string>
 </resources>

@@ -20,9 +20,11 @@ import com.ios27.appstore.data.model.samePlayAsset
 import com.ios27.appstore.data.model.upgradePlayImageUrl
 import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
 import com.ios27.appstore.data.remote.play.NamedCluster
+import com.ios27.appstore.data.remote.play.PlayAuthState
 import com.ios27.appstore.data.remote.play.PlayDetailPayload
 import com.ios27.appstore.data.remote.play.PlayReviewPage
 import com.ios27.appstore.data.remote.play.WebPlaySource
+import com.ios27.appstore.data.repos.PaidOwnershipState
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.RegionManager
 import com.ios27.appstore.data.settings.SettingsRepository
@@ -363,6 +365,19 @@ object AppDetailRepository {
 
             val effectiveAppInfo = baseAppInfo ?: AppInfo(packageName = pkg, name = pkg)
             val featuredReviews = payload?.itemApp?.featuredReviews.orEmpty()
+            val isRealGoogleAccount = GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
+            val isPaidSignal = !effectiveAppInfo.isFree ||
+                effectiveAppInfo.rawPriceMicros > 0L ||
+                (effectiveAppInfo.rawOriginalPriceMicros ?: 0L) > 0L ||
+                (payload?.listing?.hasPaidOrigin == true) ||
+                (seedApp != null && (!seedApp.isFree || seedApp.rawPriceMicros > 0L || (seedApp.rawOriginalPriceMicros ?: 0L) > 0L)) ||
+                (payload?.webApp != null && !payload.webApp.isFree)
+            val isOwnedSignal = isRealGoogleAccount && (payload?.listing?.isOwnedInPlay == true)
+            val paidOwnershipState = when {
+                !isPaidSignal -> PaidOwnershipState.FREE
+                isOwnedSignal -> PaidOwnershipState.PAID_PURCHASED
+                else -> PaidOwnershipState.PAID_UNPURCHASED
+            }
 
             val wave1State = buildDetailUiState(
                 packageName = pkg,
@@ -375,7 +390,8 @@ object AppDetailRepository {
                 youMightAlsoLike = emptyList(),
                 userStarRating = userStarRating,
                 isEnriching = true,
-                reviewsLoaded = false
+                reviewsLoaded = false,
+                paidOwnershipState = paidOwnershipState
             )
             onStateUpdate(wave1State)
 
@@ -437,7 +453,8 @@ object AppDetailRepository {
                 userStarRating = userStarRating,
                 isEnriching = false,
                 reviewsLoaded = true,
-                reviewsNextPageToken = playReviewsPage.nextPageUrl
+                reviewsNextPageToken = playReviewsPage.nextPageUrl,
+                paidOwnershipState = paidOwnershipState
             )
 
             storeCache(pkg, finalState)
@@ -676,7 +693,14 @@ object AppDetailRepository {
             copyrightText = if (cleanDev.isNotBlank()) "© $cleanDev" else "",
             moreByDeveloper = emptyList(),
             youMightAlsoLike = emptyList(),
-            youMightAlsoLikeFeedKey = catFeed ?: catDisplay.takeIf { it.isNotBlank() }?.let { "search:$it" }
+            youMightAlsoLikeFeedKey = catFeed ?: catDisplay.takeIf { it.isNotBlank() }?.let { "search:$it" },
+            paidOwnershipState = when {
+                app.isOwnedPaidApp && GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn ->
+                    PaidOwnershipState.PAID_PURCHASED
+                !app.isFree || app.rawPriceMicros > 0L || (app.rawOriginalPriceMicros ?: 0L) > 0L ->
+                    PaidOwnershipState.PAID_UNPURCHASED
+                else -> PaidOwnershipState.FREE
+            }
         )
     }
 
@@ -692,7 +716,8 @@ object AppDetailRepository {
         userStarRating: Int,
         isEnriching: Boolean,
         reviewsLoaded: Boolean,
-        reviewsNextPageToken: String? = null
+        reviewsNextPageToken: String? = null,
+        paidOwnershipState: PaidOwnershipState = PaidOwnershipState.FREE
     ): AppDetailUiState {
         val title = StoreTextSanitizer.sanitizeSingleLine(
             webApp?.displayName?.takeIf { it.isNotBlank() }
@@ -862,7 +887,8 @@ object AppDetailRepository {
             ageRating = ageRating,
             chartRank = chartRank,
             permissions = effectivePermissions,
-            offersIap = hasIap || appInfo.offersIap == true
+            offersIap = hasIap || appInfo.offersIap == true,
+            isOwnedPaidApp = paidOwnershipState == PaidOwnershipState.PAID_PURCHASED
         )
 
         val (dedupedDev, dedupedSim) = deduplicateRelatedCatalogs(
@@ -932,7 +958,8 @@ object AppDetailRepository {
             moreByDeveloper = dedupedDev,
             youMightAlsoLike = dedupedSim,
             youMightAlsoLikeFeedKey = categoryFeedKey
-                ?: categoryName.takeIf { it.isNotBlank() }?.let { "search:$it" }
+                ?: categoryName.takeIf { it.isNotBlank() }?.let { "search:$it" },
+            paidOwnershipState = paidOwnershipState
         )
     }
 

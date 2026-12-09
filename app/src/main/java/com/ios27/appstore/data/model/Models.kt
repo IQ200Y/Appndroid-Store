@@ -96,7 +96,8 @@ data class AppInfo(
     val rawOriginalPriceMicros: Long? = null,
     // ---- honest Play monetization / ad signals (null = unverified) ----
     val containsAds: Boolean? = null,
-    val offersIap: Boolean? = null
+    val offersIap: Boolean? = null,
+    val isOwnedPaidApp: Boolean = false
 )
 
 private fun normalizeImageScheme(url: String): String {
