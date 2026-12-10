@@ -1138,4 +1138,15 @@
     <string name="version_history_filter_empty">Aucune version ne correspond aux filtres sélectionnés</string>
     <string name="version_history_clear_filters">Effacer les filtres</string>
     <string name="version_history_load_older">Charger d\'anciennes versions</string>
+
+    <string name="today_stories_unavailable_title">Impossible de charger les articles du jour</string>
+    <string name="today_stories_unavailable_subtitle">Vérifiez votre connexion et réessayez.</string>
+    <string name="today_stories_retry">Réessayer</string>
+    <string name="today_story_translate">Traduire l\'article</string>
+    <string name="today_story_translating">Traduction…</string>
+    <string name="today_story_show_original">Afficher l\'original</string>
+    <string name="today_story_no_text_to_translate">Aucun texte à traduire</string>
+
+    <string name="today_loading_more">Chargement d\'autres articles…</string>
+    <string name="today_end_of_feed">Vous êtes à jour pour aujourd\'hui</string>
 </resources>

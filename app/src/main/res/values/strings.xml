@@ -1189,4 +1189,15 @@
     <string name="version_history_filter_empty">No versions match the selected filters</string>
     <string name="version_history_clear_filters">Clear filters</string>
     <string name="version_history_load_older">Load older versions</string>
+
+    <string name="today_stories_unavailable_title">Couldn\'t load Today stories</string>
+    <string name="today_stories_unavailable_subtitle">Check your connection and try again.</string>
+    <string name="today_stories_retry">Retry</string>
+    <string name="today_story_translate">Translate Story</string>
+    <string name="today_story_translating">Translating…</string>
+    <string name="today_story_show_original">Show Original</string>
+    <string name="today_story_no_text_to_translate">No text to translate</string>
+
+    <string name="today_loading_more">Loading more stories…</string>
+    <string name="today_end_of_feed">You\'re all caught up for today</string>
 </resources>

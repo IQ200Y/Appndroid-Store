@@ -1138,4 +1138,15 @@
     <string name="version_history_filter_empty">Нет версий, соответствующих выбранным фильтрам</string>
     <string name="version_history_clear_filters">Очистить фильтры</string>
     <string name="version_history_load_older">Загрузить старые версии</string>
+
+    <string name="today_stories_unavailable_title">Не удалось загрузить истории «Сегодня»</string>
+    <string name="today_stories_unavailable_subtitle">Проверьте подключение и повторите попытку.</string>
+    <string name="today_stories_retry">Повторить</string>
+    <string name="today_story_translate">Перевести статью</string>
+    <string name="today_story_translating">Перевод…</string>
+    <string name="today_story_show_original">Показать оригинал</string>
+    <string name="today_story_no_text_to_translate">Нет текста для перевода</string>
+
+    <string name="today_loading_more">Загрузка других историй…</string>
+    <string name="today_end_of_feed">На сегодня это все истории</string>
 </resources>

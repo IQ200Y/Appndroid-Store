@@ -1138,4 +1138,15 @@
     <string name="version_history_filter_empty">Seçili filtrelere uyan sürüm bulunamadı</string>
     <string name="version_history_clear_filters">Filtreleri temizle</string>
     <string name="version_history_load_older">Daha eski sürümleri yükle</string>
+
+    <string name="today_stories_unavailable_title">Bugün hikayeleri yüklenemedi</string>
+    <string name="today_stories_unavailable_subtitle">Bağlantınızı kontrol edip tekrar deneyin.</string>
+    <string name="today_stories_retry">Tekrar Dene</string>
+    <string name="today_story_translate">Hikayeyi Çevir</string>
+    <string name="today_story_translating">Çevriliyor…</string>
+    <string name="today_story_show_original">Orijinali Göster</string>
+    <string name="today_story_no_text_to_translate">Çevrilecek metin yok</string>
+
+    <string name="today_loading_more">Daha fazla hikaye yükleniyor…</string>
+    <string name="today_end_of_feed">Bugünlük tüm hikayeleri gördün</string>
 </resources>

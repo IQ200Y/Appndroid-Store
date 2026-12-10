@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.SurfaceTexture
 import android.graphics.drawable.BitmapDrawable
 import android.text.format.DateFormat
 import android.util.LruCache
@@ -23,10 +24,13 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -66,7 +70,9 @@ import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ArrowCircleDown
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -76,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -90,8 +97,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -107,11 +119,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -128,6 +142,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -191,6 +207,7 @@ import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
@@ -219,6 +236,7 @@ fun TodayScreen(
     @Suppress("UNUSED_PARAMETER") catalogSize: Int = 0,
     onOpenApp: (AppInfo) -> Unit,
     @Suppress("UNUSED_PARAMETER") onOpenStory: (EditorialStory) -> Unit = {},
+    onOpenTodayStory: (TodayShelfCardUiModel) -> Unit = {},
     onOpenAccount: () -> Unit,
     onOpenInstalledApps: () -> Unit = {},
     onOpenAvailableUpdates: () -> Unit = {},
@@ -411,23 +429,65 @@ fun TodayScreen(
         activeAppListModal == null &&
         !glassConfig.isBatterySaverOverrideActive
 
-    val activeVideoCardId by remember(listState, videoItemKeyToCardId, canAutoPlayVideo) {
+    val videoPositionsMs = remember { mutableStateMapOf<String, Long>() }
+    val videoPausedFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val videoFrameOrder = remember { ArrayList<String>() }
+
+    fun savePausedVideoState(cardId: String, positionMs: Long, frame: ImageBitmap?) {
+        if (positionMs > 0L) videoPositionsMs[cardId] = positionMs
+        if (frame != null) {
+            videoPausedFrames[cardId] = frame
+            videoFrameOrder.remove(cardId)
+            videoFrameOrder.add(cardId)
+            while (videoFrameOrder.size > 5) {
+                val oldest = videoFrameOrder.removeAt(0)
+                videoPausedFrames.remove(oldest)
+            }
+        }
+    }
+
+    var activeVideoCardId by remember { mutableStateOf<String?>(null) }
+
+    val visibleVideoMetrics by remember(listState, videoItemKeyToCardId, canAutoPlayVideo) {
         derivedStateOf {
-            if (!canAutoPlayVideo || videoItemKeyToCardId.isEmpty()) return@derivedStateOf null
+            if (!canAutoPlayVideo || videoItemKeyToCardId.isEmpty()) return@derivedStateOf emptyList<Triple<String, Float, Int>>()
             val info = listState.layoutInfo
-            val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2
-            var bestCardId: String? = null
-            var bestDist = Int.MAX_VALUE
+            val start = info.viewportStartOffset
+            val end = info.viewportEndOffset
+            val viewportCenter = (start + end) / 2
+            val out = ArrayList<Triple<String, Float, Int>>(4)
             for (itemInfo in info.visibleItemsInfo) {
                 val cardId = videoItemKeyToCardId[itemInfo.key as? String] ?: continue
-                val itemCenter = itemInfo.offset + itemInfo.size / 2
-                val dist = abs(itemCenter - viewportCenter)
-                if (dist < bestDist) {
-                    bestDist = dist
-                    bestCardId = cardId
-                }
+                val itemStart = itemInfo.offset
+                val itemEnd = itemInfo.offset + itemInfo.size
+                val visiblePx = (minOf(itemEnd, end) - maxOf(itemStart, start)).coerceAtLeast(0)
+                val fraction = visiblePx.toFloat() / itemInfo.size.coerceAtLeast(1).toFloat()
+                val dist = abs((itemStart + itemInfo.size / 2) - viewportCenter)
+                out += Triple(cardId, fraction, dist)
             }
-            bestCardId
+            out
+        }
+    }
+
+    LaunchedEffect(visibleVideoMetrics, canAutoPlayVideo) {
+        if (!canAutoPlayVideo || visibleVideoMetrics.isEmpty()) {
+            activeVideoCardId = null
+            return@LaunchedEffect
+        }
+        val currentId = activeVideoCardId
+        val currentEntry = visibleVideoMetrics.firstOrNull { it.first == currentId && it.second > 0.05f }
+        if (currentEntry != null) {
+            val dominantOther = visibleVideoMetrics
+                .filter { it.first != currentId && it.second >= 0.65f && it.second > currentEntry.second + 0.25f }
+                .maxWithOrNull(compareBy<Triple<String, Float, Int>> { it.second }.thenByDescending { -it.third })
+            if (dominantOther != null) {
+                activeVideoCardId = dominantOther.first
+            }
+        } else {
+            val best = visibleVideoMetrics
+                .filter { it.second > 0.05f }
+                .maxWithOrNull(compareBy<Triple<String, Float, Int>> { it.second }.thenByDescending { -it.third })
+            activeVideoCardId = best?.first
         }
     }
     Box(
@@ -541,18 +601,7 @@ fun TodayScreen(
 
                 if (visibleShelves.isEmpty()) {
                     item(key = "today-apple-status", contentType = "today-apple-status") {
-                        if (uiState.isLoadingAppleToday) {
-                            if (layout.isTablet) {
-                                TabletCenteredContainer {
-                                    TodayTabletFirstLaunchSkeleton(
-                                        columns = layout.todayColumns,
-                                        horizontalPadding = layout.horizontalPadding
-                                    )
-                                }
-                            } else {
-                                TodayFirstLaunchSkeleton()
-                            }
-                        } else {
+                        if (!uiState.isLoadingAppleToday && uiState.appleTodayLoadFailed) {
                             if (layout.isTablet) {
                                 TabletCenteredContainer {
                                     TodayStoriesRetryCard(
@@ -567,6 +616,17 @@ fun TodayScreen(
                                 )
                             }
                             Spacer(Modifier.height(24.dp))
+                        } else {
+                            if (layout.isTablet) {
+                                TabletCenteredContainer {
+                                    TodayTabletFirstLaunchSkeleton(
+                                        columns = layout.todayColumns,
+                                        horizontalPadding = layout.horizontalPadding
+                                    )
+                                }
+                            } else {
+                                TodayFirstLaunchSkeleton()
+                            }
                         }
                     }
                 } else {
@@ -644,8 +704,12 @@ fun TodayScreen(
                                             TodayShelfCardItem(
                                                 card = card,
                                                 onOpenApp = onOpenApp,
+                                                onOpenTodayStory = onOpenTodayStory,
                                                 onOpenAppList = { activeAppListModal = it },
                                                 isVideoActive = activeVideoCardId == card.id,
+                                                savedPositionMs = videoPositionsMs[card.id] ?: 0L,
+                                                pausedFrame = videoPausedFrames[card.id],
+                                                onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
                                                 useFixedHeight = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -669,8 +733,12 @@ fun TodayScreen(
                                         TodayShelfCardItem(
                                             card = card,
                                             onOpenApp = onOpenApp,
+                                            onOpenTodayStory = onOpenTodayStory,
                                             onOpenAppList = { activeAppListModal = it },
                                             isVideoActive = isActiveVid,
+                                            savedPositionMs = videoPositionsMs[card.id] ?: 0L,
+                                            pausedFrame = videoPausedFrames[card.id],
+                                            onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
                                             modifier = Modifier.padding(horizontal = shelfHPad)
                                         )
                                     }
@@ -678,13 +746,53 @@ fun TodayScreen(
                                     TodayShelfCardItem(
                                         card = card,
                                         onOpenApp = onOpenApp,
+                                        onOpenTodayStory = onOpenTodayStory,
                                         onOpenAppList = { activeAppListModal = it },
                                         isVideoActive = isActiveVid,
+                                        savedPositionMs = videoPositionsMs[card.id] ?: 0L,
+                                        pausedFrame = videoPausedFrames[card.id],
+                                        onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
                                         modifier = Modifier.padding(horizontal = shelfHPad)
                                     )
                                 }
                                 Spacer(Modifier.height(20.dp))
                             }
+                        }
+                    }
+
+                    if (visibleShelves.isNotEmpty() && uiState.isLoadingMoreAppleToday) {
+                        item(key = "today_footer_loading_more", contentType = "today_footer") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 12.dp, bottom = 20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 1.75.dp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                                )
+                                Text(
+                                    text = stringResource(R.string.today_loading_more),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else if (visibleShelves.isNotEmpty() && !uiState.isLoadingAppleToday && !uiState.isLoadingMoreAppleToday) {
+                        item(key = "today_footer_end", contentType = "today_footer") {
+                            Text(
+                                text = stringResource(R.string.today_end_of_feed),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 14.dp, bottom = 22.dp),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                textAlign = TextAlign.Center
+                            )
                         }
                     }
                 }
@@ -1021,7 +1129,11 @@ private fun TodayTallEditorialCard(
     onOpenApp: (AppInfo) -> Unit,
     modifier: Modifier = Modifier,
     useFixedAspectRatio: Boolean = true,
-    isVideoActive: Boolean = false
+    isVideoActive: Boolean = false,
+    onCardBodyClick: (() -> Unit)? = null,
+    savedPositionMs: Long = 0L,
+    pausedFrame: ImageBitmap? = null,
+    onSaveVideoState: (Long, ImageBitmap?) -> Unit = { _, _ -> }
 ) {
     val colors = LocalAppColors.current
     val hasTopBadge = card.statusLabel.isNotBlank() &&
@@ -1070,7 +1182,9 @@ private fun TodayTallEditorialCard(
                 .fillMaxSize()
                 .clip(TODAY_CARD_SHAPE)
                 .background(cardBaseColor)
-                .appContextClickable(app = card.app) { onOpenApp(card.app) }
+                .appContextClickable(app = card.app) {
+                    if (onCardBodyClick != null) onCardBodyClick() else onOpenApp(card.app)
+                }
         ) {
         // Upper artwork reaching ~74% of card height so it sits cleanly behind eyebrow & headline.
         // Cards with a top badge inset artwork by 4.dp concentric bezel (18.dp - 4.dp = 14.dp top corners).
@@ -1089,22 +1203,48 @@ private fun TodayTallEditorialCard(
         }
 
         Box(modifier = artworkBoxModifier) {
-            CrossfadeAsyncImage(
-                url = card.artworkUrl,
+            val artContext = LocalContext.current
+            val artRequest = remember(card.artworkUrl) {
+                ImageRequest.Builder(artContext)
+                    .data(card.artworkUrl)
+                    .crossfade(240)
+                    .precision(Precision.INEXACT)
+                    .build()
+            }
+            val artPainter = rememberAsyncImagePainter(model = artRequest)
+            val isArtLoading = artPainter.state is AsyncImagePainter.State.Loading
+
+            Image(
+                painter = artPainter,
                 contentDescription = card.headline,
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.Center,
-                filterQuality = FilterQuality.Low,
-                showShimmer = true,
-                targetWidth = 420.dp,
-                targetHeight = 330.dp,
                 modifier = Modifier.fillMaxSize()
             )
+
+            if (isArtLoading && pausedFrame == null) {
+                TodayColorMatchedShimmerOverlay(
+                    baseColor = cardBaseColor,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (pausedFrame != null) {
+                Image(
+                    bitmap = pausedFrame,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
 
             if (!card.videoUrl.isNullOrBlank()) {
                 TodayCardVideoOverlay(
                     videoUrl = card.videoUrl,
                     isActive = isVideoActive,
+                    savedPositionMs = savedPositionMs,
+                    onSaveVideoState = onSaveVideoState,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1156,7 +1296,8 @@ private fun TodayTallEditorialCard(
 
             TodayCardAppFooterStrip(
                 app = card.app,
-                subtitleOverride = categoryText
+                subtitleOverride = categoryText,
+                modifier = Modifier.clickable { onOpenApp(card.app) }
             )
         }
         }
@@ -1809,6 +1950,7 @@ private fun TodayCardEditorialCopyBlock(
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
     ) {
+        val contentDirStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
         if (!isDayPick && cleanEyebrow.isNotBlank()) {
             Text(
                 text = localizeTodayEditorialLabel(cleanEyebrow.uppercase(Locale.US)),
@@ -1817,30 +1959,35 @@ private fun TodayCardEditorialCopyBlock(
                 lineHeight = 14.sp,
                 fontWeight = FontWeight.SemiBold,
                 letterSpacing = 0.4.sp,
+                style = contentDirStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(6.dp))
         }
         if (isDayPick) {
             Text(
                 text = cleanHeadline,
                 color = Color.White,
-                fontSize = 36.sp,
-                lineHeight = 36.sp,
+                fontSize = 34.sp,
+                lineHeight = 40.sp,
                 fontWeight = FontWeight.Black,
-                letterSpacing = (-0.8).sp,
+                letterSpacing = (-0.6).sp,
+                style = contentDirStyle,
+                softWrap = true,
                 maxLines = 3,
-                overflow = TextOverflow.Clip
+                overflow = TextOverflow.Clip,
+                modifier = Modifier.fillMaxWidth()
             )
         } else {
             Text(
                 text = cleanHeadline,
                 color = Color.White,
                 fontSize = 24.sp,
-                lineHeight = 27.sp,
+                lineHeight = 29.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.3).sp,
+                style = contentDirStyle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1853,6 +2000,7 @@ private fun TodayCardEditorialCopyBlock(
                 fontSize = 13.5.sp,
                 lineHeight = 17.sp,
                 fontWeight = FontWeight.Normal,
+                style = contentDirStyle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1893,6 +2041,7 @@ private fun TodayCardAppFooterStrip(
                 .clip(TODAY_STRIP_ICON_SHAPE)
         )
         Spacer(Modifier.width(12.dp))
+        val footerDirStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = cleanName,
@@ -1900,6 +2049,7 @@ private fun TodayCardAppFooterStrip(
                 fontSize = 15.sp,
                 lineHeight = 19.sp,
                 fontWeight = FontWeight.SemiBold,
+                style = footerDirStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1908,6 +2058,7 @@ private fun TodayCardAppFooterStrip(
                 color = Color.White.copy(alpha = 0.78f),
                 fontSize = 12.5.sp,
                 lineHeight = 16.sp,
+                style = footerDirStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2170,6 +2321,40 @@ private fun localizeTodayEditorialLabel(raw: String): String =
     StoreCopyLocalizer.localizedEditorialBadge(raw)
 
 @Composable
+internal fun TodayColorMatchedShimmerOverlay(
+    baseColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val highlightColor = remember(baseColor) {
+        Color(ColorUtils.blendARGB(baseColor.toArgb(), android.graphics.Color.WHITE, 0.22f))
+    }
+    val transition = rememberInfiniteTransition(label = "todayColorShimmer")
+    val phase by transition.animateFloat(
+        initialValue = -1f,
+        targetValue = 2f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1250, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "todayColorShimmerPhase"
+    )
+    Box(
+        modifier = modifier.drawBehind {
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            val startX = phase * w
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(baseColor, highlightColor, baseColor),
+                    start = Offset(startX - w * 0.5f, 0f),
+                    end = Offset(startX + w * 0.5f, h)
+                )
+            )
+        }
+    )
+}
+
+@Composable
 private fun TodayStoriesRetryCard(
     onRetry: () -> Unit,
     modifier: Modifier = Modifier
@@ -2189,14 +2374,14 @@ private fun TodayStoriesRetryCard(
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Text(
-            text = "Couldn't load Today stories",
+            text = stringResource(R.string.today_stories_unavailable_title),
             color = MaterialTheme.colorScheme.onSurface,
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = "Check your connection and try again.",
+            text = stringResource(R.string.today_stories_unavailable_subtitle),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 14.sp
         )
@@ -2210,7 +2395,7 @@ private fun TodayStoriesRetryCard(
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "Retry",
+                text = stringResource(R.string.today_stories_retry),
                 color = Color.White,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold
@@ -2226,66 +2411,147 @@ private data class TodayAppListModalPayload(
 )
 
 @Composable
-private fun TodayCardVideoOverlay(
+internal fun TodayCardVideoOverlay(
     videoUrl: String,
     isActive: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    savedPositionMs: Long = 0L,
+    onSaveVideoState: (Long, ImageBitmap?) -> Unit = { _, _ -> }
 ) {
     if (!isActive || videoUrl.isBlank()) return
     val context = LocalContext.current
-    var firstFrameRendered by remember(videoUrl) { mutableStateOf(false) }
-    val videoAlpha by animateFloatAsState(
-        targetValue = if (firstFrameRendered) 1f else 0f,
-        animationSpec = tween(durationMillis = 220),
-        label = "todayVideoFadeIn"
+    val currentIsActive by rememberUpdatedState(isActive)
+    val currentSaveState by rememberUpdatedState(onSaveVideoState)
+    var hasValidSize by remember(videoUrl) { mutableStateOf(false) }
+    var hasFirstFrame by remember(videoUrl) { mutableStateOf(false) }
+    var readyToReveal by remember(videoUrl) { mutableStateOf(false) }
+    val animatedAlpha by animateFloatAsState(
+        targetValue = if (readyToReveal && isActive) 1f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "todayVideoRevealAlpha"
     )
     val videoDims = remember(videoUrl) { intArrayOf(0, 0) }
+    val pixelRatioRef = remember(videoUrl) { floatArrayOf(1f) }
     val textureViewRef = remember(videoUrl) { arrayOfNulls<TextureView>(1) }
 
-    fun applyCenterCrop(tv: TextureView, vw: Int, vh: Int) {
+    fun applyCenterCrop(
+        tv: TextureView,
+        vw: Int,
+        vh: Int,
+        pixelRatio: Float = 1f
+    ): Boolean {
         val viewW = tv.width
         val viewH = tv.height
-        if (viewW <= 0 || viewH <= 0 || vw <= 0 || vh <= 0) return
-        val scaleX = viewW.toFloat() / vw.toFloat()
-        val scaleY = viewH.toFloat() / vh.toFloat()
-        val scale = maxOf(scaleX, scaleY)
-        val scaledW = vw * scale
-        val scaledH = vh * scale
-        val matrix = Matrix().apply {
-            setScale(scaledW / viewW, scaledH / viewH, viewW / 2f, viewH / 2f)
-        }
+        if (viewW <= 0 || viewH <= 0 || vw <= 0 || vh <= 0) return false
+        val effectiveVw = vw.toFloat() * pixelRatio.coerceAtLeast(0.01f)
+        val videoAspect = effectiveVw / vh.toFloat()
+        val viewAspect = viewW.toFloat() / viewH.toFloat()
+        val sx = if (videoAspect > viewAspect) videoAspect / viewAspect else 1f
+        val sy = if (videoAspect < viewAspect) viewAspect / videoAspect else 1f
+        val matrix = Matrix().apply { setScale(sx, sy, viewW / 2f, viewH / 2f) }
         tv.setTransform(matrix)
+        tv.invalidate()
+        return true
     }
+
+    fun tryScheduleReveal(tv: TextureView) {
+        if (!hasValidSize || !hasFirstFrame || readyToReveal) return
+        if (applyCenterCrop(tv, videoDims[0], videoDims[1], pixelRatioRef[0])) {
+            tv.post {
+                tv.post {
+                    if (currentIsActive) {
+                        readyToReveal = true
+                    }
+                }
+            }
+        }
+    }
+
+    val resumeTargetMs = remember(videoUrl) { savedPositionMs }
+    var didApplyReadyResume by remember(videoUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoUrl) {
         ExoPlayer.Builder(context.applicationContext).build().apply {
             volume = 0f
             repeatMode = Player.REPEAT_MODE_ONE
             playWhenReady = true
-            setMediaItem(MediaItem.fromUri(videoUrl))
+            val mediaItem = MediaItem.fromUri(videoUrl)
+            if (resumeTargetMs > 0L) {
+                setMediaItem(mediaItem, resumeTargetMs)
+                seekTo(resumeTargetMs)
+            } else {
+                setMediaItem(mediaItem)
+            }
             prepare()
+        }
+    }
+
+    LaunchedEffect(isActive, exoPlayer) {
+        while (isActive) {
+            delay(250L)
+            val pos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
+            if (pos > 0L) {
+                currentSaveState(pos, null)
+            }
         }
     }
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY && !didApplyReadyResume && resumeTargetMs > 500L) {
+                    didApplyReadyResume = true
+                    val curPos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
+                    if (curPos < 250L) {
+                        exoPlayer.seekTo(resumeTargetMs)
+                    }
+                }
+            }
+
             override fun onRenderedFirstFrame() {
-                firstFrameRendered = true
+                hasFirstFrame = true
+                val vs = exoPlayer.videoSize
+                if (vs.width > 0 && vs.height > 0) {
+                    videoDims[0] = vs.width
+                    videoDims[1] = vs.height
+                    pixelRatioRef[0] = vs.pixelWidthHeightRatio
+                    hasValidSize = true
+                }
+                textureViewRef[0]?.let { tryScheduleReveal(it) }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
-                videoDims[0] = videoSize.width
-                videoDims[1] = videoSize.height
-                textureViewRef[0]?.let { tv ->
-                    applyCenterCrop(tv, videoSize.width, videoSize.height)
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoDims[0] = videoSize.width
+                    videoDims[1] = videoSize.height
+                    pixelRatioRef[0] = videoSize.pixelWidthHeightRatio
+                    hasValidSize = true
+                    textureViewRef[0]?.let { tv ->
+                        applyCenterCrop(tv, videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)
+                        tryScheduleReveal(tv)
+                    }
                 }
             }
         }
         exoPlayer.addListener(listener)
         onDispose {
+            val tv = textureViewRef[0]
+            val pos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
+            val snapshot = if (readyToReveal && tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
+                runCatching {
+                    tv.getBitmap((tv.width / 2).coerceAtLeast(1), (tv.height / 2).coerceAtLeast(1))?.asImageBitmap()
+                }.getOrNull()
+            } else {
+                null
+            }
+            currentSaveState(pos, snapshot)
+            readyToReveal = false
+            hasFirstFrame = false
+            tv?.alpha = 0f
             exoPlayer.removeListener(listener)
-            textureViewRef[0]?.let { exoPlayer.clearVideoTextureView(it) }
+            tv?.let { exoPlayer.clearVideoTextureView(it) }
             textureViewRef[0] = null
+            exoPlayer.stop()
             exoPlayer.release()
         }
     }
@@ -2294,21 +2560,53 @@ private fun TodayCardVideoOverlay(
         factory = { ctx ->
             TextureView(ctx).apply {
                 isOpaque = false
+                alpha = 0f
                 textureViewRef[0] = this
                 exoPlayer.setVideoTextureView(this)
                 addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
                     val tv = v as? TextureView ?: return@addOnLayoutChangeListener
-                    applyCenterCrop(tv, videoDims[0], videoDims[1])
+                    if (videoDims[0] > 0 && videoDims[1] > 0) {
+                        applyCenterCrop(tv, videoDims[0], videoDims[1], pixelRatioRef[0])
+                        tryScheduleReveal(tv)
+                    }
+                }
+                val prevSurfaceListener = surfaceTextureListener
+                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        prevSurfaceListener?.onSurfaceTextureAvailable(st, width, height)
+                        if (videoDims[0] > 0 && videoDims[1] > 0) {
+                            applyCenterCrop(this@apply, videoDims[0], videoDims[1], pixelRatioRef[0])
+                            tryScheduleReveal(this@apply)
+                        }
+                    }
+
+                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
+                        prevSurfaceListener?.onSurfaceTextureSizeChanged(st, width, height)
+                        if (videoDims[0] > 0 && videoDims[1] > 0) {
+                            applyCenterCrop(this@apply, videoDims[0], videoDims[1], pixelRatioRef[0])
+                            tryScheduleReveal(this@apply)
+                        }
+                    }
+
+                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                        return prevSurfaceListener?.onSurfaceTextureDestroyed(st) ?: true
+                    }
+
+                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
+                        prevSurfaceListener?.onSurfaceTextureUpdated(st)
+                    }
                 }
             }
         },
         update = { tv ->
             textureViewRef[0] = tv
+            tv.alpha = animatedAlpha
             if (videoDims[0] > 0 && videoDims[1] > 0) {
-                applyCenterCrop(tv, videoDims[0], videoDims[1])
+                applyCenterCrop(tv, videoDims[0], videoDims[1], pixelRatioRef[0])
+                tryScheduleReveal(tv)
             }
         },
-        modifier = modifier.graphicsLayer { alpha = videoAlpha }
+        modifier = modifier
     )
 }
 
@@ -2316,8 +2614,12 @@ private fun TodayCardVideoOverlay(
 private fun TodayShelfCardItem(
     card: TodayShelfCardUiModel,
     onOpenApp: (AppInfo) -> Unit,
+    onOpenTodayStory: (TodayShelfCardUiModel) -> Unit,
     onOpenAppList: (TodayAppListModalPayload) -> Unit,
     isVideoActive: Boolean,
+    savedPositionMs: Long = 0L,
+    pausedFrame: ImageBitmap? = null,
+    onSaveVideoState: (Long, ImageBitmap?) -> Unit = { _, _ -> },
     useFixedHeight: Boolean = false,
     modifier: Modifier = Modifier
 ) {
@@ -2342,47 +2644,40 @@ private fun TodayShelfCardItem(
             TodayTallEditorialCard(
                 card = tallCard,
                 onOpenApp = onOpenApp,
+                onCardBodyClick = { onOpenTodayStory(card) },
                 useFixedAspectRatio = !useFixedHeight,
                 isVideoActive = isVideoActive,
+                savedPositionMs = savedPositionMs,
+                pausedFrame = pausedFrame,
+                onSaveVideoState = onSaveVideoState,
                 modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
             )
         }
         is TodayMultiAppListCardUiModel -> TodayMultiAppListCard(
             card = card,
             onOpenApp = onOpenApp,
+            onOpenStory = { onOpenTodayStory(card) },
             modifier = modifier
         )
         is TodayIconRiverChartCardUiModel -> TodayIconRiverChartCard(
             card = card,
-            onClick = {
-                onOpenAppList(
-                    TodayAppListModalPayload(
-                        heading = card.heading,
-                        title = card.title,
-                        apps = card.apps
-                    )
-                )
-            },
+            onClick = { onOpenTodayStory(card) },
             modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
         )
         is TodayEditorialMultiAppHeroCardUiModel -> TodayEditorialMultiAppHeroCard(
             card = card,
             isVideoActive = isVideoActive,
-            onClick = {
-                onOpenAppList(
-                    TodayAppListModalPayload(
-                        heading = card.heading,
-                        title = card.title,
-                        apps = card.apps
-                    )
-                )
-            },
+            savedPositionMs = savedPositionMs,
+            pausedFrame = pausedFrame,
+            onSaveVideoState = onSaveVideoState,
+            onClick = { onOpenTodayStory(card) },
             useFixedAspectRatio = !useFixedHeight,
             modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
         )
         is TodayStreamingPosterRiverCardUiModel -> TodayStreamingPosterRiverCard(
             card = card,
             onOpenApp = onOpenApp,
+            onOpenStory = { onOpenTodayStory(card) },
             modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
         )
     }
@@ -2392,6 +2687,7 @@ private fun TodayShelfCardItem(
 private fun TodayMultiAppListCard(
     card: TodayMultiAppListCardUiModel,
     onOpenApp: (AppInfo) -> Unit,
+    onOpenStory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
@@ -2399,7 +2695,35 @@ private fun TodayMultiAppListCard(
     val surfaceColor = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
     val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
     val dividerColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
-    val displayApps = remember(card.apps) { card.apps.take(4) }
+    val displayApps = card.apps
+    val scrollState = rememberScrollState()
+    val isScrollable = displayApps.size > 4
+    var scrolledInnerInGesture by remember { mutableStateOf(false) }
+    val innerNestedScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (abs(consumed.y) > 0.5f) {
+                    scrolledInnerInGesture = true
+                }
+                return if (scrolledInnerInGesture && abs(available.y) > 0f) {
+                    Offset(0f, available.y)
+                } else {
+                    Offset.Zero
+                }
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val blockFling = scrolledInnerInGesture
+                scrolledInnerInGesture = false
+                return if (blockFling) Velocity(0f, available.y) else Velocity.Zero
+            }
+        }
+    }
+    val contentDirStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
 
     Column(
         modifier = modifier
@@ -2416,104 +2740,158 @@ private fun TodayMultiAppListCard(
             .border(0.75.dp, borderColor, cardShape)
             .padding(horizontal = 18.dp, vertical = 18.dp)
     ) {
-        if (card.heading.isNotBlank()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenStory)
+        ) {
+            if (card.heading.isNotBlank()) {
+                Text(
+                    text = localizeTodayEditorialLabel(card.heading).uppercase(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.6.sp,
+                    style = contentDirStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(3.dp))
+            }
             Text(
-                text = localizeTodayEditorialLabel(card.heading).uppercase(),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
+                text = card.title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 23.sp,
+                lineHeight = 27.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp,
-                maxLines = 1,
+                letterSpacing = (-0.4).sp,
+                style = contentDirStyle,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            Spacer(Modifier.height(3.dp))
         }
-        Text(
-            text = card.title,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 23.sp,
-            lineHeight = 27.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.4).sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
         Spacer(Modifier.height(14.dp))
 
-        displayApps.forEachIndexed { index, app ->
-            val hasPendingUpdate = rememberAppHasPendingUpdate(app)
-            val originWarning = rememberAppOriginWarning(app.packageName, hasPendingUpdate)
-            val subtitle = localizedTodayAppSubtitle(app)
-            val displayName = remember(app.name) { cleanDisplayName(app.name) }
-            val iconUrl = remember(app.iconUrl) {
-                upgradePlayImageUrl(app.iconUrl.orEmpty(), 192).ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
-            }
-            Row(
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (isScrollable) {
+                        Modifier
+                            .height(318.dp)
+                            .pointerInput(Unit) {
+                                awaitPointerEventScope {
+                                    while (true) {
+                                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                                        if (event.type == PointerEventType.Press) {
+                                            scrolledInnerInGesture = false
+                                        }
+                                    }
+                                }
+                            }
+                            .nestedScroll(innerNestedScroll)
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .appContextClickable(
-                        app = app,
-                        onClick = { onOpenApp(app) }
-                    )
-                    .padding(vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .then(if (isScrollable) Modifier.verticalScroll(scrollState) else Modifier)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (colors.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
-                        .border(0.5.dp, borderColor, RoundedCornerShape(12.dp))
-                ) {
-                    CrossfadeAsyncImage(
-                        url = iconUrl,
-                        contentDescription = displayName,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                }
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = displayName,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (subtitle.isNotBlank()) {
-                        Text(
-                            text = subtitle,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                displayApps.forEachIndexed { index, app ->
+                    val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+                    val originWarning = rememberAppOriginWarning(app.packageName, hasPendingUpdate)
+                    val subtitle = localizedTodayAppSubtitle(app)
+                    val displayName = remember(app.name) { cleanDisplayName(app.name) }
+                    val iconUrl = remember(app.iconUrl) {
+                        upgradePlayImageUrl(app.iconUrl.orEmpty(), 192).ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .appContextClickable(
+                                app = app,
+                                onClick = { onOpenApp(app) }
+                            )
+                            .padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (colors.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
+                                .border(0.5.dp, borderColor, RoundedCornerShape(12.dp))
+                        ) {
+                            CrossfadeAsyncImage(
+                                url = iconUrl,
+                                contentDescription = displayName,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayName,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 15.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                style = contentDirStyle,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    style = contentDirStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            AppOriginWarningText(
+                                warning = originWarning,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 2
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        GetButton(
+                            app = app,
+                            compact = true
                         )
                     }
-                    AppOriginWarningText(
-                        warning = originWarning,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        maxLines = 2
-                    )
+                    if (index < displayApps.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 60.dp)
+                                .height(0.5.dp)
+                                .background(dividerColor)
+                        )
+                    }
                 }
-                Spacer(Modifier.width(10.dp))
-                GetButton(
-                    app = app,
-                    compact = true
-                )
             }
-            if (index < displayApps.lastIndex) {
+
+            if (isScrollable && scrollState.canScrollForward) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 60.dp)
-                        .height(0.5.dp)
-                        .background(dividerColor)
+                        .height(34.dp)
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, surfaceColor)
+                            )
+                        )
                 )
             }
         }
@@ -2586,71 +2964,74 @@ private fun TodayIconRiverChartCard(
             .border(0.75.dp, borderColor, cardShape)
             .clickable(onClick = onClick)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.fillMaxWidth()
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(iconSpacingDp),
-                    modifier = Modifier
-                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .graphicsLayer {
-                            translationX = -(driftProgress * row1LoopPx)
-                        }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    repeat(2) {
-                        row1Apps.forEach { app ->
-                            TodayRiverAppIcon(app = app, size = iconSizeDp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(iconSpacingDp),
+                        modifier = Modifier
+                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                            .graphicsLayer {
+                                translationX = -(driftProgress * row1LoopPx)
+                            }
+                    ) {
+                        repeat(2) {
+                            row1Apps.forEach { app ->
+                                TodayRiverAppIcon(app = app, size = iconSizeDp)
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(iconSpacingDp),
+                        modifier = Modifier
+                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                            .graphicsLayer {
+                                translationX = -row2LoopPx + (driftProgress * row2LoopPx)
+                            }
+                    ) {
+                        repeat(2) {
+                            row2Apps.forEach { app ->
+                                TodayRiverAppIcon(app = app, size = iconSizeDp)
+                            }
                         }
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(iconSpacingDp),
-                    modifier = Modifier
-                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .graphicsLayer {
-                            translationX = -row2LoopPx + (driftProgress * row2LoopPx)
-                        }
-                ) {
-                    repeat(2) {
-                        row2Apps.forEach { app ->
-                            TodayRiverAppIcon(app = app, size = iconSizeDp)
-                        }
-                    }
-                }
-            }
 
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(28.dp)
-                    .align(Alignment.CenterStart)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(baseColor, Color.Transparent)
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(28.dp)
+                        .align(Alignment.CenterStart)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(baseColor, Color.Transparent)
+                            )
                         )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(28.dp)
-                    .align(Alignment.CenterEnd)
-                    .background(
-                        Brush.horizontalGradient(
-                            colors = listOf(Color.Transparent, baseColor)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(28.dp)
+                        .align(Alignment.CenterEnd)
+                        .background(
+                            Brush.horizontalGradient(
+                                colors = listOf(Color.Transparent, baseColor)
+                            )
                         )
-                    )
-            )
+                )
+            }
         }
 
+        val riverContentDirStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2664,6 +3045,7 @@ private fun TodayIconRiverChartCard(
                     lineHeight = 14.sp,
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.7.sp,
+                    style = riverContentDirStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2676,6 +3058,7 @@ private fun TodayIconRiverChartCard(
                 lineHeight = 28.sp,
                 fontWeight = FontWeight.Bold,
                 letterSpacing = (-0.4).sp,
+                style = riverContentDirStyle,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -2686,6 +3069,7 @@ private fun TodayIconRiverChartCard(
                     color = Color.White.copy(alpha = 0.78f),
                     fontSize = 13.sp,
                     lineHeight = 17.sp,
+                    style = riverContentDirStyle,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -2725,6 +3109,9 @@ private fun TodayRiverAppIcon(
 private fun TodayEditorialMultiAppHeroCard(
     card: TodayEditorialMultiAppHeroCardUiModel,
     isVideoActive: Boolean,
+    savedPositionMs: Long = 0L,
+    pausedFrame: ImageBitmap? = null,
+    onSaveVideoState: (Long, ImageBitmap?) -> Unit = { _, _ -> },
     onClick: () -> Unit,
     useFixedAspectRatio: Boolean = true,
     modifier: Modifier = Modifier
@@ -2781,21 +3168,43 @@ private fun TodayEditorialMultiAppHeroCard(
                     .fillMaxWidth()
                     .fillMaxHeight(0.76f)
             ) {
-                CrossfadeAsyncImage(
-                    url = card.artworkUrl,
+                val heroArtContext = LocalContext.current
+                val heroArtRequest = remember(card.artworkUrl) {
+                    ImageRequest.Builder(heroArtContext)
+                        .data(card.artworkUrl)
+                        .crossfade(240)
+                        .precision(Precision.INEXACT)
+                        .build()
+                }
+                val heroArtPainter = rememberAsyncImagePainter(model = heroArtRequest)
+                Image(
+                    painter = heroArtPainter,
                     contentDescription = card.title,
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.Center,
-                    filterQuality = FilterQuality.Low,
-                    showShimmer = true,
-                    targetWidth = 420.dp,
-                    targetHeight = 330.dp,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (heroArtPainter.state is AsyncImagePainter.State.Loading && pausedFrame == null) {
+                    TodayColorMatchedShimmerOverlay(
+                        baseColor = cardBaseColor,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (pausedFrame != null) {
+                    Image(
+                        bitmap = pausedFrame,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 if (!card.videoUrl.isNullOrBlank()) {
                     TodayCardVideoOverlay(
                         videoUrl = card.videoUrl,
                         isActive = isVideoActive,
+                        savedPositionMs = savedPositionMs,
+                        onSaveVideoState = onSaveVideoState,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -2845,6 +3254,7 @@ private fun TodayEditorialMultiAppHeroCard(
 private fun TodayStreamingPosterRiverCard(
     card: TodayStreamingPosterRiverCardUiModel,
     onOpenApp: (AppInfo) -> Unit,
+    onOpenStory: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
@@ -2901,82 +3311,84 @@ private fun TodayStreamingPosterRiverCard(
             .clip(cardShape)
             .background(Brush.verticalGradient(colors = listOf(baseColor, darkerEdge)))
             .border(0.75.dp, borderColor, cardShape)
-            .appContextClickable(app = card.app) { onOpenApp(card.app) }
+            .appContextClickable(app = card.app) { onOpenStory() }
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(252.dp)
-                .padding(top = 14.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(252.dp)
+                    .padding(top = 14.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
-                    modifier = Modifier
-                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .graphicsLayer { translationX = -(driftProgress * row1LoopPx) }
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    repeat(2) {
-                        row1Posters.forEach { url ->
-                            Box(
-                                modifier = Modifier
-                                    .size(width = posterW, height = posterH)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.10f))
-                            ) {
-                                CrossfadeAsyncImage(
-                                    url = url,
-                                    contentDescription = card.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                        modifier = Modifier
+                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                            .graphicsLayer { translationX = -(driftProgress * row1LoopPx) }
+                    ) {
+                        repeat(2) {
+                            row1Posters.forEach { url ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = posterW, height = posterH)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                ) {
+                                    CrossfadeAsyncImage(
+                                        url = url,
+                                        contentDescription = card.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(spacing),
+                        modifier = Modifier
+                            .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                            .graphicsLayer { translationX = -row2LoopPx + (driftProgress * row2LoopPx) }
+                    ) {
+                        repeat(2) {
+                            row2Posters.forEach { url ->
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = posterW, height = posterH)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(Color.White.copy(alpha = 0.10f))
+                                ) {
+                                    CrossfadeAsyncImage(
+                                        url = url,
+                                        contentDescription = card.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                     }
                 }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                Box(
                     modifier = Modifier
-                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                        .graphicsLayer { translationX = -row2LoopPx + (driftProgress * row2LoopPx) }
-                ) {
-                    repeat(2) {
-                        row2Posters.forEach { url ->
-                            Box(
-                                modifier = Modifier
-                                    .size(width = posterW, height = posterH)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(Color.White.copy(alpha = 0.10f))
-                            ) {
-                                CrossfadeAsyncImage(
-                                    url = url,
-                                    contentDescription = card.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                    }
-                }
+                        .fillMaxHeight()
+                        .width(24.dp)
+                        .align(Alignment.CenterStart)
+                        .background(Brush.horizontalGradient(listOf(baseColor, Color.Transparent)))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .width(24.dp)
+                        .align(Alignment.CenterEnd)
+                        .background(Brush.horizontalGradient(listOf(Color.Transparent, baseColor)))
+                )
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(24.dp)
-                    .align(Alignment.CenterStart)
-                    .background(Brush.horizontalGradient(listOf(baseColor, Color.Transparent)))
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxHeight()
-                    .width(24.dp)
-                    .align(Alignment.CenterEnd)
-                    .background(Brush.horizontalGradient(listOf(Color.Transparent, baseColor)))
-            )
         }
 
         Spacer(Modifier.height(8.dp))
@@ -2988,7 +3400,8 @@ private fun TodayStreamingPosterRiverCard(
         Spacer(Modifier.height(14.dp))
         TodayCardAppFooterStrip(
             app = card.app,
-            subtitleOverride = categoryText
+            subtitleOverride = categoryText,
+            modifier = Modifier.clickable { onOpenApp(card.app) }
         )
     }
 }
@@ -3001,6 +3414,7 @@ private fun TodayChartAppsModal(
 ) {
     BackHandler(onBack = onDismiss)
     val colors = LocalAppColors.current
+    val contentDirStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
     val sheetBg = if (colors.isDark) Color(0xFF141416) else Color(0xFFF8F8FA)
     val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
     val dividerColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
@@ -3139,6 +3553,7 @@ private fun TodayChartAppsModal(
                                 fontSize = 15.sp,
                                 lineHeight = 19.sp,
                                 fontWeight = FontWeight.SemiBold,
+                                style = contentDirStyle,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -3148,6 +3563,7 @@ private fun TodayChartAppsModal(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 12.sp,
                                     lineHeight = 16.sp,
+                                    style = contentDirStyle,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )

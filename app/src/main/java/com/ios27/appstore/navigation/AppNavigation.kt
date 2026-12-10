@@ -132,6 +132,9 @@ import com.ios27.appstore.ui.screens.GamesScreen
 import com.ios27.appstore.ui.screens.SearchScreen
 import com.ios27.appstore.ui.screens.ShelfScreen
 import com.ios27.appstore.ui.screens.TodayScreen
+import com.ios27.appstore.ui.screens.TodayShelfCardUiModel
+import com.ios27.appstore.ui.screens.TodayStoryDetailScreen
+import com.ios27.appstore.ui.screens.TodayStoryNavigationState
 import com.ios27.appstore.ui.shaders.GlassContentTone
 import com.ios27.appstore.ui.shaders.LiquidGlassBackdrop
 import com.ios27.appstore.ui.shaders.LocalGlassContentTone
@@ -166,6 +169,7 @@ object Routes {
     const val DETAIL = "detail/{packageName}"
     fun detail(pkg: String) = "detail/$pkg"
     const val ARTICLE = "article"   // story is passed via a saved-state JSON string; see AppNavigation
+    const val TODAY_STORY = "today_story"
     const val SHELF = "shelf/{feedKey}"
     fun shelf(feedKey: String) = "shelf/${android.net.Uri.encode(feedKey)}"
     const val DEVELOPER = "developer/{developer}"
@@ -598,6 +602,14 @@ fun AppNavigation(
                                 LocalSharedTransitionScope provides this@SharedTransitionLayout,
                                 LocalNavAnimatedVisibilityScope provides this@composable,
                             ) {
+                                val openTodayStoryCallback: (TodayShelfCardUiModel) -> Unit = remember(navController) {
+                                    { card ->
+                                        TodayStoryNavigationState.activeCard = card
+                                        navController.navigate(Routes.TODAY_STORY) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
                                 TabKeepAliveContainer(
                                     selectedTab = selectedTab,
                                     mountedTabsMask = mountedTabsMask,
@@ -607,6 +619,7 @@ fun AppNavigation(
                                     repository = repository,
                                     onOpenApp = openAppDetail,
                                     onOpenStory = openStoryCallback,
+                                    onOpenTodayStory = openTodayStoryCallback,
                                     onOpenShelf = openShelfCallback,
                                     onOpenAccount = openAccountCallback,
                                     onOpenInstalledApps = openInstalledAppsCallback,
@@ -640,6 +653,27 @@ fun AppNavigation(
                                     onOpenApp = openAppDetail,
                                     onOpenShelf = openShelfCallback,
                                 )
+                            }
+                        }
+
+                        composable(
+                            route = Routes.TODAY_STORY,
+                            enterTransition = iosEnterTransition,
+                            exitTransition = iosExitTransition,
+                            popEnterTransition = iosPopEnterTransition,
+                            popExitTransition = iosPopExitTransition,
+                            sizeTransform = null,
+                        ) {
+                            val activeCard = TodayStoryNavigationState.activeCard
+                            if (activeCard != null) {
+                                TodayStoryDetailScreen(
+                                    card = activeCard,
+                                    repository = repository,
+                                    onBack = popBackStackCallback,
+                                    onOpenApp = openAppDetail
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { popBackStackCallback() }
                             }
                         }
 
@@ -1711,6 +1745,7 @@ private fun TabKeepAliveContainer(
     repository: AppRepository,
     onOpenApp: (AppInfo) -> Unit,
     onOpenStory: (EditorialStory) -> Unit,
+    onOpenTodayStory: (TodayShelfCardUiModel) -> Unit = {},
     onOpenShelf: (String) -> Unit,
     onOpenAccount: () -> Unit,
     onOpenInstalledApps: () -> Unit,
@@ -1740,6 +1775,7 @@ private fun TabKeepAliveContainer(
                         repository = repository,
                         onOpenApp = onOpenApp,
                         onOpenStory = onOpenStory,
+                        onOpenTodayStory = onOpenTodayStory,
                         onOpenShelf = onOpenShelf,
                         onOpenAccount = onOpenAccount,
                         onOpenInstalledApps = onOpenInstalledApps,

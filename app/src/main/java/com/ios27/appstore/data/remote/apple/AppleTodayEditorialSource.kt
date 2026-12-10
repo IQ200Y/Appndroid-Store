@@ -16,6 +16,7 @@ import com.ios27.appstore.data.model.upgradePlayImageUrl
 import com.ios27.appstore.data.remote.NetworkModule
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.RegionManager
+import com.ios27.appstore.data.settings.StoreRegionMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -109,6 +110,7 @@ data class AppleTodayShelfCardRaw(
     val videoUrl: String? = null,
     val isDayPick: Boolean = false,
     val posterArtworks: List<String> = emptyList(),
+    val storyPageUrl: String? = null,
     val lockups: List<AppleTodayStoryLockup> = emptyList()
 )
 
@@ -130,6 +132,55 @@ data class MatchedTodayShelf(
     val title: String,
     val subtitle: String,
     val cards: List<MatchedTodayShelfCard>
+)
+
+sealed interface TodayStoryBlock {
+    data class ParagraphBlock(
+        val text: String,
+        val isHeading: Boolean = false,
+        val isSubheading: Boolean = false
+    ) : TodayStoryBlock
+
+    data class ArtworkBlock(
+        val imageUrl: String,
+        val aspectRatio: Float = 16f / 9f,
+        val caption: String = ""
+    ) : TodayStoryBlock
+
+    data class DecorativeDividerBlock(
+        val imageUrl: String,
+        val aspectRatio: Float = 6f
+    ) : TodayStoryBlock
+
+    data class VideoBlock(
+        val videoUrl: String,
+        val previewImageUrl: String,
+        val aspectRatio: Float = 16f / 9f,
+        val caption: String = ""
+    ) : TodayStoryBlock
+
+    data class GalleryRowBlock(
+        val imageUrls: List<String> = emptyList()
+    ) : TodayStoryBlock
+
+    data class QuoteBlock(
+        val text: String,
+        val attribution: String = ""
+    ) : TodayStoryBlock
+
+    data class AppLockupBlock(
+        val rawLockups: List<AppleTodayStoryLockup> = emptyList(),
+        val apps: List<AppInfo> = emptyList()
+    ) : TodayStoryBlock
+
+    data object DividerBlock : TodayStoryBlock
+}
+
+data class TodayStoryDetail(
+    val pageUrl: String,
+    val heroArtworkUrl: String? = null,
+    val heroAspectRatio: Float? = null,
+    val blocks: List<TodayStoryBlock> = emptyList()
 )
 
 data class AppleTodayFeed(
@@ -171,7 +222,11 @@ object AppleCopySanitizer {
         RegexOption.IGNORE_CASE
     )
     private val EXCLUSIVE_MAC_REGEX = Regex(
-        """\b(mac\s*os|macbook|imac|mac\s+studio|mac\s+mini|mac\s+pro|on\s+(?:the\s+|your\s+)?mac|for\s+(?:the\s+|your\s+)?mac|mac\s+app|mac\s+game|exclusively\s+on\s+mac)\b""",
+        """(\b(mac\s*os|macbook|imac|mac\s+studio|mac\s+mini|mac\s+pro|on\s+(?:the\s+|your\s+)?mac|for\s+(?:the\s+|your\s+)?mac|mac\s+app|mac\s+game|exclusively\s+on\s+mac|jeu\s+mac|app\s+mac|mac-spiel|mac-app|juego\s+para\s+mac|игра\s+для\s+mac)\b|على\s+(?:جهاز\s+)?mac|لجهاز\s+mac|تطبيقات\s+mac|ألعاب\s+mac)""",
+        RegexOption.IGNORE_CASE
+    )
+    private val EXCLUSIVE_TV_REGEX = Regex(
+        """(\b(apple\s+tv|tv\s*os)\b|على\s+apple\s+tv)""",
         RegexOption.IGNORE_CASE
     )
     private val EXCLUSIVE_APPLE_ONLY_REGEX = Regex(
@@ -272,6 +327,7 @@ object AppleCopySanitizer {
         if (EXCLUSIVE_WATCH_REGEX.containsMatchIn(combined)) return true
         if (EXCLUSIVE_VISION_REGEX.containsMatchIn(combined)) return true
         if (EXCLUSIVE_MAC_REGEX.containsMatchIn(combined)) return true
+        if (EXCLUSIVE_TV_REGEX.containsMatchIn(combined)) return true
         if (EXCLUSIVE_APPLE_ONLY_REGEX.containsMatchIn(combined)) return true
         val hasArcadeGenre = genres.any { it.contains("arcade", ignoreCase = true) && it.contains("apple", ignoreCase = true) }
         return hasArcadeGenre
@@ -279,6 +335,92 @@ object AppleCopySanitizer {
 
     fun containsForbiddenAppleCopy(text: String): Boolean =
         text.isNotBlank() && FORBIDDEN_APPLE_COPY_REGEX.containsMatchIn(text)
+
+    private val ARABIC_STRUCTURAL_TODAY_COPY: Map<String, String> = mapOf(
+        "the biggest apps and games" to "أكبر التطبيقات والألعاب",
+        "the year's biggest apps and games" to "أبرز تطبيقات وألعاب العام",
+        "today's in-app events" to "أهم فعاليات اليوم",
+        "today's biggest events" to "أبرز فعاليات اليوم",
+        "today's highlights" to "أبرز محطات اليوم",
+        "indie games we love" to "ألعاب مستقلة نحبها",
+        "editors' favorites" to "مفضّلات المحررين",
+        "editors' favourites" to "مفضّلات المحررين",
+        "store editors' favorites" to "مفضّلات المحررين",
+        "store editors' favourites" to "مفضّلات المحررين",
+        "hot this week" to "الرائج هذا الأسبوع",
+        "what everyone's watching" to "ما يشاهده الجميع",
+        "the best of 2026" to "الأفضل في 2026",
+        "make the most of ai" to "استفد إلى أقصى حد من الذكاء الاصطناعي",
+        "level up your socials" to "ارتقِ بحساباتك الاجتماعية",
+        "essential games" to "ألعاب أساسية",
+        "popular apps" to "تطبيقات شائعة",
+        "must-play games" to "ألعاب لا تفوّت",
+        "top apps this week" to "أبرز تطبيقات هذا الأسبوع",
+        "game of the day" to "لعبة\nاليوم",
+        "app of the day" to "تطبيق\nاليوم",
+        "charts" to "القوائم",
+        "try now" to "جرّب الآن",
+        "what to watch" to "ماذا تشاهد",
+        "limited time" to "لفترة محدودة",
+        "let's play" to "هيا نلعب",
+        "indie gems" to "جواهر مستقلة",
+        "incredible indie" to "لعبة مستقلة رائعة",
+        "store awards" to "جوائز المتجر",
+        "awards" to "جوائز",
+        "our favorites" to "مفضّلاتنا",
+        "our favourites" to "مفضّلاتنا",
+        "now trending" to "رائج الآن",
+        "from the editors" to "من المحررين",
+        "games we love" to "ألعاب نحبها",
+        "happening now" to "يحدث الآن",
+        "now available" to "متوفر الآن",
+        "coming soon" to "قريباً",
+        "major update" to "تحديث رئيسي",
+        "live event" to "حدث مباشر",
+        "special event" to "حدث خاص",
+        "limited-time event" to "لفترة محدودة",
+        "new season" to "موسم جديد",
+        "world premiere" to "عرض أول عالمي",
+        "premiere" to "عرض أول",
+        "catch what's trending" to "اكتشف الرائج الآن",
+        "new games we love" to "ألعاب جديدة نحبها",
+        "new apps we love" to "تطبيقات جديدة نحبها",
+        "play together" to "العبوا معاً",
+        "المفضلة لمحرري store" to "مفضّلات المحررين",
+        "المفضلة لمحرري app store" to "مفضّلات المحررين"
+    )
+
+    private val AR_BEST_OF_YEAR_REGEX = Regex("""^the\s+best\s+of\s+(\d{4})$""", RegexOption.IGNORE_CASE)
+    private val AR_TOP_GAMES_YEAR_REGEX = Regex("""^get\s+.*top\s+games\s+of\s+(\d{4})$""", RegexOption.IGNORE_CASE)
+    private val AR_TOP_APPS_YEAR_REGEX = Regex("""^get\s+.*top\s+apps\s+of\s+(\d{4})$""", RegexOption.IGNORE_CASE)
+
+    fun localizeTodayStructuralCopyIfArabic(text: String): String {
+        if (text.isBlank()) return text
+        val isArabic = AppLanguageManager.effectiveLocale().language.equals("ar", ignoreCase = true)
+        if (!isArabic) return text
+        val normalizedKey = text
+            .replace('\u00A0', ' ')
+            .replace('’', '\'')
+            .replace("\n", " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+            .lowercase(Locale.US)
+        ARABIC_STRUCTURAL_TODAY_COPY[normalizedKey]?.let { return it }
+        AR_BEST_OF_YEAR_REGEX.matchEntire(normalizedKey)?.let { m ->
+            return "الأفضل في ${m.groupValues[1]}"
+        }
+        AR_TOP_GAMES_YEAR_REGEX.matchEntire(normalizedKey)?.let { m ->
+            return "أبرز ألعاب ${m.groupValues[1]}"
+        }
+        AR_TOP_APPS_YEAR_REGEX.matchEntire(normalizedKey)?.let { m ->
+            return "أبرز تطبيقات ${m.groupValues[1]}"
+        }
+        return text
+            .replace(Regex("""\bالمفضلة لمحرري\s+(?:App\s+)?Store\b""", RegexOption.IGNORE_CASE), "مفضّلات المحررين")
+            .replace(Regex("""\s*\bApp\s+Store\b\s*""", RegexOption.IGNORE_CASE), " ")
+            .replace(WHITESPACE_REGEX, " ")
+            .trim()
+    }
 
     /**
      * Cleanly sanitizes Apple Today shelf headers, headings, titles, and subtitles
@@ -293,9 +435,11 @@ object AppleCopySanitizer {
         if (trimmed.equals("NOW ON IPAD", ignoreCase = true) ||
             trimmed.equals("ONLY ON IPAD", ignoreCase = true)
         ) {
-            return "FEATURED"
+            return localizeTodayStructuralCopyIfArabic("FEATURED")
         }
-        var out = trimmed
+        val out = trimmed
+            .replace(Regex("""جرّب\s+تطبيقات\s+iPhone\s+الشهيرة\s+هذه""", RegexOption.IGNORE_CASE), "جرّب هذه التطبيقات الشهيرة")
+            .replace(Regex("""جرّب\s+تطبيقات\s+الشهيرة\s+هذه""", RegexOption.IGNORE_CASE), "جرّب هذه التطبيقات الشهيرة")
             .replace(Regex("""\bEssential\s+iPhone\s+Games\b""", RegexOption.IGNORE_CASE), "Essential Games")
             .replace(Regex("""\bPopular\s+iPhone\s+Apps\b""", RegexOption.IGNORE_CASE), "Popular Apps")
             .replace(Regex("""\bCatch\s+what['’]s\s+trending\s+on\s+the\s+App\s+Store\b""", RegexOption.IGNORE_CASE), "Catch what's trending")
@@ -307,7 +451,7 @@ object AppleCopySanitizer {
             .replace(WHITESPACE_REGEX, " ")
             .trim()
         if (out.isEmpty()) return ""
-        return sanitizeAppleCopy(out)
+        return localizeTodayStructuralCopyIfArabic(sanitizeAppleCopy(out))
     }
 
     fun sanitizeAppleCopy(raw: String): String {
@@ -315,6 +459,21 @@ object AppleCopySanitizer {
             .replace(WHITESPACE_REGEX, " ")
             .trim()
         if (cleaned.isEmpty()) return ""
+
+        val hasNonLatinScript = cleaned.any { ch ->
+            ch.isLetter() && ch !in 'A'..'Z' && ch !in 'a'..'z' && ch.code > 0x024F
+        }
+        val activeLang = AppLanguageManager.effectiveLocale().language.lowercase(Locale.US)
+        if (hasNonLatinScript || (activeLang.isNotBlank() && activeLang != "en")) {
+            // Never inject literal English "Store" into non-English localized copy.
+            val stripped = cleaned
+                .replace(Regex("""\bالمفضلة لمحرري\s+(?:App\s+)?Store\b""", RegexOption.IGNORE_CASE), "مفضّلات المحررين")
+                .replace(Regex("""\s*\b(?:on|in)\s+the\s+App\s+Store\b""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""\s*\bApp\s+Store\b""", RegexOption.IGNORE_CASE), "")
+                .replace(WHITESPACE_REGEX, " ")
+                .trim()
+            return if (activeLang == "ar") localizeTodayStructuralCopyIfArabic(stripped) else stripped
+        }
 
         val hasLetters = cleaned.any { it.isLetter() }
         val wasAllCaps = hasLetters && cleaned.none { it.isLowerCase() }
@@ -369,84 +528,164 @@ class AppleTodayEditorialSource internal constructor(
 ) {
     constructor(context: Context) : this(context.applicationContext.cacheDir)
 
-    private val cacheFile: File get() = File(cacheDir, CACHE_FILE_NAME)
     private val fetchMutex = Mutex()
+    private val storyCacheLock = Any()
+    private val storyLruCache = object : LinkedHashMap<String, TodayStoryDetail>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TodayStoryDetail>?): Boolean = size > 15
+    }
 
     @Volatile
     private var memoryCache: AppleTodayFeed? = null
 
-    suspend fun fetchFeed(forceRefresh: Boolean = false): AppleTodayFeed = withContext(Dispatchers.IO) {
+    @Volatile
+    private var memoryCacheKey: String = ""
+
+    private fun cacheFileFor(storefront: String, langCode: String): File =
+        File(
+            cacheDir,
+            "apple_editorial_today_v2_${storefront.lowercase(Locale.US)}_${langCode.lowercase(Locale.US)}.json"
+        )
+
+    private fun buildTodayUrl(storefront: String, langCode: String): String {
+        val base = "https://apps.apple.com/$storefront/iphone/today"
+        val cleanLang = langCode.trim().lowercase(Locale.US)
+        return if (cleanLang.isNotBlank() && cleanLang != "en" && cleanLang != "en-us") {
+            "$base?l=$cleanLang"
+        } else {
+            base
+        }
+    }
+
+    private fun acceptLanguageFor(langCode: String): String {
+        val clean = langCode.trim().lowercase(Locale.US)
+        return when {
+            clean.startsWith("ar") -> "ar,en-US;q=0.8"
+            clean.isBlank() || clean == "en" || clean == "en-us" -> ACCEPT_LANGUAGE_HEADER
+            else -> "$clean,en-US;q=0.8"
+        }
+    }
+
+    suspend fun fetchFeed(
+        forceRefresh: Boolean = false,
+        storefrontCode: String = activeStorefrontCode(),
+        langCode: String = activeLanguageCode()
+    ): AppleTodayFeed = withContext(Dispatchers.IO) {
         fetchMutex.withLock {
+            val sf = storefrontCode.trim().lowercase(Locale.US).ifBlank { "us" }
+            val lang = langCode.trim().lowercase(Locale.US).ifBlank { "en" }
+            val cacheKey = "$sf|$lang"
             val currentMs = nowMs()
             if (!forceRefresh) {
                 memoryCache
-                    ?.takeIf { it.isPopulated() && isWithinTtl(it.fetchedAtMs, currentMs, CACHE_TTL_MS) }
+                    ?.takeIf { memoryCacheKey == cacheKey && it.isPopulated() && isWithinTtl(it.fetchedAtMs, currentMs, CACHE_TTL_MS) }
                     ?.let { return@withLock it }
 
-                readDiskCache()
+                readDiskCache(sf, lang)
                     ?.takeIf { it.isPopulated() && isWithinTtl(it.fetchedAtMs, currentMs, CACHE_TTL_MS) }
                     ?.let { disk ->
                         memoryCache = disk
+                        memoryCacheKey = cacheKey
                         return@withLock disk
                     }
             }
 
-            // Fetch US Today storefront ONLY first (~2.9 MB instead of 4x parallel ~11.5 MB).
-            // Supplement with GB sequentially ONLY if US fails or yields fewer than 6 cards.
+            // Fetch active regional storefront + language first; fall back to US automatically if regional fails or yields < 4 cards.
+            val primaryUrl = buildTodayUrl(sf, lang)
             val orderedFeeds = ArrayList<AppleTodayFeed>(2)
-            val primaryUrl = storefrontUrls.firstOrNull()
-            if (primaryUrl != null) {
+            val primaryFeed = withTimeoutOrNull(PER_STOREFRONT_TIMEOUT_MS) {
+                fetchSingleStorefront(primaryUrl, acceptLanguageFor(lang))
+            }
+            if (primaryFeed != null && primaryFeed.isPopulated()) {
+                orderedFeeds += primaryFeed
+            }
+            val primaryShelfCardCount = orderedFeeds.sumOf { f -> f.shelves.sumOf { it.cards.size } }
+            if (primaryShelfCardCount < 4 && sf != "us") {
                 val usFeed = withTimeoutOrNull(PER_STOREFRONT_TIMEOUT_MS) {
-                    fetchSingleStorefront(primaryUrl)
+                    fetchSingleStorefront(buildTodayUrl("us", lang), acceptLanguageFor(lang))
                 }
                 if (usFeed != null && usFeed.isPopulated()) {
+                    orderedFeeds.clear()
                     orderedFeeds += usFeed
-                }
-            }
-            val currentCardCount = orderedFeeds.sumOf { it.cards.size }
-            val fallbackUrl = storefrontUrls.getOrNull(1)
-            if (currentCardCount < 6 && fallbackUrl != null) {
-                val gbFeed = withTimeoutOrNull(PER_STOREFRONT_TIMEOUT_MS) {
-                    fetchSingleStorefront(fallbackUrl)
-                }
-                if (gbFeed != null && gbFeed.isPopulated()) {
-                    orderedFeeds += gbFeed
                 }
             }
 
             val merged = mergeFeeds(orderedFeeds, fetchedAtMs = nowMs())
             if (merged.isPopulated()) {
                 memoryCache = merged
-                writeDiskCacheAtomically(merged)
+                memoryCacheKey = cacheKey
+                writeDiskCacheAtomically(merged, sf, lang)
                 runCatching {
                     Log.d(
                         TAG,
-                        "Fetched Apple Today (${orderedFeeds.size}/${storefrontUrls.size} storefronts): " +
-                            "${merged.cards.size} cards, ${merged.collectionStories.size} stories"
+                        "Fetched Apple Today ($sf, $lang): ${merged.shelves.size} shelves, ${merged.cards.size} cards"
                     )
                 }
                 return@withLock merged
             }
 
-            val staleDisk = readDiskCache()
+            val staleDisk = readDiskCache(sf, lang)
                 ?.takeIf { it.isPopulated() && isWithinTtl(it.fetchedAtMs, nowMs(), STALE_FALLBACK_TTL_MS) }
             if (staleDisk != null) {
                 memoryCache = staleDisk
+                memoryCacheKey = cacheKey
                 return@withLock staleDisk
             }
 
             val staleMemory = memoryCache
-                ?.takeIf { it.isPopulated() && isWithinTtl(it.fetchedAtMs, nowMs(), STALE_FALLBACK_TTL_MS) }
+                ?.takeIf { memoryCacheKey == cacheKey && it.isPopulated() && isWithinTtl(it.fetchedAtMs, nowMs(), STALE_FALLBACK_TTL_MS) }
             staleMemory ?: AppleTodayFeed()
         }
     }
 
-    private suspend fun fetchSingleStorefront(url: String): AppleTodayFeed? = runCatching {
+    suspend fun fetchTodayStoryDetail(
+        storyPageUrl: String,
+        langCode: String = activeLanguageCode()
+    ): TodayStoryDetail? = withContext(Dispatchers.IO) {
+        val cleanUrl = storyPageUrl.trim()
+        if (!cleanUrl.startsWith("http", ignoreCase = true)) return@withContext null
+        val lang = langCode.trim().lowercase(Locale.US).ifBlank { "en" }
+        val cacheKey = "$cleanUrl|$lang"
+        synchronized(storyCacheLock) {
+            storyLruCache[cacheKey]?.let { return@withContext it }
+        }
+        val requestUrl = if (lang != "en" && lang != "en-us" && !cleanUrl.contains("l=", ignoreCase = true)) {
+            if (cleanUrl.contains('?')) "$cleanUrl&l=$lang" else "$cleanUrl?l=$lang"
+        } else {
+            cleanUrl
+        }
+        val html = withTimeoutOrNull(PER_STOREFRONT_TIMEOUT_MS) {
+            try {
+                val request = Request.Builder()
+                    .url(requestUrl)
+                    .header("User-Agent", DESKTOP_CHROME_USER_AGENT)
+                    .header("Accept", ACCEPT_HTML_HEADER)
+                    .header("Accept-Language", acceptLanguageFor(lang))
+                    .get()
+                    .build()
+                executeCancellableString(httpClient.newCall(request))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+        } ?: return@withContext null
+
+        val parsed = parseStoryDetailHtml(html, cleanUrl) ?: return@withContext null
+        synchronized(storyCacheLock) {
+            storyLruCache[cacheKey] = parsed
+        }
+        parsed
+    }
+
+    private suspend fun fetchSingleStorefront(
+        url: String,
+        acceptLanguage: String = ACCEPT_LANGUAGE_HEADER
+    ): AppleTodayFeed? = runCatching {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", DESKTOP_CHROME_USER_AGENT)
             .header("Accept", ACCEPT_HTML_HEADER)
-            .header("Accept-Language", ACCEPT_LANGUAGE_HEADER)
+            .header("Accept-Language", acceptLanguage)
             .get()
             .build()
 
@@ -492,24 +731,36 @@ class AppleTodayEditorialSource internal constructor(
 
     fun invalidateCache() {
         memoryCache = null
+        memoryCacheKey = ""
         runCatching {
-            if (cacheFile.exists()) cacheFile.delete()
+            cacheDir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("apple_editorial_today_v2") && file.name.endsWith(".json")) {
+                    file.delete()
+                }
+            }
         }
     }
 
-    private fun readDiskCache(): AppleTodayFeed? = runCatching {
-        val file = cacheFile
+    private fun readDiskCache(
+        storefront: String = activeStorefrontCode(),
+        langCode: String = activeLanguageCode()
+    ): AppleTodayFeed? = runCatching {
+        val file = cacheFileFor(storefront, langCode)
         if (!file.exists() || !file.isFile) return null
         val raw = file.readText(Charsets.UTF_8)
         if (raw.isBlank()) return null
         deserializeFeed(raw)
     }.getOrNull()
 
-    private fun writeDiskCacheAtomically(feed: AppleTodayFeed) {
+    private fun writeDiskCacheAtomically(
+        feed: AppleTodayFeed,
+        storefront: String = activeStorefrontCode(),
+        langCode: String = activeLanguageCode()
+    ) {
         runCatching {
             cacheDir.mkdirs()
-            val target = cacheFile
-            val tmp = File(cacheDir, "${CACHE_FILE_NAME}.tmp")
+            val target = cacheFileFor(storefront, langCode)
+            val tmp = File(cacheDir, "${target.name}.tmp")
             tmp.writeText(serializeFeed(feed), Charsets.UTF_8)
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
@@ -530,6 +781,275 @@ class AppleTodayEditorialSource internal constructor(
         const val GB_TODAY_URL = "https://apps.apple.com/gb/iphone/today"
         const val AU_TODAY_URL = "https://apps.apple.com/au/iphone/today"
         const val CA_TODAY_URL = "https://apps.apple.com/ca/iphone/today"
+
+        fun activeStorefrontCode(): String {
+            return if (RegionManager.mode.value == StoreRegionMode.ACCOUNT_REGION) {
+                RegionManager.effectiveCountryCode().trim().lowercase(Locale.US).ifBlank { "us" }
+            } else {
+                "us"
+            }
+        }
+
+        fun activeLanguageCode(): String {
+            val locale = AppLanguageManager.effectiveLocale()
+            val lang = locale.language.trim().lowercase(Locale.US)
+            return when {
+                lang.isBlank() -> "en"
+                lang == "zh" -> locale.toLanguageTag().lowercase(Locale.US).ifBlank { "zh-cn" }
+                else -> lang
+            }
+        }
+
+        private val RESILIENT_SERIALIZED_DATA_REGEX = Regex(
+            """<script\b[^>]*\bid\s*=\s*["']serialized-server-data["'][^>]*>(.*?)</script>""",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
+
+        private fun extractSerializedDataResilient(html: String): String? {
+            return AppleEditorialSource.extractSerializedServerDataJson(html)
+                ?: RESILIENT_SERIALIZED_DATA_REGEX.find(html)?.groupValues?.getOrNull(1)?.trim()
+                    ?.takeIf { it.startsWith("{") || it.startsWith("[") }
+        }
+
+        private val RESTRICTION_DISCLAIMER_REGEX = Regex(
+            """(some\s+titles\s+may\s+not\s+(?:appear|be\s+available)|app\s+restrictions|age\s+ratings|قيود\s+التطبيقات|التصنيفات\s+العمرية|restrictions\s+d['’]apps|altersfreigaben|restricciones\s+de\s+apps|возрастных\s+ограничений|アプリ制限|年齢制限|uygulama\s+kısıtlamaları|restrições\s+de\s+apps|restrizioni\s+delle\s+app|앱\s+제한)""",
+            RegexOption.IGNORE_CASE
+        )
+
+        private fun isAppleRestrictionDisclaimer(rawText: String, style: String = ""): Boolean {
+            if (style.contains("footnote") || style.contains("disclaimer") || style.contains("legal")) return true
+            if (rawText.isBlank()) return false
+            return RESTRICTION_DISCLAIMER_REGEX.containsMatchIn(rawText)
+        }
+
+        private fun isExclusivePlatformUrl(url: String?): Boolean {
+            if (url.isNullOrBlank()) return false
+            val low = url.lowercase(Locale.US)
+            return low.contains("/mac/") ||
+                low.contains("/tv/") ||
+                low.contains("/watch/") ||
+                low.contains("/vision/") ||
+                low.contains("/arcade")
+        }
+
+        fun parseStoryDetailHtml(html: String, pageUrl: String): TodayStoryDetail? {
+            val json = extractSerializedDataResilient(html) ?: return null
+            val root = runCatching { JsonParser.parseString(json) }.getOrNull() ?: return null
+            val blocks = ArrayList<TodayStoryBlock>()
+            var heroArtworkUrl: String? = null
+            var heroAspectRatio: Float? = null
+
+            fun resolveArtNode(node: JsonObject?, maxLongEdge: Int = 1440): Triple<String, Float, Int>? {
+                if (node == null) return null
+                val template = node.str("template").orEmpty().trim()
+                if (template.isBlank()) return null
+                val w = node.get("width")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it > 0 } ?: 1600
+                val h = node.get("height")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it > 0 } ?: 900
+                val ratio = (w.toFloat() / h.toFloat()).coerceIn(0.45f, 12f)
+                val (targetW, targetH) = if (w >= h) {
+                    val tw = minOf(w, maxLongEdge).coerceAtLeast(720)
+                    tw to (tw / ratio).toInt().coerceAtLeast(48)
+                } else {
+                    val th = minOf(h, maxLongEdge).coerceAtLeast(720)
+                    (th * ratio).toInt().coerceAtLeast(48) to th
+                }
+                val url = AppleEditorialSource.resolveMzStaticUrl(
+                    template = template,
+                    width = targetW,
+                    height = targetH,
+                    crop = node.str("crop").orEmpty().ifBlank { "sr" },
+                    format = "webp"
+                ) ?: return null
+                return Triple(url, ratio, h)
+            }
+
+            fun walk(el: JsonElement?) {
+                if (el == null) return
+                when {
+                    el.isJsonObject -> {
+                        val obj = el.asJsonObject
+                        // Capture higher-res top hero artwork if exposed on story header
+                        if (heroArtworkUrl == null) {
+                            val heroNode = obj.obj("heroMedia")?.array("artworks")?.firstOrNull()?.asObjOrNull()
+                                ?: obj.obj("heroMedia")?.obj("artwork")
+                                ?: obj.obj("heroArtwork")
+                            val resolvedHero = resolveArtNode(heroNode, maxLongEdge = 1920)
+                            if (resolvedHero != null && resolvedHero.second < 3.0f) {
+                                heroArtworkUrl = resolvedHero.first
+                                heroAspectRatio = resolvedHero.second
+                            }
+                        }
+
+                        val shelves = obj.array("shelves")
+                        if (shelves != null) {
+                            for (shEl in shelves) {
+                                runCatching {
+                                    val sh = shEl.asObjOrNull() ?: return@runCatching
+                                    val ct = sh.str("contentType").orEmpty()
+                                    val shTitle = cleanAppleText(sh.str("title"))
+                                    val items = sh.array("items") ?: return@runCatching
+
+                                    if (ct == "horizontalRule") {
+                                        val firstRuleArt = items.firstOrNull()?.asObjOrNull()?.obj("artwork")
+                                        val resolvedRule = resolveArtNode(firstRuleArt, maxLongEdge = 1080)
+                                        if (resolvedRule != null) {
+                                            blocks += TodayStoryBlock.DecorativeDividerBlock(
+                                                imageUrl = resolvedRule.first,
+                                                aspectRatio = resolvedRule.second.coerceAtLeast(3.2f)
+                                            )
+                                        } else {
+                                            blocks += TodayStoryBlock.DividerBlock
+                                        }
+                                        return@runCatching
+                                    }
+
+                                    if (ct == "smallLockup" || ct == "lockup" || ct == "mediumLockup") {
+                                        val lockups = parseLockupList(items).take(12)
+                                        if (lockups.isNotEmpty()) {
+                                            blocks += TodayStoryBlock.AppLockupBlock(rawLockups = lockups)
+                                        }
+                                        return@runCatching
+                                    }
+
+                                    if (shTitle.isNotBlank() && (ct == "paragraph" || ct == "editorialNotes")) {
+                                        blocks += TodayStoryBlock.ParagraphBlock(
+                                            text = AppleCopySanitizer.sanitizeAppleCopy(shTitle),
+                                            isHeading = true
+                                        )
+                                    }
+
+                                    for (itEl in items) {
+                                        runCatching {
+                                            val itObj = itEl.asObjOrNull() ?: return@runCatching
+
+                                            // 1) Embedded VideoBlock (videos[0].videoUrl or video.videoUrl)
+                                            val vidObj = itObj.array("videos")?.firstOrNull()?.asObjOrNull()
+                                                ?: itObj.obj("video")
+                                                ?: itObj.obj("media")?.array("videos")?.firstOrNull()?.asObjOrNull()
+                                                ?: itObj.obj("media")?.obj("video")
+                                            val vidUrl = vidObj?.str("videoUrl")?.trim()
+                                                ?.takeIf { it.startsWith("http", ignoreCase = true) }
+                                            if (vidUrl != null) {
+                                                val previewNode = vidObj.obj("preview")
+                                                    ?: vidObj.obj("artwork")
+                                                    ?: itObj.obj("previewArtwork")
+                                                    ?: itObj.obj("media")?.obj("artwork")
+                                                    ?: itObj.obj("media")?.array("artworks")?.firstOrNull()?.asObjOrNull()
+                                                    ?: itObj.obj("artwork")
+                                                    ?: itObj.obj("image")
+                                                val prevArt = resolveArtNode(previewNode, maxLongEdge = 1440)
+                                                blocks += TodayStoryBlock.VideoBlock(
+                                                    videoUrl = vidUrl,
+                                                    previewImageUrl = prevArt?.first.orEmpty(),
+                                                    aspectRatio = (prevArt?.second ?: (16f / 9f)).coerceIn(0.6f, 2.2f),
+                                                    caption = AppleCopySanitizer.sanitizeAppleCopy(cleanAppleText(itObj.str("caption")))
+                                                )
+                                                return@runCatching
+                                            }
+
+                                            // 2) GalleryRowBlock (artworks array size >= 2)
+                                            val multiArts = itObj.array("artworks") ?: itObj.obj("media")?.array("artworks")
+                                            if (multiArts != null && multiArts.size() >= 2) {
+                                                val urls = multiArts.mapNotNull { a ->
+                                                    resolveArtNode(a.asObjOrNull(), maxLongEdge = 960)?.first
+                                                }.distinct()
+                                                if (urls.size >= 2) {
+                                                    blocks += TodayStoryBlock.GalleryRowBlock(imageUrls = urls)
+                                                    return@runCatching
+                                                }
+                                            }
+
+                                            // 3) QuoteBlock (quote / attribution)
+                                            val quoteText = itObj.str("quote")?.trim().orEmpty()
+                                            if (quoteText.isNotBlank()) {
+                                                blocks += TodayStoryBlock.QuoteBlock(
+                                                    text = AppleCopySanitizer.sanitizeAppleCopy(quoteText),
+                                                    attribution = AppleCopySanitizer.sanitizeAppleCopy(cleanAppleText(itObj.str("attribution")))
+                                                )
+                                                return@runCatching
+                                            }
+
+                                            // 4) Single Artwork or DecorativeDividerBlock
+                                            val artNode = itObj.obj("artwork") ?: itObj.obj("image")
+                                                ?: itObj.obj("media")?.obj("artwork")
+                                                ?: multiArts?.firstOrNull()?.asObjOrNull()
+                                            if (artNode != null && !artNode.str("template").isNullOrBlank()) {
+                                                val resolved = resolveArtNode(artNode, maxLongEdge = 1440)
+                                                if (resolved != null) {
+                                                    val (url, ratio, naturalH) = resolved
+                                                    if (ratio >= 3.2f || naturalH <= 140) {
+                                                        blocks += TodayStoryBlock.DecorativeDividerBlock(
+                                                            imageUrl = url,
+                                                            aspectRatio = ratio
+                                                        )
+                                                    } else {
+                                                        blocks += TodayStoryBlock.ArtworkBlock(
+                                                            imageUrl = url,
+                                                            aspectRatio = ratio.coerceIn(0.6f, 2.4f),
+                                                            caption = AppleCopySanitizer.sanitizeAppleCopy(cleanAppleText(itObj.str("caption")))
+                                                        )
+                                                    }
+                                                    return@runCatching
+                                                }
+                                            }
+
+                                            // 5) Embedded lockups inside item
+                                            val itemLockupsArr = itObj.array("lockups")
+                                            val singleItemLockup = itObj.obj("lockup")
+                                            if (itemLockupsArr != null && itemLockupsArr.size() > 0) {
+                                                val parsedLks = parseLockupList(itemLockupsArr).take(12)
+                                                if (parsedLks.isNotEmpty()) {
+                                                    blocks += TodayStoryBlock.AppLockupBlock(rawLockups = parsedLks)
+                                                    return@runCatching
+                                                }
+                                            } else if (singleItemLockup != null) {
+                                                val arr = JsonArray().apply { add(singleItemLockup) }
+                                                val parsedLks = parseLockupList(arr)
+                                                if (parsedLks.isNotEmpty()) {
+                                                    blocks += TodayStoryBlock.AppLockupBlock(rawLockups = parsedLks)
+                                                    return@runCatching
+                                                }
+                                            }
+
+                                            // 6) Paragraph / text / body / description / eventDates
+                                            val rawText = itObj.str("text")
+                                                ?: itObj.str("body")
+                                                ?: itObj.str("description")
+                                                ?: itObj.str("editorialNotes")
+                                                ?: itObj.str("formattedDates")
+                                            if (!rawText.isNullOrBlank()) {
+                                                val style = itObj.str("style").orEmpty().lowercase(Locale.US)
+                                                if (!isAppleRestrictionDisclaimer(rawText, style)) {
+                                                    blocks += TodayStoryBlock.ParagraphBlock(
+                                                        text = AppleCopySanitizer.sanitizeAppleCopy(rawText.trim()),
+                                                        isHeading = style.contains("header") || style.contains("title"),
+                                                        isSubheading = style.contains("subhead")
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for ((_, value) in obj.entrySet()) {
+                            walk(value)
+                        }
+                    }
+                    el.isJsonArray -> {
+                        for (child in el.asJsonArray) walk(child)
+                    }
+                }
+            }
+
+            walk(root)
+            return TodayStoryDetail(
+                pageUrl = pageUrl,
+                heroArtworkUrl = heroArtworkUrl,
+                heroAspectRatio = heroAspectRatio,
+                blocks = blocks
+            )
+        }
 
         val STOREFRONT_URLS: List<String> = listOf(
             US_TODAY_URL,
@@ -564,7 +1084,7 @@ class AppleTodayEditorialSource internal constructor(
             html: String,
             fetchedAtMs: Long = System.currentTimeMillis()
         ): AppleTodayFeed {
-            val json = AppleEditorialSource.extractSerializedServerDataJson(html)
+            val json = extractSerializedDataResilient(html)
                 ?: return AppleTodayFeed(fetchedAtMs = fetchedAtMs)
             return parseSerializedServerData(json, fetchedAtMs)
         }
@@ -604,9 +1124,16 @@ class AppleTodayEditorialSource internal constructor(
                     val shelf = shelfElem.asObjOrNull() ?: continue
                     val contentType = shelf.str("contentType")
                     val items = shelf.array("items") ?: continue
-                    when (contentType) {
-                        "todayCard" -> {
-                            parseTodayShelf(items, cards, stories, seenCardKeys, seenStoryKeys)
+                    val isCardLikeShelf = contentType == "todayCard" || items.any { el ->
+                        val o = el.asObjOrNull() ?: return@any false
+                        (o.obj("media") != null || o.obj("heroMedia") != null) &&
+                            (!o.str("title").isNullOrBlank() || !o.str("heading").isNullOrBlank() || o.obj("overlay") != null)
+                    }
+                    when {
+                        isCardLikeShelf -> {
+                            if (contentType == "todayCard") {
+                                parseTodayShelf(items, cards, stories, seenCardKeys, seenStoryKeys)
+                            }
                             val rawShelfTitle = cleanAppleText(shelf.str("title"))
                                 .ifBlank { cleanAppleText(shelf.obj("header")?.str("title")) }
                             val rawShelfSub = cleanAppleText(shelf.str("subtitle"))
@@ -621,8 +1148,8 @@ class AppleTodayEditorialSource internal constructor(
                                 )
                             }
                         }
-                        "editorialCard" -> parseEditorialShelf(items, cards, stories, seenCardKeys, seenStoryKeys)
-                        "appPromotion" -> parsePromotionShelf(items, cards, seenCardKeys)
+                        contentType == "editorialCard" -> parseEditorialShelf(items, cards, stories, seenCardKeys, seenStoryKeys)
+                        contentType == "appPromotion" -> parsePromotionShelf(items, cards, seenCardKeys)
                     }
                 }
             }
@@ -841,335 +1368,382 @@ class AppleTodayEditorialSource internal constructor(
             )
         }
 
+        private fun extractStoryPageUrl(item: JsonObject): String? {
+            val clickAction = item.obj("clickAction") ?: return null
+            val pageUrl = clickAction.str("pageUrl")?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+            if (pageUrl != null) return pageUrl
+            val url = clickAction.str("url")?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+            if (url != null && (url.contains("/story/", ignoreCase = true) ||
+                    url.contains("/event/", ignoreCase = true) ||
+                    url.contains("/id", ignoreCase = true))
+            ) {
+                return url
+            }
+            return null
+        }
+
         private fun parseTodayShelfCardsRaw(items: JsonArray): List<AppleTodayShelfCardRaw> {
             val out = ArrayList<AppleTodayShelfCardRaw>(items.size())
             for (elem in items) {
                 val item = elem.asObjOrNull() ?: continue
-                val overlay = item.obj("overlay")
-                val style = cleanAppleText(item.str("style")).ifBlank { "dark" }.lowercase(Locale.US)
-                val rawHeading = cleanAppleText(item.str("heading"))
-                    .ifBlank { cleanAppleText(item.str("caption")) }
-                    .ifBlank { cleanAppleText(overlay?.str("heading")) }
-                val rawTitleRawHtml = item.str("title").orEmpty()
-                    .ifBlank { overlay?.str("title").orEmpty() }
-                    .trim()
-                val rawTitle = cleanAppleText(rawTitleRawHtml)
-                val rawSubtitle = cleanAppleText(item.str("inlineDescription"))
-                    .ifBlank { cleanAppleText(item.str("subtitle")) }
-                    .ifBlank { cleanAppleText(overlay?.str("subtitle")) }
-
-                val media = item.obj("media") ?: item.obj("heroMedia")
-                val mediaKind = cleanAppleText(media?.str("kind"))
-                val mediaDollarKind = cleanAppleText(media?.str("\$kind"))
-                val overlayDollarKind = cleanAppleText(overlay?.str("\$kind"))
-
-                // Extract optional HLS video URL + preview artwork fallback for video-backed cards.
-                val firstVideoObj = media?.array("videos")?.firstOrNull()?.asObjOrNull()
-                    ?: media?.obj("video")
-                val extractedVideoUrl = firstVideoObj?.str("videoUrl")
-                    ?.trim()
-                    ?.takeIf { it.startsWith("http", ignoreCase = true) }
-                val videoPreviewArtworkNode = firstVideoObj?.obj("preview")
-
-                // 1) MultiAppList (TodayCardMediaList) — does NOT require poster artwork
-                if (mediaKind.equals("list", ignoreCase = true) ||
-                    mediaDollarKind.equals("TodayCardMediaList", ignoreCase = true)
-                ) {
-                    if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
-                        continue
-                    }
-                    val rawLockups = media?.array("lockups") ?: overlay?.array("lockups") ?: item.array("lockups")
-                    val parsedLockups = parseLockupList(rawLockups).take(12)
-                    if (parsedLockups.size < 3) continue
-                    val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
-                    if (cleanTitle.isBlank()) continue
-                    val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
-                    out += AppleTodayShelfCardRaw(
-                        kind = AppleTodayCardKind.MULTI_APP_LIST,
-                        style = style,
-                        heading = cleanHeading,
-                        title = cleanTitle,
-                        subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
-                        artworkBgColorArgb = parseRgbColorArgb(media?.obj("tintColor")),
-                        lockups = parsedLockups
-                    )
-                    continue
+                runCatching {
+                    parseSingleTodayShelfCardRaw(item)?.let { out += it }
                 }
+            }
+            return out
+        }
 
-                // 2) IconRiverChart (TodayCardMediaRiver) — does NOT require poster artwork
-                if (mediaKind.equals("river", ignoreCase = true) ||
-                    mediaDollarKind.equals("TodayCardMediaRiver", ignoreCase = true)
-                ) {
-                    if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
-                        continue
-                    }
-                    val rawLockups = media?.array("lockups") ?: overlay?.array("lockups") ?: item.array("lockups")
-                    val parsedLockups = parseLockupList(rawLockups).take(20)
-                    if (parsedLockups.size < 6) continue
-                    val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
-                    if (cleanTitle.isBlank()) continue
-                    val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
-                        .ifBlank { "CHARTS" }
-                    out += AppleTodayShelfCardRaw(
-                        kind = AppleTodayCardKind.ICON_RIVER_CHART,
-                        style = style,
-                        heading = cleanHeading,
-                        title = cleanTitle,
-                        subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
-                        artworkBgColorArgb = parseRgbColorArgb(media?.obj("tintColor")),
-                        lockups = parsedLockups
-                    )
-                    continue
+        private fun parseSingleTodayShelfCardRaw(item: JsonObject): AppleTodayShelfCardRaw? {
+            val overlay = item.obj("overlay")
+            val storyPageUrl = extractStoryPageUrl(item)
+            if (isExclusivePlatformUrl(storyPageUrl)) return null
+            val style = cleanAppleText(item.str("style")).ifBlank { "dark" }.lowercase(Locale.US)
+            val rawHeading = cleanAppleText(item.str("heading"))
+                .ifBlank { cleanAppleText(item.str("caption")) }
+                .ifBlank { cleanAppleText(overlay?.str("heading")) }
+            val rawTitleRawHtml = item.str("title").orEmpty()
+                .ifBlank { overlay?.str("title").orEmpty() }
+                .trim()
+            val rawTitle = cleanAppleText(rawTitleRawHtml)
+            val rawSubtitle = cleanAppleText(item.str("inlineDescription"))
+                .ifBlank { cleanAppleText(item.str("subtitle")) }
+                .ifBlank { cleanAppleText(overlay?.str("subtitle")) }
+
+            val media = item.obj("media") ?: item.obj("heroMedia")
+            val mediaKind = cleanAppleText(media?.str("kind"))
+            val mediaDollarKind = cleanAppleText(media?.str("\$kind"))
+            val overlayDollarKind = cleanAppleText(overlay?.str("\$kind"))
+
+            // Extract optional HLS video URL + preview artwork fallback for video-backed cards.
+            val firstVideoObj = media?.array("videos")?.firstOrNull()?.asObjOrNull()
+                ?: media?.obj("video")
+            val extractedVideoUrl = firstVideoObj?.str("videoUrl")
+                ?.trim()
+                ?.takeIf { it.startsWith("http", ignoreCase = true) }
+            val videoPreviewArtworkNode = firstVideoObj?.obj("preview")
+
+            // 1) MultiAppList (TodayCardMediaList) — does NOT require poster artwork
+            if (mediaKind.equals("list", ignoreCase = true) ||
+                mediaDollarKind.equals("TodayCardMediaList", ignoreCase = true)
+            ) {
+                if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
+                    return null
                 }
+                val rawLockups = media?.array("lockups") ?: overlay?.array("lockups") ?: item.array("lockups")
+                val parsedLockups = parseLockupList(rawLockups).take(16)
+                if (parsedLockups.size < 3) return null
+                val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
+                if (cleanTitle.isBlank()) return null
+                val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
+                return AppleTodayShelfCardRaw(
+                    kind = AppleTodayCardKind.MULTI_APP_LIST,
+                    style = style,
+                    heading = cleanHeading,
+                    title = cleanTitle,
+                    subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
+                    artworkBgColorArgb = parseRgbColorArgb(media?.obj("tintColor")),
+                    storyPageUrl = storyPageUrl,
+                    lockups = parsedLockups
+                )
+            }
 
-                // 3) StreamingPosterRiver (TodayCardMediaMediaRiver — e.g. Peacock/Crunchyroll/Criterion)
-                if (mediaKind.equals("mediaRiver", ignoreCase = true) ||
-                    mediaDollarKind.equals("TodayCardMediaMediaRiver", ignoreCase = true)
-                ) {
-                    val lockup = overlay?.obj("lockup") ?: item.obj("lockup") ?: continue
-                    val offerType = cleanAppleText(lockup.obj("offerDisplayProperties")?.str("offerType"))
-                    val genres = extractGenres(lockup)
-                    val appName = cleanAppleText(lockup.str("title"))
-                    val developerName = cleanAppleText(lockup.str("developerName"))
-                    val iosBundleId = cleanAppleText(lockup.str("bundleId"))
-                    val lockupSubtitle = cleanAppleText(lockup.str("subtitle"))
-                    if (appName.isBlank()) continue
-                    if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(
-                            offerType = offerType,
-                            genres = genres,
-                            appName, developerName, lockupSubtitle, rawHeading, rawTitle, rawSubtitle
-                        )
-                    ) {
-                        continue
-                    }
-                    val posterUrls = media?.array("artworks")
-                        ?.mapNotNull { el ->
-                            val node = el.asObjOrNull() ?: return@mapNotNull null
-                            val template = node.str("template").orEmpty().trim()
-                            if (template.isBlank()) return@mapNotNull null
-                            val w = node.get("width")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it > 0 } ?: 600
-                            val h = node.get("height")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it > 0 } ?: 900
-                            val targetW = 480
-                            val targetH = ((targetW.toFloat() * h.toFloat()) / w.toFloat()).toInt().coerceIn(270, 720)
-                            AppleEditorialSource.resolveMzStaticUrl(
-                                template = template,
-                                width = targetW,
-                                height = targetH,
-                                crop = node.str("crop").orEmpty().ifBlank { "sr" },
-                                format = "webp"
-                            )
-                        }
-                        ?.distinct()
-                        ?.take(16)
-                        .orEmpty()
-                    if (posterUrls.size < 4) continue
-                    val bgColor = parseRgbColorArgb(media?.obj("tintColor"))
-                        ?: parseRgbColorArgb(media?.array("artworks")?.firstOrNull()?.asObjOrNull()?.obj("backgroundColor"))
-                    out += AppleTodayShelfCardRaw(
-                        kind = AppleTodayCardKind.STREAMING_POSTER_RIVER,
-                        style = style,
-                        heading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US),
-                        title = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle).ifBlank { appName },
-                        subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
-                        artworkUrl = posterUrls.first(),
-                        artworkBgColorArgb = bgColor,
-                        posterArtworks = posterUrls,
-                        lockups = listOf(
-                            AppleTodayStoryLockup(
-                                appName = appName,
-                                developerName = developerName,
-                                iosBundleId = iosBundleId,
-                                isGameHint = false,
-                                explicitGenreKind = classifyGenreKind(genres)
-                            )
-                        )
-                    )
-                    continue
+            // 2) IconRiverChart (TodayCardMediaRiver) — does NOT require poster artwork
+            if (mediaKind.equals("river", ignoreCase = true) ||
+                mediaDollarKind.equals("TodayCardMediaRiver", ignoreCase = true)
+            ) {
+                if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
+                    return null
                 }
+                val rawLockups = media?.array("lockups") ?: overlay?.array("lockups") ?: item.array("lockups")
+                val parsedLockups = parseLockupList(rawLockups).take(20)
+                if (parsedLockups.size < 6) return null
+                val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
+                if (cleanTitle.isBlank()) return null
+                val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
+                    .ifBlank { "CHARTS" }
+                return AppleTodayShelfCardRaw(
+                    kind = AppleTodayCardKind.ICON_RIVER_CHART,
+                    style = style,
+                    heading = cleanHeading,
+                    title = cleanTitle,
+                    subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
+                    artworkBgColorArgb = parseRgbColorArgb(media?.obj("tintColor")),
+                    storyPageUrl = storyPageUrl,
+                    lockups = parsedLockups
+                )
+            }
 
-                // 4) EditorialMultiAppHero (TodayCardLockupListOverlay — e.g. "The Year AI Dominated the Charts")
-                val overlayLockupsArray = overlay?.array("lockups")
-                if (overlayDollarKind.equals("TodayCardLockupListOverlay", ignoreCase = true) ||
-                    (overlayLockupsArray != null && overlayLockupsArray.size() >= 2 && overlay?.obj("lockup") == null)
-                ) {
-                    if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
-                        continue
-                    }
-                    val staticArtworkNode = media?.array("artworks")?.firstOrNull()?.asObjOrNull()
-                        ?: media?.obj("artwork")
-                        ?: item.obj("artwork")
-                        ?: videoPreviewArtworkNode
-                    val artworkUrl = resolveTodayPosterUrl(staticArtworkNode) ?: continue
-                    val parsedLockups = parseLockupList(overlayLockupsArray).take(10)
-                    if (parsedLockups.size < 2) continue
-                    val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
-                    if (cleanTitle.isBlank()) continue
-                    val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
-                        .ifBlank { "FROM THE EDITORS" }
-                    val bgColor = parseRgbColorArgb(staticArtworkNode?.obj("backgroundColor"))
-                        ?: parseRgbColorArgb(videoPreviewArtworkNode?.obj("backgroundColor"))
-                        ?: parseRgbColorArgb(media?.obj("tintColor"))
-                    out += AppleTodayShelfCardRaw(
-                        kind = AppleTodayCardKind.EDITORIAL_MULTI_APP_HERO,
-                        style = style,
-                        heading = cleanHeading,
-                        title = cleanTitle,
-                        subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
-                        artworkUrl = artworkUrl,
-                        artworkBgColorArgb = bgColor,
-                        videoUrl = extractedVideoUrl,
-                        lockups = parsedLockups
-                    )
-                    continue
-                }
-
-                // 5) SingleArtwork / AppEvent / BrandedSingleApp — supports static artwork OR videos[0].preview + HLS videoUrl
-                val staticArtworkNode = media?.array("artworks")?.firstOrNull()?.asObjOrNull()
-                    ?: media?.obj("artwork")
-                    ?: item.obj("artwork")
-                    ?: videoPreviewArtworkNode
-                val artworkUrl = resolveTodayPosterUrl(staticArtworkNode) ?: continue
-                val artworkBgColorArgb = parseRgbColorArgb(staticArtworkNode?.obj("backgroundColor"))
-                    ?: parseRgbColorArgb(videoPreviewArtworkNode?.obj("backgroundColor"))
-                    ?: parseRgbColorArgb(media?.obj("tintColor"))
-
-                val lockup = overlay?.obj("lockup") ?: item.obj("lockup") ?: continue
+            // 3) StreamingPosterRiver (TodayCardMediaMediaRiver — e.g. Peacock/Crunchyroll/Criterion)
+            val mediaArtworksArr = media?.array("artworks")
+            val singleLockupNode = overlay?.obj("lockup") ?: item.obj("lockup")
+            if (mediaKind.equals("mediaRiver", ignoreCase = true) ||
+                mediaDollarKind.equals("TodayCardMediaMediaRiver", ignoreCase = true) ||
+                (mediaArtworksArr != null && mediaArtworksArr.size() >= 4 && singleLockupNode != null)
+            ) {
+                val lockup = singleLockupNode ?: return null
                 val offerType = cleanAppleText(lockup.obj("offerDisplayProperties")?.str("offerType"))
                 val genres = extractGenres(lockup)
                 val appName = cleanAppleText(lockup.str("title"))
                 val developerName = cleanAppleText(lockup.str("developerName"))
                 val iosBundleId = cleanAppleText(lockup.str("bundleId"))
                 val lockupSubtitle = cleanAppleText(lockup.str("subtitle"))
-                if (appName.isBlank()) continue
-
+                if (appName.isBlank()) return null
                 if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(
                         offerType = offerType,
                         genres = genres,
                         appName, developerName, lockupSubtitle, rawHeading, rawTitle, rawSubtitle
                     )
                 ) {
-                    continue
+                    return null
                 }
-                val genreKind = classifyGenreKind(genres)
-                val isGameHint = genreKind == AppleTodayGenreKind.GAME ||
-                    rawTitle.equals("GAME OF THE DAY", ignoreCase = true) ||
-                    rawHeading.equals("GAME OF THE DAY", ignoreCase = true) ||
-                    AppleEditorialSource.isLikelyGame(
-                        appName = appName,
-                        developerName = developerName,
-                        lockupSubtitle = lockupSubtitle,
-                        caption = rawHeading,
-                        headline = "$rawTitle $rawSubtitle",
-                        genres = genres
-                    )
-                if (AppleCopySanitizer.isKnownIosOrConsoleExclusiveTitle(
-                        isGameHint = isGameHint,
-                        appName, rawTitle, rawHeading, rawSubtitle
-                    )
-                ) {
-                    continue
-                }
-                val effectiveGenreKind = if (genreKind == AppleTodayGenreKind.UNKNOWN && rawTitle.equals("GAME OF THE DAY", true)) {
-                    AppleTodayGenreKind.GAME
-                } else {
-                    genreKind
-                }
-
-                val isDayPick = (media?.get("otdTextStyle")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) ||
-                    rawTitle.equals("APP OF THE DAY", ignoreCase = true) ||
-                    rawTitle.equals("GAME OF THE DAY", ignoreCase = true)
-                val isAppEvent = mediaKind.equals("appEvent", ignoreCase = true) ||
-                    mediaDollarKind.equals("TodayCardMediaAppEvent", ignoreCase = true)
-                val rawEventBadge = cleanAppleText(media?.str("appEventBadgeKind"))
-                    .takeIf { it.isNotBlank() }
-                    ?.let { kind ->
-                        when (kind.lowercase(Locale.US)) {
-                            "happening" -> "HAPPENING NOW"
-                            "available" -> "NOW AVAILABLE"
-                            "upcoming" -> "COMING SOON"
-                            "live", "liveevent" -> "LIVE EVENT"
-                            "majorupdate" -> "MAJOR UPDATE"
-                            "challenge" -> "CHALLENGE"
-                            "competition" -> "COMPETITION"
-                            "newseason" -> "NEW SEASON"
-                            "premiere" -> "PREMIERE"
-                            "specialevent" -> "SPECIAL EVENT"
-                            else -> ""
-                        }
-                    }.orEmpty()
-
-                val formattedDayPickTitle = if (isDayPick) {
-                    val withBreaks = HTML_BR_REGEX.replace(rawTitleRawHtml, "\n")
-                        .replace('\u00A0', ' ')
-                        .lines()
-                        .map { it.trim() }
-                        .filter { it.isNotEmpty() }
-                        .joinToString("\n")
-                        .uppercase(Locale.US)
-                    when {
-                        withBreaks.contains("\n") -> withBreaks
-                        rawTitle.equals("GAME OF THE DAY", ignoreCase = true) -> "GAME\nOF THE\nDAY"
-                        rawTitle.equals("APP OF THE DAY", ignoreCase = true) -> "APP\nOF THE\nDAY"
-                        else -> rawTitle.uppercase(Locale.US)
+                val posterUrls = mediaArtworksArr
+                    ?.mapNotNull { el ->
+                        val node = el.asObjOrNull() ?: return@mapNotNull null
+                        val template = node.str("template").orEmpty().trim()
+                        if (template.isBlank()) return@mapNotNull null
+                        val w = node.get("width")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it > 0 } ?: 600
+                        val h = node.get("height")?.takeIf { it.isJsonPrimitive }?.asInt?.takeIf { it > 0 } ?: 900
+                        val targetW = 480
+                        val targetH = ((targetW.toFloat() * h.toFloat()) / w.toFloat()).toInt().coerceIn(270, 720)
+                        AppleEditorialSource.resolveMzStaticUrl(
+                            template = template,
+                            width = targetW,
+                            height = targetH,
+                            crop = node.str("crop").orEmpty().ifBlank { "sr" },
+                            format = "webp"
+                        )
                     }
-                } else {
-                    ""
-                }
-
-                val cleanHeading = when {
-                    isDayPick -> ""
-                    rawHeading.isNotBlank() -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
-                    isAppEvent -> rawEventBadge.ifBlank { "HAPPENING NOW" }
-                    else -> if (isGameHint) "GAMES WE LOVE" else "FEATURED"
-                }
-                val cleanTitle = when {
-                    isDayPick -> formattedDayPickTitle
-                    rawTitle.isNotBlank() -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
-                    else -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle.ifBlank { appName })
-                }
-                val cleanSubtitle = when {
-                    isDayPick -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle)
-                    else -> AppleCopySanitizer.sanitizeTodayShelfCopy(
-                        rawSubtitle.takeIf { it.isNotBlank() && !it.equals(cleanTitle, ignoreCase = true) }
-                            ?: lockupSubtitle.takeIf { it.isNotBlank() && !it.equals(cleanTitle, ignoreCase = true) }
-                            ?: ""
-                    )
-                }
-
-                // Separate eventStatusBadge ONLY when genuine from appEventBadgeKind AND distinct from heading.
-                val eventStatusBadge = if (
-                    isAppEvent &&
-                    rawEventBadge.isNotBlank() &&
-                    !rawEventBadge.equals(cleanHeading, ignoreCase = true)
-                ) {
-                    rawEventBadge
-                } else {
-                    ""
-                }
-
-                out += AppleTodayShelfCardRaw(
-                    kind = AppleTodayCardKind.SINGLE_ARTWORK,
+                    ?.distinct()
+                    ?.take(16)
+                    .orEmpty()
+                if (posterUrls.size < 4) return null
+                val bgColor = parseRgbColorArgb(media?.obj("tintColor"))
+                    ?: parseRgbColorArgb(mediaArtworksArr?.firstOrNull()?.asObjOrNull()?.obj("backgroundColor"))
+                return AppleTodayShelfCardRaw(
+                    kind = AppleTodayCardKind.STREAMING_POSTER_RIVER,
                     style = style,
-                    heading = cleanHeading,
-                    title = cleanTitle,
-                    subtitle = cleanSubtitle,
-                    eventStatusBadge = eventStatusBadge,
-                    artworkUrl = artworkUrl,
-                    artworkBgColorArgb = artworkBgColorArgb,
-                    videoUrl = extractedVideoUrl,
-                    isDayPick = isDayPick,
+                    heading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US),
+                    title = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle).ifBlank { appName },
+                    subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
+                    artworkUrl = posterUrls.first(),
+                    artworkBgColorArgb = bgColor,
+                    posterArtworks = posterUrls,
+                    storyPageUrl = storyPageUrl,
                     lockups = listOf(
                         AppleTodayStoryLockup(
                             appName = appName,
                             developerName = developerName,
                             iosBundleId = iosBundleId,
-                            isGameHint = isGameHint,
-                            explicitGenreKind = effectiveGenreKind
+                            isGameHint = false,
+                            explicitGenreKind = classifyGenreKind(genres)
                         )
                     )
                 )
             }
-            return out
+
+            // 4) EditorialMultiAppHero (TodayCardLockupListOverlay — e.g. "The Year AI Dominated the Charts")
+            val multiLockupsArray = overlay?.array("lockups") ?: media?.array("lockups") ?: item.array("lockups")
+            val staticArtworkNode = mediaArtworksArr?.firstOrNull()?.asObjOrNull()
+                ?: media?.obj("artwork")
+                ?: item.obj("artwork")
+                ?: videoPreviewArtworkNode
+            val resolvedArtworkUrl = resolveTodayPosterUrl(staticArtworkNode)
+
+            if (overlayDollarKind.equals("TodayCardLockupListOverlay", ignoreCase = true) ||
+                (multiLockupsArray != null && multiLockupsArray.size() >= 2 && singleLockupNode == null && resolvedArtworkUrl != null)
+            ) {
+                if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
+                    return null
+                }
+                val artworkUrl = resolvedArtworkUrl ?: return null
+                val parsedLockups = parseLockupList(multiLockupsArray).take(10)
+                if (parsedLockups.size < 2) return null
+                val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
+                if (cleanTitle.isBlank()) return null
+                val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
+                    .ifBlank { "FROM THE EDITORS" }
+                val bgColor = parseRgbColorArgb(staticArtworkNode?.obj("backgroundColor"))
+                    ?: parseRgbColorArgb(videoPreviewArtworkNode?.obj("backgroundColor"))
+                    ?: parseRgbColorArgb(media?.obj("tintColor"))
+                return AppleTodayShelfCardRaw(
+                    kind = AppleTodayCardKind.EDITORIAL_MULTI_APP_HERO,
+                    style = style,
+                    heading = cleanHeading,
+                    title = cleanTitle,
+                    subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
+                    artworkUrl = artworkUrl,
+                    artworkBgColorArgb = bgColor,
+                    videoUrl = extractedVideoUrl,
+                    storyPageUrl = storyPageUrl,
+                    lockups = parsedLockups
+                )
+            }
+
+            // Structural duck-typing fallback for future unknown cards with NO artwork/video but multiple lockups
+            if (resolvedArtworkUrl == null && multiLockupsArray != null && multiLockupsArray.size() >= 2) {
+                if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(texts = arrayOf(rawHeading, rawTitle, rawSubtitle))) {
+                    return null
+                }
+                val parsedLockups = parseLockupList(multiLockupsArray).take(20)
+                val cleanTitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
+                if (cleanTitle.isBlank() || parsedLockups.size < 2) return null
+                val cleanHeading = AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
+                val kind = if (parsedLockups.size >= 8) AppleTodayCardKind.ICON_RIVER_CHART else AppleTodayCardKind.MULTI_APP_LIST
+                return AppleTodayShelfCardRaw(
+                    kind = kind,
+                    style = style,
+                    heading = cleanHeading,
+                    title = cleanTitle,
+                    subtitle = AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle),
+                    artworkBgColorArgb = parseRgbColorArgb(media?.obj("tintColor")),
+                    storyPageUrl = storyPageUrl,
+                    lockups = if (kind == AppleTodayCardKind.MULTI_APP_LIST) parsedLockups.take(16) else parsedLockups
+                )
+            }
+
+            // 5) SingleArtwork / AppEvent / BrandedSingleApp — supports static artwork OR videos[0].preview + HLS videoUrl
+            val artworkUrl = resolvedArtworkUrl ?: return null
+            val artworkBgColorArgb = parseRgbColorArgb(staticArtworkNode?.obj("backgroundColor"))
+                ?: parseRgbColorArgb(videoPreviewArtworkNode?.obj("backgroundColor"))
+                ?: parseRgbColorArgb(media?.obj("tintColor"))
+
+            val lockup = singleLockupNode ?: return null
+            val offerType = cleanAppleText(lockup.obj("offerDisplayProperties")?.str("offerType"))
+            val genres = extractGenres(lockup)
+            val appName = cleanAppleText(lockup.str("title"))
+            val developerName = cleanAppleText(lockup.str("developerName"))
+            val iosBundleId = cleanAppleText(lockup.str("bundleId"))
+            val lockupSubtitle = cleanAppleText(lockup.str("subtitle"))
+            if (appName.isBlank()) return null
+
+            if (AppleCopySanitizer.isAppleHardwareOrArcadeExclusive(
+                    offerType = offerType,
+                    genres = genres,
+                    appName, developerName, lockupSubtitle, rawHeading, rawTitle, rawSubtitle
+                )
+            ) {
+                return null
+            }
+            val genreKind = classifyGenreKind(genres)
+            val isGameHint = genreKind == AppleTodayGenreKind.GAME ||
+                rawTitle.equals("GAME OF THE DAY", ignoreCase = true) ||
+                rawHeading.equals("GAME OF THE DAY", ignoreCase = true) ||
+                AppleEditorialSource.isLikelyGame(
+                    appName = appName,
+                    developerName = developerName,
+                    lockupSubtitle = lockupSubtitle,
+                    caption = rawHeading,
+                    headline = "$rawTitle $rawSubtitle",
+                    genres = genres
+                )
+            if (AppleCopySanitizer.isKnownIosOrConsoleExclusiveTitle(
+                    isGameHint = isGameHint,
+                    appName, rawTitle, rawHeading, rawSubtitle
+                )
+            ) {
+                return null
+            }
+            val effectiveGenreKind = if (genreKind == AppleTodayGenreKind.UNKNOWN && rawTitle.equals("GAME OF THE DAY", true)) {
+                AppleTodayGenreKind.GAME
+            } else {
+                genreKind
+            }
+
+            val isDayPick = (media?.get("otdTextStyle")?.takeIf { it.isJsonPrimitive }?.asBoolean == true) ||
+                rawTitle.equals("APP OF THE DAY", ignoreCase = true) ||
+                rawTitle.equals("GAME OF THE DAY", ignoreCase = true)
+            val isAppEvent = mediaKind.equals("appEvent", ignoreCase = true) ||
+                mediaDollarKind.equals("TodayCardMediaAppEvent", ignoreCase = true)
+            val rawEventBadge = cleanAppleText(media?.str("appEventBadgeKind"))
+                .takeIf { it.isNotBlank() }
+                ?.let { kind ->
+                    when (kind.lowercase(Locale.US)) {
+                        "happening" -> "HAPPENING NOW"
+                        "available" -> "NOW AVAILABLE"
+                        "upcoming" -> "COMING SOON"
+                        "live", "liveevent" -> "LIVE EVENT"
+                        "majorupdate" -> "MAJOR UPDATE"
+                        "challenge" -> "CHALLENGE"
+                        "competition" -> "COMPETITION"
+                        "newseason" -> "NEW SEASON"
+                        "premiere" -> "PREMIERE"
+                        "specialevent" -> "SPECIAL EVENT"
+                        else -> ""
+                    }
+                }.orEmpty()
+
+            val formattedDayPickTitle = if (isDayPick) {
+                val withBreaks = HTML_BR_REGEX.replace(rawTitleRawHtml, "\n")
+                    .replace('\u00A0', ' ')
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .joinToString("\n")
+                    .uppercase(Locale.US)
+                val baseTitle = when {
+                    withBreaks.contains("\n") -> withBreaks
+                    rawTitle.equals("GAME OF THE DAY", ignoreCase = true) -> "GAME\nOF THE\nDAY"
+                    rawTitle.equals("APP OF THE DAY", ignoreCase = true) -> "APP\nOF THE\nDAY"
+                    else -> rawTitle.uppercase(Locale.US)
+                }
+                AppleCopySanitizer.localizeTodayStructuralCopyIfArabic(baseTitle)
+            } else {
+                ""
+            }
+
+            val cleanHeading = when {
+                isDayPick -> ""
+                rawHeading.isNotBlank() -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawHeading).uppercase(Locale.US)
+                isAppEvent -> rawEventBadge
+                else -> ""
+            }
+            val cleanTitle = when {
+                isDayPick -> formattedDayPickTitle
+                rawTitle.isNotBlank() -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawTitle)
+                else -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle.ifBlank { appName })
+            }
+            val cleanSubtitle = when {
+                isDayPick -> AppleCopySanitizer.sanitizeTodayShelfCopy(rawSubtitle)
+                else -> AppleCopySanitizer.sanitizeTodayShelfCopy(
+                    rawSubtitle.takeIf { it.isNotBlank() && !it.equals(cleanTitle, ignoreCase = true) }
+                        ?: lockupSubtitle.takeIf { it.isNotBlank() && !it.equals(cleanTitle, ignoreCase = true) }
+                        ?: ""
+                )
+            }
+
+            // Separate eventStatusBadge ONLY when genuine from appEventBadgeKind AND distinct from heading.
+            val eventStatusBadge = if (
+                isAppEvent &&
+                rawEventBadge.isNotBlank() &&
+                !rawEventBadge.equals(cleanHeading, ignoreCase = true)
+            ) {
+                AppleCopySanitizer.localizeTodayStructuralCopyIfArabic(rawEventBadge)
+            } else {
+                ""
+            }
+
+            return AppleTodayShelfCardRaw(
+                kind = AppleTodayCardKind.SINGLE_ARTWORK,
+                style = style,
+                heading = cleanHeading,
+                title = cleanTitle,
+                subtitle = cleanSubtitle,
+                eventStatusBadge = eventStatusBadge,
+                artworkUrl = artworkUrl,
+                artworkBgColorArgb = artworkBgColorArgb,
+                videoUrl = extractedVideoUrl,
+                isDayPick = isDayPick,
+                storyPageUrl = storyPageUrl,
+                lockups = listOf(
+                    AppleTodayStoryLockup(
+                        appName = appName,
+                        developerName = developerName,
+                        iosBundleId = iosBundleId,
+                        isGameHint = isGameHint,
+                        explicitGenreKind = effectiveGenreKind
+                    )
+                )
+            )
         }
 
         private fun parseTodayShelf(
@@ -1505,10 +2079,18 @@ class AppleTodayEditorialSource internal constructor(
 
         internal fun resolveTodayPosterUrl(artworkNode: JsonObject?): String? {
             val template = artworkNode?.str("template") ?: return null
+            val nativeW = artworkNode.intOrNull("width")?.takeIf { it > 0 } ?: 1920
+            val nativeH = artworkNode.intOrNull("height")?.takeIf { it > 0 } ?: 1080
+            val ratio = (nativeW.toFloat() / nativeH.toFloat()).coerceIn(0.6f, 2.2f)
+            val (targetW, targetH) = if (nativeW >= nativeH) {
+                1920 to (1920f / ratio).toInt().coerceIn(720, 1920)
+            } else {
+                (1920f * ratio).toInt().coerceIn(720, 1920) to 1920
+            }
             return AppleEditorialSource.resolveMzStaticUrl(
                 template = template,
-                width = 1280,
-                height = 720,
+                width = targetW,
+                height = targetH,
                 crop = "sr",
                 format = "webp"
             )
@@ -2127,10 +2709,21 @@ class TodayCrossMatchResolver internal constructor(
 
                 netSemaphore.withPermit {
                     val finished = withTimeoutOrNull(PER_ITEM_TIMEOUT_MS) {
-                        if (iosBundleId.contains('.')) {
-                            val directRes = runCatching { lookupPackage(iosBundleId) }
-                            if (directRes.isSuccess) anyNetworkSuccess = true
-                            val directApp = directRes.getOrNull()
+                        val aliasedPkg = IOS_TO_ANDROID_PACKAGE_ALIASES[iosBundleId]
+                        if (aliasedPkg != null) {
+                            val aliasRes = runCatching { lookupPackage(aliasedPkg) }
+                            if (aliasRes.isSuccess) anyNetworkSuccess = true
+                            val aliasApp = aliasRes.getOrNull()
+                            if (aliasApp != null) {
+                                resolved = aliasApp
+                                return@withTimeoutOrNull
+                            }
+                        } else if (iosBundleId.contains('.')) {
+                            val directRes = withTimeoutOrNull(2_500L) {
+                                runCatching { lookupPackage(iosBundleId) }
+                            }
+                            if (directRes != null && directRes.isSuccess) anyNetworkSuccess = true
+                            val directApp = directRes?.getOrNull()
                             if (directApp != null &&
                                 isVerifiedTodayCandidate(appName, developerName, iosBundleId, isGameHint, genreKind, directApp)
                             ) {
@@ -2643,13 +3236,28 @@ class TodayCrossMatchResolver internal constructor(
         private const val META_SCHEMA_KEY = "__schemaVersion"
         private const val CACHE_SCHEMA_VERSION = 3
         private const val META_LOCALE_KEY = "__localeContext"
-        private const val CACHE_FILE_NAME = "apple_today_crossmatch_v2.json"
+        private const val CACHE_FILE_NAME = "apple_today_crossmatch_v3.json"
         const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         const val MISS_TTL_MS = 6L * 60L * 60L * 1000L
         const val MISS_SENTINEL = "__MISS__"
         private const val MAX_CONCURRENT_SEARCHES = 6
         private const val PER_ITEM_TIMEOUT_MS = 8_000L
         private const val BATCH_RESOLVE_TIMEOUT_MS = 24_000L
+
+        private val IOS_TO_ANDROID_PACKAGE_ALIASES: Map<String, String> = mapOf(
+            "com.openai.chat" to "com.openai.chatgpt",
+            "com.burbn.instagram" to "com.instagram.android",
+            "com.atebits.Tweetie2" to "com.twitter.android",
+            "com.toyopagroup.picaboo" to "com.snapchat.android",
+            "com.google.ios.youtube" to "com.google.android.youtube",
+            "com.google.Gemini" to "com.google.android.apps.bard",
+            "com.facebook.Facebook" to "com.facebook.katana",
+            "net.whatsapp.WhatsApp" to "com.whatsapp",
+            "com.spotify.client" to "com.spotify.music",
+            "com.roblox.robloxmobile" to "com.roblox.client",
+            "com.duolingo.DuolingoMobile" to "com.duolingo",
+            "com.linkedin.LinkedIn" to "com.linkedin.android"
+        )
 
         private val REJECTED_CLONE_PHRASES = listOf(
             "guide for",

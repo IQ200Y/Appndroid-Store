@@ -1138,4 +1138,15 @@
     <string name="version_history_filter_empty">Nessuna versione corrisponde ai filtri selezionati</string>
     <string name="version_history_clear_filters">Cancella filtri</string>
     <string name="version_history_load_older">Carica versioni precedenti</string>
+
+    <string name="today_stories_unavailable_title">Impossibile caricare le storie di Oggi</string>
+    <string name="today_stories_unavailable_subtitle">Controlla la connessione e riprova.</string>
+    <string name="today_stories_retry">Riprova</string>
+    <string name="today_story_translate">Traduci storia</string>
+    <string name="today_story_translating">Traduzione…</string>
+    <string name="today_story_show_original">Mostra originale</string>
+    <string name="today_story_no_text_to_translate">Nessun testo da tradurre</string>
+
+    <string name="today_loading_more">Caricamento di altre storie…</string>
+    <string name="today_end_of_feed">Hai visto tutto per oggi</string>
 </resources>

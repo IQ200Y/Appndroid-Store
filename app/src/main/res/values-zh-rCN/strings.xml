@@ -1138,4 +1138,15 @@
     <string name="version_history_filter_empty">没有符合所选筛选条件的版本</string>
     <string name="version_history_clear_filters">清除筛选</string>
     <string name="version_history_load_older">加载更早版本</string>
+
+    <string name="today_stories_unavailable_title">无法加载 Today 故事</string>
+    <string name="today_stories_unavailable_subtitle">请检查网络连接并重试。</string>
+    <string name="today_stories_retry">重试</string>
+    <string name="today_story_translate">翻译文章</string>
+    <string name="today_story_translating">正在翻译…</string>
+    <string name="today_story_show_original">显示原文</string>
+    <string name="today_story_no_text_to_translate">没有可翻译的文本</string>
+
+    <string name="today_loading_more">正在加载更多故事…</string>
+    <string name="today_end_of_feed">今天的内容已全部看完</string>
 </resources>

@@ -33,6 +33,9 @@ import com.ios27.appstore.data.remote.apple.AppleTodayEditorialSource
 import com.ios27.appstore.data.remote.apple.AppleTodayFeed
 import com.ios27.appstore.data.remote.apple.AppleTodayGenreKind
 import com.ios27.appstore.data.remote.apple.AppleTodayShelfCardRaw
+import com.ios27.appstore.data.remote.apple.CrossMatchResolver
+import com.ios27.appstore.data.remote.apple.TodayStoryBlock
+import com.ios27.appstore.data.remote.apple.TodayStoryDetail
 import com.ios27.appstore.data.remote.apple.AppleTodayShelfRaw
 import com.ios27.appstore.data.remote.apple.AppleTodayStoryLockup
 import com.ios27.appstore.data.remote.apple.MatchedTodayCard
@@ -216,14 +219,72 @@ internal class TodayFeedRepository(
      * storefronts (US primary, GB/AU/CA supplemental) without mixing 16:9
      * `/apps` or `/games` shelf banners.
      */
-    suspend fun fetchCombinedAppleFeed(forceRefresh: Boolean): AppleTodayFeed = withContext(Dispatchers.IO) {
+    suspend fun fetchCombinedAppleFeed(
+        forceRefresh: Boolean,
+        storefrontCode: String = AppleTodayEditorialSource.activeStorefrontCode(),
+        langCode: String = AppleTodayEditorialSource.activeLanguageCode()
+    ): AppleTodayFeed = withContext(Dispatchers.IO) {
         val todayFeedRef = AtomicReference(AppleTodayFeed())
         withTimeoutOrNull(APPLE_FETCH_TIMEOUT_MS) {
-            runCatching { appleTodaySource.fetchFeed(forceRefresh) }.getOrNull()?.let {
-                todayFeedRef.set(it)
+            try {
+                appleTodaySource.fetchFeed(forceRefresh, storefrontCode, langCode).let {
+                    todayFeedRef.set(it)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep empty fallback for caller to handle
             }
         }
         todayFeedRef.get()
+    }
+
+    suspend fun fetchResolvedStoryDetail(
+        storyPageUrl: String,
+        seedApps: List<AppInfo> = emptyList(),
+        langCode: String = AppleTodayEditorialSource.activeLanguageCode()
+    ): TodayStoryDetail? = withContext(Dispatchers.IO) {
+        val raw = appleTodaySource.fetchTodayStoryDetail(storyPageUrl, langCode) ?: return@withContext null
+        val lockupBlocks = raw.blocks.filterIsInstance<TodayStoryBlock.AppLockupBlock>()
+        if (lockupBlocks.isEmpty()) return@withContext raw
+
+        val allRawLockups = lockupBlocks.flatMap { it.rawLockups }
+        val syntheticShelf = AppleTodayShelfRaw(
+            shelfIndex = 0,
+            title = "",
+            subtitle = "",
+            cards = listOf(
+                AppleTodayShelfCardRaw(
+                    kind = AppleTodayCardKind.MULTI_APP_LIST,
+                    title = "Story Lockups",
+                    lockups = allRawLockups
+                )
+            )
+        )
+        val matchedPool = crossMatchShelves(
+            shelves = listOf(syntheticShelf),
+            existingPool = seedApps,
+            listCandidateLimit = allRawLockups.size.coerceAtMost(24),
+            riverCandidateLimit = 0
+        ).firstOrNull()?.cards?.firstOrNull()?.apps.orEmpty()
+
+        val allAvailable = (seedApps + matchedPool).distinctBy { it.packageName }
+        val resolvedBlocks = raw.blocks.mapNotNull { block ->
+            if (block !is TodayStoryBlock.AppLockupBlock) {
+                block
+            } else {
+                val matched = block.rawLockups.mapNotNull { lk ->
+                    val normTitle = CrossMatchResolver.normalizeTitle(lk.appName)
+                    allAvailable.firstOrNull { app ->
+                        app.packageName.equals(lk.iosBundleId, ignoreCase = true) ||
+                            CrossMatchResolver.normalizeTitle(app.name) == normTitle ||
+                            (normTitle.length >= 4 && CrossMatchResolver.normalizeTitle(app.name).startsWith(normTitle))
+                    }
+                }.distinctBy { it.packageName }
+                if (matched.isEmpty()) null else block.copy(apps = matched)
+            }
+        }
+        raw.copy(blocks = resolvedBlocks)
     }
 
     /**
@@ -1879,23 +1940,41 @@ internal class TodayTabDiskStore(
  * (`apple_editorial_today_v3.json`, 4h fresh TTL, 48h stale fallback).
  */
 private class TodayMultiShelfDiskStore(private val storageDir: File) {
-    private val storeFile: File get() = File(storageDir, FILE_NAME)
-
-    fun clear() {
-        runCatching { if (storeFile.exists()) storeFile.delete() }
+    private fun storeFileFor(storefront: String, langCode: String): File {
+        val sf = storefront.trim().lowercase(Locale.US).ifBlank { "us" }
+        val lang = langCode.trim().lowercase(Locale.US).ifBlank { "en" }
+        return File(storageDir, "apple_editorial_today_v6_${sf}_${lang}.json")
     }
 
-    fun load(nowMs: Long = System.currentTimeMillis()): TodayMultiShelfSnapshot? = runCatching {
-        val file = storeFile
+    fun clear() {
+        runCatching {
+            storageDir.listFiles()?.forEach { file ->
+                if (file.name.startsWith("apple_editorial_today_v6_") && file.name.endsWith(".json")) {
+                    file.delete()
+                }
+            }
+        }
+    }
+
+    fun load(
+        nowMs: Long = System.currentTimeMillis(),
+        storefront: String = AppleTodayEditorialSource.activeStorefrontCode(),
+        langCode: String = AppleTodayEditorialSource.activeLanguageCode()
+    ): TodayMultiShelfSnapshot? = runCatching {
+        val file = storeFileFor(storefront, langCode)
         if (!file.exists() || !file.isFile) return null
         val root = JsonParser.parseString(file.readText(Charsets.UTF_8))?.takeIf { it.isJsonObject }?.asJsonObject
             ?: return null
         val schema = root.get("schemaVersion")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
         if (schema != SCHEMA_VERSION) return null
         val savedAtMs = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-        if (savedAtMs <= 0L || (nowMs - savedAtMs) > STALE_TTL_MS) return null
+        if (savedAtMs <= 0L) return null
         val savedRegion = root.get("effectiveRegion")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-        if (savedRegion.isNotBlank() && !savedRegion.equals(RegionManager.effectiveCountryCode(), ignoreCase = true)) {
+        if (savedRegion.isNotBlank() && !savedRegion.equals(storefront, ignoreCase = true)) {
+            return null
+        }
+        val savedLang = root.get("effectiveLang")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        if (savedLang.isNotBlank() && !savedLang.equals(langCode, ignoreCase = true)) {
             return null
         }
         val updatesCount = root.get("updatesCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
@@ -1923,7 +2002,8 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
                     artworkBgColorArgb = cObj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong,
                     videoUrl = cObj.get("videoUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() },
                     isDayPick = cObj.get("isDayPick")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
-                    posterArtworks = posterArtworks
+                    posterArtworks = posterArtworks,
+                    storyPageUrl = cObj.get("storyPageUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
                 )
                 val app = cObj.get("app")?.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseMiniApp)
                 val apps = cObj.getAsJsonArray("apps")?.mapNotNull { aEl ->
@@ -1942,14 +2022,20 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
         if (shelves.isEmpty()) null else TodayMultiShelfSnapshot(savedAtMs, shelves, updatesCount)
     }.getOrNull()
 
-    fun save(snapshot: TodayMultiShelfSnapshot) {
+    fun save(
+        snapshot: TodayMultiShelfSnapshot,
+        storefront: String = AppleTodayEditorialSource.activeStorefrontCode(),
+        langCode: String = AppleTodayEditorialSource.activeLanguageCode()
+    ) {
         if (snapshot.shelves.isEmpty()) return
         runCatching {
             storageDir.mkdirs()
+            val target = storeFileFor(storefront, langCode)
             val root = JsonObject().apply {
                 addProperty("schemaVersion", SCHEMA_VERSION)
                 addProperty("savedAtMs", snapshot.savedAtMs)
-                addProperty("effectiveRegion", RegionManager.effectiveCountryCode())
+                addProperty("effectiveRegion", storefront.trim().lowercase(Locale.US).ifBlank { "us" })
+                addProperty("effectiveLang", langCode.trim().lowercase(Locale.US).ifBlank { "en" })
                 addProperty("updatesCount", snapshot.updatesCount)
                 add("shelves", JsonArray().apply {
                     for (shelf in snapshot.shelves) {
@@ -1975,6 +2061,7 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
                                                 card.raw.posterArtworks.forEach { add(it) }
                                             })
                                         }
+                                        card.raw.storyPageUrl?.let { addProperty("storyPageUrl", it) }
                                         card.app?.let { add("app", serializeMiniApp(it)) }
                                         if (card.apps.isNotEmpty()) {
                                             add("apps", JsonArray().apply {
@@ -1988,9 +2075,8 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
                     }
                 })
             }
-            val tmp = File(storageDir, "${FILE_NAME}.tmp")
+            val tmp = File(storageDir, "${target.name}.tmp")
             tmp.writeText(NetworkModule.gson.toJson(root), Charsets.UTF_8)
-            val target = storeFile
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
@@ -2038,8 +2124,7 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
     }
 
     companion object {
-        private const val FILE_NAME = "apple_editorial_today_v4.json"
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 4
         const val FRESH_TTL_MS = 4L * 60L * 60L * 1000L
         const val STALE_TTL_MS = 48L * 60L * 60L * 1000L
     }

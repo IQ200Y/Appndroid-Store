@@ -25,6 +25,7 @@ import com.ios27.appstore.data.model.upgradePlayImageUrl
 import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.remote.apple.AppleCopySanitizer
 import com.ios27.appstore.data.remote.apple.AppleTodayCardKind
+import com.ios27.appstore.data.remote.apple.AppleTodayEditorialSource
 import com.ios27.appstore.data.remote.apple.MatchedTodayEditorial
 import com.ios27.appstore.data.remote.apple.MatchedTodayShelf
 import com.ios27.appstore.data.remote.apple.MatchedTodayShelfCard
@@ -127,6 +128,7 @@ data class TodayDiscoveryShelfModel(
 @Immutable
 sealed interface TodayShelfCardUiModel {
     val id: String
+    val storyPageUrl: String?
 }
 
 @Immutable
@@ -141,7 +143,8 @@ data class TodaySingleCardUiModel(
     val artworkUrl: String,
     val artworkBgColorArgb: Long? = null,
     val videoUrl: String? = null,
-    val isDayPick: Boolean = false
+    val isDayPick: Boolean = false,
+    override val storyPageUrl: String? = null
 ) : TodayShelfCardUiModel
 
 @Immutable
@@ -152,7 +155,8 @@ data class TodayMultiAppListCardUiModel(
     val title: String,
     val subtitle: String,
     val artworkBgColorArgb: Long? = null,
-    val apps: ImmutableList<AppInfo> = emptyImmutableList()
+    val apps: ImmutableList<AppInfo> = emptyImmutableList(),
+    override val storyPageUrl: String? = null
 ) : TodayShelfCardUiModel
 
 @Immutable
@@ -163,7 +167,8 @@ data class TodayIconRiverChartCardUiModel(
     val title: String,
     val subtitle: String,
     val artworkBgColorArgb: Long? = null,
-    val apps: ImmutableList<AppInfo> = emptyImmutableList()
+    val apps: ImmutableList<AppInfo> = emptyImmutableList(),
+    override val storyPageUrl: String? = null
 ) : TodayShelfCardUiModel
 
 @Immutable
@@ -176,7 +181,8 @@ data class TodayEditorialMultiAppHeroCardUiModel(
     val artworkUrl: String,
     val artworkBgColorArgb: Long? = null,
     val videoUrl: String? = null,
-    val apps: ImmutableList<AppInfo> = emptyImmutableList()
+    val apps: ImmutableList<AppInfo> = emptyImmutableList(),
+    override val storyPageUrl: String? = null
 ) : TodayShelfCardUiModel
 
 @Immutable
@@ -188,7 +194,8 @@ data class TodayStreamingPosterRiverCardUiModel(
     val title: String,
     val subtitle: String,
     val artworkBgColorArgb: Long? = null,
-    val posterArtworks: ImmutableList<String> = emptyImmutableList()
+    val posterArtworks: ImmutableList<String> = emptyImmutableList(),
+    override val storyPageUrl: String? = null
 ) : TodayShelfCardUiModel
 
 @Immutable
@@ -224,7 +231,8 @@ data class TodayUiState(
     ),
     val updatesCount: Int = 0,
     val isRefreshing: Boolean = false,
-    val isLoadingAppleToday: Boolean = false,
+    val isLoadingAppleToday: Boolean = true,
+    val isLoadingMoreAppleToday: Boolean = false,
     val appleTodayLoadFailed: Boolean = false
 )
 
@@ -258,6 +266,13 @@ internal class TodayViewModel(
     private var updatesCountCache: Int = 0
     private var hydratedFromMemory = false
     private var lastDiskSavedAtMs: Long = 0L
+    private var activeFeedKey: Pair<String, String>? = null
+
+    private fun currentFeedKey(): Pair<String, String> =
+        Pair(
+            AppleTodayEditorialSource.activeStorefrontCode(),
+            AppleTodayEditorialSource.activeLanguageCode()
+        )
 
     private val _uiState = MutableStateFlow(initInitialState())
     val uiState: StateFlow<TodayUiState> = _uiState.asStateFlow()
@@ -277,6 +292,7 @@ internal class TodayViewModel(
         observeCatalogFallback()
         observeInstallStateChanges()
         observeRegionChanges()
+        observeLanguageChanges()
         observeAccountChanges()
         observeConnectivityRecovery()
         startLoading(forceRefresh = false)
@@ -290,7 +306,7 @@ internal class TodayViewModel(
                 .collect { online ->
                     if (online) {
                         val cur = _uiState.value
-                        if (cur.leadHeroCard == null && cur.todaysTopEvents.isEmpty()) {
+                        if (cur.shelves.isEmpty()) {
                             startLoading(forceRefresh = false)
                         }
                     } else {
@@ -305,8 +321,9 @@ internal class TodayViewModel(
         viewModelScope.launch {
             GooglePlayAuthManager.accountChangeVersion
                 .drop(1)
+                .distinctUntilChanged()
                 .collect {
-                    resetAndReloadForContextChange()
+                    handleFeedContextChange()
                 }
         }
     }
@@ -315,26 +332,84 @@ internal class TodayViewModel(
         viewModelScope.launch {
             SettingsRepository.regionChangeCounter
                 .drop(1)
+                .distinctUntilChanged()
                 .collect {
-                    resetAndReloadForContextChange()
+                    handleFeedContextChange()
                 }
         }
     }
 
-    private fun resetAndReloadForContextChange() {
+    private fun observeLanguageChanges() {
+        viewModelScope.launch {
+            SettingsRepository.appLanguageTagFlow
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    handleFeedContextChange()
+                }
+        }
+    }
+
+    private fun handleFeedContextChange() {
+        val newKey = currentFeedKey()
+        val isAlreadyLoading = loadJob?.isActive == true || enrichJob?.isActive == true
+        if (newKey == activeFeedKey && (_uiState.value.shelves.isNotEmpty() || isAlreadyLoading)) {
+            return
+        }
+        activeFeedKey = newKey
         loadJob?.cancel()
         enrichJob?.cancel()
         paletteJob?.cancel()
         activeFetchJob?.cancel()
         hydratedFromMemory = false
         lastDiskSavedAtMs = 0L
-        playPools = TodayPlayPools()
-        matchedApplePool = MatchedTodayEditorial()
-        playArtworkMap = emptyMap()
-        localCatalog = emptyList()
-        todayFeedRepository.invalidateAllCaches()
-        _uiState.value = TodayUiState()
-        startLoading(forceRefresh = false)
+
+        val loadId = ++activeLoadId
+        loadJob = viewModelScope.launch {
+            val diskMulti = withContext(Dispatchers.IO) {
+                todayFeedRepository.loadMultiShelfSnapshot()
+            }
+            if (loadId != activeLoadId) return@launch
+
+            if (diskMulti != null && diskMulti.shelves.isNotEmpty()) {
+                updatesCountCache = diskMulti.updatesCount
+                lastDiskSavedAtMs = diskMulti.savedAtMs
+                val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
+                val hydratedUi = buildMultiShelfUiState(
+                    shelves = diskMulti.shelves,
+                    updatesCount = diskMulti.updatesCount,
+                    isRefreshing = false,
+                    isLoadingAppleToday = false,
+                    isLoadingMoreAppleToday = false,
+                    appleTodayLoadFailed = false
+                ).let { ui ->
+                    if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
+                }
+                _uiState.value = hydratedUi
+                hydratedFromMemory = true
+                (repository as? PlayAppRepository)?.cacheTodayState(hydratedUi)
+                warmVisibleIcons(hydratedUi)
+                launchPaletteWarmup(hydratedUi)
+
+                val cacheAgeMs = (System.currentTimeMillis() - diskMulti.savedAtMs).coerceAtLeast(0L)
+                if (cacheAgeMs < MULTI_SHELF_FRESH_TTL_MS) {
+                    refreshUpdatesCountOnly()
+                    return@launch
+                }
+                hydratedFromMemory = false
+                startLoading(forceRefresh = false)
+                return@launch
+            }
+
+            _uiState.update {
+                TodayUiState(
+                    isLoadingAppleToday = true,
+                    isLoadingMoreAppleToday = false,
+                    appleTodayLoadFailed = false
+                )
+            }
+            startLoading(forceRefresh = false)
+        }
     }
 
     private fun initInitialState(): TodayUiState {
@@ -343,6 +418,7 @@ internal class TodayViewModel(
             ?.getCachedTodayState(TodayUiState::class.java)
         if (memCached != null && memCached.shelves.isNotEmpty()) {
             hydratedFromMemory = true
+            activeFeedKey = currentFeedKey()
             updatesCountCache = memCached.updatesCount
             return if (installedSnapshot != null) memCached.withInstallSnapshot(installedSnapshot) else memCached
         }
@@ -359,6 +435,7 @@ internal class TodayViewModel(
                     localCatalog = catalog
                     val state = _uiState.value
                     if (loadJob?.isActive != true &&
+                        state.shelves.isEmpty() &&
                         state.leadHeroCard == null &&
                         state.todaysTopEvents.isEmpty()
                     ) {
@@ -433,6 +510,8 @@ internal class TodayViewModel(
         enrichJob?.cancel()
         paletteJob?.cancel()
         activeFetchJob?.cancel()
+        val feedKey = currentFeedKey()
+        activeFeedKey = feedKey
         val loadId = ++activeLoadId
         loadJob = viewModelScope.launch {
             try {
@@ -491,12 +570,44 @@ internal class TodayViewModel(
                     runCatching { todayFeedRepository.fetchAvailableUpdatesCount() }.getOrDefault(updatesCountCache)
                 }
 
-                val rawFeed = withContext(Dispatchers.IO) {
-                    runCatching { todayFeedRepository.fetchCombinedAppleFeed(forceRefresh = forceRefresh) }.getOrNull()
+                val activeStorefront = feedKey.first
+                val activeLang = feedKey.second
+                var rawFeed = withContext(Dispatchers.IO) {
+                    try {
+                        todayFeedRepository.fetchCombinedAppleFeed(
+                            forceRefresh = forceRefresh,
+                            storefrontCode = activeStorefront,
+                            langCode = activeLang
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
                 }
                 ensureActive()
 
-                val rawShelves = rawFeed?.shelves.orEmpty()
+                var rawShelves = rawFeed?.shelves.orEmpty()
+                // Cold-start quiet retry after 1.2s if no disk cache exists and first live fetch failed while network woke up.
+                if (rawShelves.isEmpty() && _uiState.value.shelves.isEmpty()) {
+                    kotlinx.coroutines.delay(1_200L)
+                    ensureActive()
+                    rawFeed = withContext(Dispatchers.IO) {
+                        try {
+                            todayFeedRepository.fetchCombinedAppleFeed(
+                                forceRefresh = true,
+                                storefrontCode = activeStorefront,
+                                langCode = activeLang
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    ensureActive()
+                    rawShelves = rawFeed?.shelves.orEmpty()
+                }
                 if (rawShelves.isEmpty()) {
                     updatesCountCache = withTimeoutOrNull(800L) { updatesJob.await() } ?: updatesCountCache
                     _uiState.update {
@@ -504,6 +615,7 @@ internal class TodayViewModel(
                             updatesCount = updatesCountCache,
                             isRefreshing = false,
                             isLoadingAppleToday = false,
+                            isLoadingMoreAppleToday = false,
                             appleTodayLoadFailed = it.shelves.isEmpty()
                         )
                     }
@@ -512,17 +624,86 @@ internal class TodayViewModel(
 
                 val existingPool = (playPools.allApps() + localCatalog).distinctBy { it.packageName }
 
-                // Wave 1: Top Above-the-Fold Shelves (Shelves 1-4) emit immediately (~2-4s).
-                val wave1Raw = rawShelves.take(4)
-                val wave2Raw = rawShelves.drop(4)
+                // Wave 0: Shelf 1 ONLY (1-2 lead hero cards) emits immediately on cold launch (~2-4s).
+                var wave0Matched: List<MatchedTodayShelf> = emptyList()
+                val isColdEmpty = _uiState.value.shelves.isEmpty()
+                if (isColdEmpty && rawShelves.isNotEmpty()) {
+                    wave0Matched = todayFeedRepository.crossMatchShelves(
+                        shelves = rawShelves.take(1),
+                        existingPool = existingPool,
+                        listCandidateLimit = 6,
+                        riverCandidateLimit = 8
+                    )
+                    ensureActive()
+                    if (wave0Matched.isNotEmpty()) {
+                        val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
+                        val wave0Ui = buildMultiShelfUiState(
+                            shelves = wave0Matched,
+                            updatesCount = updatesCountCache,
+                            isRefreshing = false,
+                            isLoadingAppleToday = false,
+                            isLoadingMoreAppleToday = rawShelves.size > 1,
+                            appleTodayLoadFailed = false
+                        ).let { ui ->
+                            if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
+                        }
+                        _uiState.value = wave0Ui
+                        hydratedFromMemory = true
+                        (repository as? PlayAppRepository)?.cacheTodayState(wave0Ui)
+                        warmVisibleIcons(wave0Ui)
+                        launchPaletteWarmup(wave0Ui)
+                    }
+                }
 
-                val wave1Matched = todayFeedRepository.crossMatchShelves(
-                    shelves = wave1Raw,
-                    existingPool = existingPool,
-                    listCandidateLimit = 6,
-                    riverCandidateLimit = 12
-                )
+                // Wave 1: Shelves 2-4 (or Shelves 1-4 if Wave 0 was skipped/empty).
+                var wave1DeltaRaw = if (wave0Matched.isNotEmpty()) rawShelves.drop(1).take(3) else rawShelves.take(4)
+                var wave2Raw = rawShelves.drop(4)
+
+                val wave1DeltaMatched = if (wave1DeltaRaw.isNotEmpty()) {
+                    todayFeedRepository.crossMatchShelves(
+                        shelves = wave1DeltaRaw,
+                        existingPool = existingPool,
+                        listCandidateLimit = 12,
+                        riverCandidateLimit = 14
+                    )
+                } else {
+                    emptyList()
+                }
                 ensureActive()
+
+                var wave1Matched = mergeMatchedShelves(wave0Matched, wave1DeltaMatched)
+
+                // Safe regional fallback: if non-US storefront yields fewer than 4 Android-matched cards, fall back to US.
+                val wave1MatchedCount = wave1Matched.sumOf { it.cards.size }
+                if (wave1MatchedCount < 4 && activeStorefront != "us") {
+                    val usFeed = withContext(Dispatchers.IO) {
+                        try {
+                            todayFeedRepository.fetchCombinedAppleFeed(
+                                forceRefresh = forceRefresh,
+                                storefrontCode = "us",
+                                langCode = activeLang
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    ensureActive()
+                    val usShelves = usFeed?.shelves.orEmpty()
+                    if (usShelves.isNotEmpty()) {
+                        rawShelves = usShelves
+                        wave1DeltaRaw = rawShelves.take(4)
+                        wave2Raw = rawShelves.drop(4)
+                        wave1Matched = todayFeedRepository.crossMatchShelves(
+                            shelves = wave1DeltaRaw,
+                            existingPool = existingPool,
+                            listCandidateLimit = 12,
+                            riverCandidateLimit = 14
+                        )
+                        ensureActive()
+                    }
+                }
 
                 updatesCountCache = withTimeoutOrNull(800L) { updatesJob.await() } ?: updatesCountCache
 
@@ -533,6 +714,7 @@ internal class TodayViewModel(
                         updatesCount = updatesCountCache,
                         isRefreshing = false,
                         isLoadingAppleToday = false,
+                        isLoadingMoreAppleToday = wave2Raw.isNotEmpty(),
                         appleTodayLoadFailed = false
                     ).let { ui ->
                         if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
@@ -558,7 +740,7 @@ internal class TodayViewModel(
                             val wave2Matched = todayFeedRepository.crossMatchShelves(
                                 shelves = wave2Raw,
                                 existingPool = existingPool,
-                                listCandidateLimit = 8,
+                                listCandidateLimit = 12,
                                 riverCandidateLimit = 16
                             )
                             ensureActive()
@@ -570,6 +752,7 @@ internal class TodayViewModel(
                                     updatesCount = updatesCountCache,
                                     isRefreshing = false,
                                     isLoadingAppleToday = false,
+                                    isLoadingMoreAppleToday = false,
                                     appleTodayLoadFailed = false
                                 ).let { ui ->
                                     if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
@@ -594,7 +777,13 @@ internal class TodayViewModel(
                                 _uiState.update { it.copy(appleTodayLoadFailed = true) }
                             }
                         } finally {
-                            _uiState.update { it.copy(isLoadingAppleToday = false, isRefreshing = false) }
+                            _uiState.update {
+                                it.copy(
+                                    isLoadingAppleToday = false,
+                                    isLoadingMoreAppleToday = false,
+                                    isRefreshing = false
+                                )
+                            }
                         }
                     }
                 } else if (wave1Matched.isEmpty() && _uiState.value.shelves.isEmpty()) {
@@ -612,7 +801,8 @@ internal class TodayViewModel(
                     _uiState.update {
                         it.copy(
                             isRefreshing = false,
-                            isLoadingAppleToday = if (enrichJob?.isActive == true && it.shelves.isEmpty()) true else false
+                            isLoadingAppleToday = if (enrichJob?.isActive == true && it.shelves.isEmpty()) true else false,
+                            isLoadingMoreAppleToday = if (enrichJob?.isActive == true && it.shelves.isNotEmpty()) true else false
                         )
                     }
                 }
@@ -640,7 +830,20 @@ internal class TodayViewModel(
                 combined += shelf.copy(cards = filteredCards)
             }
         }
-        return combined
+        val mergedConsecutive = ArrayList<MatchedTodayShelf>(combined.size)
+        for (shelf in combined) {
+            val prev = mergedConsecutive.lastOrNull()
+            val normCur = shelf.title.trim().lowercase(java.util.Locale.US)
+            val normPrev = prev?.title?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+            if (prev != null && normCur.isNotBlank() && normCur == normPrev) {
+                mergedConsecutive[mergedConsecutive.lastIndex] = prev.copy(
+                    cards = prev.cards + shelf.cards
+                )
+            } else {
+                mergedConsecutive += shelf
+            }
+        }
+        return mergedConsecutive
     }
 
     private fun buildMultiShelfUiState(
@@ -648,9 +851,10 @@ internal class TodayViewModel(
         updatesCount: Int,
         isRefreshing: Boolean,
         isLoadingAppleToday: Boolean,
+        isLoadingMoreAppleToday: Boolean = false,
         appleTodayLoadFailed: Boolean
     ): TodayUiState {
-        val uiShelves = shelves.map { shelf ->
+        val rawUiShelves = shelves.map { shelf ->
             val uiCards = shelf.cards.mapIndexedNotNull { idx, card ->
                 when (card.raw.kind) {
                     AppleTodayCardKind.SINGLE_ARTWORK -> {
@@ -666,7 +870,8 @@ internal class TodayViewModel(
                             artworkUrl = card.raw.artworkUrl,
                             artworkBgColorArgb = card.raw.artworkBgColorArgb,
                             videoUrl = card.raw.videoUrl,
-                            isDayPick = card.raw.isDayPick
+                            isDayPick = card.raw.isDayPick,
+                            storyPageUrl = card.raw.storyPageUrl
                         )
                     }
                     AppleTodayCardKind.MULTI_APP_LIST -> {
@@ -678,7 +883,8 @@ internal class TodayViewModel(
                             title = card.raw.title,
                             subtitle = card.raw.subtitle,
                             artworkBgColorArgb = card.raw.artworkBgColorArgb,
-                            apps = card.apps.toImmutableList()
+                            apps = card.apps.toImmutableList(),
+                            storyPageUrl = card.raw.storyPageUrl
                         )
                     }
                     AppleTodayCardKind.ICON_RIVER_CHART -> {
@@ -690,7 +896,8 @@ internal class TodayViewModel(
                             title = card.raw.title,
                             subtitle = card.raw.subtitle,
                             artworkBgColorArgb = card.raw.artworkBgColorArgb,
-                            apps = card.apps.toImmutableList()
+                            apps = card.apps.toImmutableList(),
+                            storyPageUrl = card.raw.storyPageUrl
                         )
                     }
                     AppleTodayCardKind.EDITORIAL_MULTI_APP_HERO -> {
@@ -704,7 +911,8 @@ internal class TodayViewModel(
                             artworkUrl = card.raw.artworkUrl,
                             artworkBgColorArgb = card.raw.artworkBgColorArgb,
                             videoUrl = card.raw.videoUrl,
-                            apps = card.apps.toImmutableList()
+                            apps = card.apps.toImmutableList(),
+                            storyPageUrl = card.raw.storyPageUrl
                         )
                     }
                     AppleTodayCardKind.STREAMING_POSTER_RIVER -> {
@@ -718,7 +926,8 @@ internal class TodayViewModel(
                             title = card.raw.title,
                             subtitle = card.raw.subtitle,
                             artworkBgColorArgb = card.raw.artworkBgColorArgb,
-                            posterArtworks = card.raw.posterArtworks.toImmutableList()
+                            posterArtworks = card.raw.posterArtworks.toImmutableList(),
+                            storyPageUrl = card.raw.storyPageUrl
                         )
                     }
                 }
@@ -729,13 +938,28 @@ internal class TodayViewModel(
                 subtitle = shelf.subtitle,
                 cards = uiCards.toImmutableList()
             )
-        }.filter { it.cards.isNotEmpty() }.toImmutableList()
+        }.filter { it.cards.isNotEmpty() }
+
+        val uiShelves = ArrayList<TodayShelfUiModel>(rawUiShelves.size)
+        for (sh in rawUiShelves) {
+            val prev = uiShelves.lastOrNull()
+            val normCur = sh.title.trim().lowercase(java.util.Locale.US)
+            val normPrev = prev?.title?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+            if (prev != null && normCur.isNotBlank() && normCur == normPrev) {
+                uiShelves[uiShelves.lastIndex] = prev.copy(
+                    cards = (prev.cards + sh.cards).toImmutableList()
+                )
+            } else {
+                uiShelves += sh
+            }
+        }
 
         return TodayUiState(
-            shelves = uiShelves,
+            shelves = uiShelves.toImmutableList(),
             updatesCount = updatesCount,
             isRefreshing = isRefreshing,
             isLoadingAppleToday = isLoadingAppleToday,
+            isLoadingMoreAppleToday = isLoadingMoreAppleToday,
             appleTodayLoadFailed = appleTodayLoadFailed
         )
     }
