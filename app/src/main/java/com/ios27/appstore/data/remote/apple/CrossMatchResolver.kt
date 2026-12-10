@@ -896,24 +896,48 @@ class CrossMatchResolver internal constructor(
             return candidate
         }
 
+        private fun normalizeSearchQuery(raw: String): String =
+            raw.replace('\u00A0', ' ')
+                .replace("®", "")
+                .replace("™", "")
+                .replace("©", "")
+                .replace(Regex("[:|\\-–—•]+"), " ")
+                .replace(Regex("\\s+"), " ")
+                .trim()
+
         private fun buildSearchQueries(
             shortTitle: String,
             developerName: String,
             trailingBrand: String? = null
         ): List<String> {
-            val queries = ArrayList<String>(4)
-            queries += shortTitle
+            val normalizedShort = normalizeSearchQuery(shortTitle).ifBlank { shortTitle.trim() }
+            val baseBeforeDelimiter = shortTitle
+                .replace("®", "")
+                .replace("™", "")
+                .replace("©", "")
+                .split(Regex("[:|\\-–—]"), limit = 2)
+                .firstOrNull()
+                ?.replace(Regex("\\s+"), " ")
+                ?.trim()
+                .orEmpty()
+            val queries = ArrayList<String>(5)
+            if (normalizedShort.isNotBlank()) queries += normalizedShort
+            if (baseBeforeDelimiter.length >= 3 && !baseBeforeDelimiter.equals(normalizedShort, ignoreCase = true)) {
+                queries += baseBeforeDelimiter
+            }
             val devBrand = extractDisplayDevBrand(developerName)
             if (devBrand != null && devBrand.length >= 3) {
-                val lowerTitle = shortTitle.lowercase(Locale.US)
+                val targetTitle = baseBeforeDelimiter.takeIf { it.length >= 3 } ?: normalizedShort
+                val lowerTitle = targetTitle.lowercase(Locale.US)
                 if (!lowerTitle.contains(devBrand.lowercase(Locale.US))) {
-                    queries += "$devBrand $shortTitle"
+                    queries += "$devBrand $targetTitle"
                 }
             }
-            if (!trailingBrand.isNullOrBlank() && !trailingBrand.equals(shortTitle, ignoreCase = true)) {
-                queries += trailingBrand
-                if (devBrand != null && devBrand.length >= 3 && !trailingBrand.lowercase(Locale.US).contains(devBrand.lowercase(Locale.US))) {
-                    queries += "$devBrand $trailingBrand"
+            val cleanTrailing = trailingBrand?.let(::normalizeSearchQuery).orEmpty()
+            if (cleanTrailing.isNotBlank() && !cleanTrailing.equals(normalizedShort, ignoreCase = true)) {
+                queries += cleanTrailing
+                if (devBrand != null && devBrand.length >= 3 && !cleanTrailing.lowercase(Locale.US).contains(devBrand.lowercase(Locale.US))) {
+                    queries += "$devBrand $cleanTrailing"
                 }
             }
             return queries.distinct()

@@ -27,14 +27,19 @@ import com.ios27.appstore.data.remote.apple.AppleEditorialFeed
 import com.ios27.appstore.data.remote.apple.AppleEditorialSource
 import com.ios27.appstore.data.remote.apple.AppleGamesEditorialSource
 import com.ios27.appstore.data.remote.apple.AppleTodayCardItem
+import com.ios27.appstore.data.remote.apple.AppleTodayCardKind
 import com.ios27.appstore.data.remote.apple.AppleTodayCollectionStory
 import com.ios27.appstore.data.remote.apple.AppleTodayEditorialSource
 import com.ios27.appstore.data.remote.apple.AppleTodayFeed
 import com.ios27.appstore.data.remote.apple.AppleTodayGenreKind
+import com.ios27.appstore.data.remote.apple.AppleTodayShelfCardRaw
+import com.ios27.appstore.data.remote.apple.AppleTodayShelfRaw
 import com.ios27.appstore.data.remote.apple.AppleTodayStoryLockup
 import com.ios27.appstore.data.remote.apple.MatchedTodayCard
 import com.ios27.appstore.data.remote.apple.MatchedTodayCollectionStory
 import com.ios27.appstore.data.remote.apple.MatchedTodayEditorial
+import com.ios27.appstore.data.remote.apple.MatchedTodayShelf
+import com.ios27.appstore.data.remote.apple.MatchedTodayShelfCard
 import com.ios27.appstore.data.remote.apple.PlayAppSummary
 import com.ios27.appstore.data.remote.apple.TodayCrossMatchResolver
 import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
@@ -112,6 +117,12 @@ internal data class TodayRotationState(
     val lastSpotlightPackageName: String = ""
 )
 
+internal data class TodayMultiShelfSnapshot(
+    val savedAtMs: Long = 0L,
+    val shelves: List<MatchedTodayShelf> = emptyList(),
+    val updatesCount: Int = 0
+)
+
 internal data class TodayTabSnapshot(
     val savedAtMs: Long = 0L,
     val savedDate: String = "",
@@ -147,8 +158,17 @@ internal class TodayFeedRepository(
     private val appleGamesSource = AppleGamesEditorialSource(appContext)
     private val crossMatcher = TodayCrossMatchResolver(appContext)
     private val diskStore = TodayTabDiskStore(appContext.filesDir)
+    private val multiShelfDiskStore = TodayMultiShelfDiskStore(appContext.filesDir)
     private val rotationStore = TodayRotationStore(appContext.filesDir)
     private val iconUrlStore = TodayIconUrlStore(appContext.filesDir)
+
+    fun loadMultiShelfSnapshot(): TodayMultiShelfSnapshot? = multiShelfDiskStore.load()
+
+    suspend fun saveMultiShelfSnapshot(snapshot: TodayMultiShelfSnapshot) {
+        withContext(Dispatchers.IO) {
+            multiShelfDiskStore.save(snapshot)
+        }
+    }
 
     fun loadDiskSnapshot(): TodayTabSnapshot? = diskStore.load()?.also { snapshot ->
         iconUrlStore.recordSnapshotIcons(snapshot)
@@ -160,6 +180,7 @@ internal class TodayFeedRepository(
 
     fun invalidateAllCaches() {
         diskStore.clear()
+        multiShelfDiskStore.clear()
         crossMatcher.invalidateCache()
     }
 
@@ -191,49 +212,18 @@ internal class TodayFeedRepository(
         CrossTabDiskReader.readVerifiedPlayPool(appContext.filesDir)
 
     /**
-     * Fetches Apple `Today` (4 storefronts: US, GB, AU, CA) + `Apps` + `Games`
-     * editorial feeds in parallel within a strict 6s timeout, merges & sanitizes them.
+     * Fetches live Apple `Today` cards directly from Apple's `/iphone/today`
+     * storefronts (US primary, GB/AU/CA supplemental) without mixing 16:9
+     * `/apps` or `/games` shelf banners.
      */
     suspend fun fetchCombinedAppleFeed(forceRefresh: Boolean): AppleTodayFeed = withContext(Dispatchers.IO) {
         val todayFeedRef = AtomicReference(AppleTodayFeed())
-        val initialApps = appleAppsSource.getCachedFeedOrNull()?.takeIf { !forceRefresh } ?: AppleEditorialFeed()
-        val initialGames = appleGamesSource.getCachedFeedOrNull()?.takeIf { !forceRefresh } ?: AppleEditorialFeed()
-        val appsFeedRef = AtomicReference(initialApps)
-        val gamesFeedRef = AtomicReference(initialGames)
-
         withTimeoutOrNull(APPLE_FETCH_TIMEOUT_MS) {
-            coroutineScope {
-                val todayD = async(Dispatchers.IO) {
-                    runCatching { appleTodaySource.fetchFeed(forceRefresh) }.getOrNull()?.let {
-                        todayFeedRef.set(it)
-                    }
-                }
-                val appsD = if (forceRefresh || !initialApps.isPopulated()) {
-                    async(Dispatchers.IO) {
-                        runCatching { appleAppsSource.fetchFeed(forceRefresh) }.getOrNull()?.let {
-                            appsFeedRef.set(it)
-                        }
-                    }
-                } else null
-                val gamesD = if (forceRefresh || !initialGames.isPopulated()) {
-                    async(Dispatchers.IO) {
-                        runCatching { appleGamesSource.fetchFeed(forceRefresh) }.getOrNull()?.let {
-                            gamesFeedRef.set(it)
-                        }
-                    }
-                } else null
-
-                todayD.await()
-                appsD?.await()
-                gamesD?.await()
+            runCatching { appleTodaySource.fetchFeed(forceRefresh) }.getOrNull()?.let {
+                todayFeedRef.set(it)
             }
         }
-
-        AppleTodayEditorialSource.mergeWithAppsAndGames(
-            todayFeed = todayFeedRef.get(),
-            appsFeed = appsFeedRef.get(),
-            gamesFeed = gamesFeedRef.get()
-        )
+        todayFeedRef.get()
     }
 
     /**
@@ -262,6 +252,64 @@ internal class TodayFeedRepository(
             lookupPackage = { pkg -> playRepo?.getPlayAnyForCrossMatch(pkg) }
         )
         enrichMatchedEditorialIcons(matched)
+    }
+
+    /**
+     * Cross-matches a list of live Apple Today [AppleTodayShelfRaw] shelves in exact order
+     * using [TodayCrossMatchResolver.resolveShelves] (`apple_today_crossmatch_v2.json`).
+     */
+    suspend fun crossMatchShelves(
+        shelves: List<AppleTodayShelfRaw>,
+        existingPool: List<AppInfo>,
+        listCandidateLimit: Int = 10,
+        riverCandidateLimit: Int = 16
+    ): List<MatchedTodayShelf> = withContext(Dispatchers.IO) {
+        if (shelves.isEmpty()) return@withContext emptyList()
+        val playRepo = repository as? PlayAppRepository
+        val mergedPool = (existingPool + readCrossTabSeedApps())
+            .asSequence()
+            .filter { isGameOnly(it) || isNonGameAppEligible(it) }
+            .distinctBy { it.packageName }
+            .map { iconUrlStore.patchOrRecord(it) }
+            .toList()
+
+        val resolved = crossMatcher.resolveShelves(
+            shelves = shelves,
+            existingPool = mergedPool,
+            searchPlay = { query -> playRepo?.searchPlayAnyForCrossMatch(query).orEmpty() },
+            lookupPackage = { pkg -> playRepo?.getPlayAnyForCrossMatch(pkg) },
+            listCandidateLimit = listCandidateLimit,
+            riverCandidateLimit = riverCandidateLimit
+        )
+        enrichMatchedShelvesIcons(resolved)
+    }
+
+    private suspend fun enrichMatchedShelvesIcons(
+        shelves: List<MatchedTodayShelf>,
+        timeoutMs: Long = 1_500L
+    ): List<MatchedTodayShelf> = withContext(Dispatchers.IO) {
+        if (shelves.isEmpty()) return@withContext shelves
+        iconUrlStore.ensureLoaded()
+        val allApps = shelves.flatMap { shelf ->
+            shelf.cards.flatMap { card ->
+                buildList {
+                    card.app?.let(::add)
+                    addAll(card.apps)
+                }
+            }
+        }
+        val patchedMap = enrichMissingIconUrlsMap(allApps, timeoutMs = timeoutMs)
+        iconUrlStore.persistIfDirty()
+        shelves.map { shelf ->
+            shelf.copy(
+                cards = shelf.cards.map { card ->
+                    card.copy(
+                        app = card.app?.let { patchedMap[it.packageName] ?: iconUrlStore.patchOrRecord(it) },
+                        apps = card.apps.map { patchedMap[it.packageName] ?: iconUrlStore.patchOrRecord(it) }
+                    )
+                }
+            )
+        }
     }
 
     /**
@@ -615,7 +663,7 @@ internal class TodayFeedRepository(
 
     companion object {
         private const val MAX_CONCURRENT_PLAY_SHELVES = 3
-        private const val APPLE_FETCH_TIMEOUT_MS = 6_000L
+        private const val APPLE_FETCH_TIMEOUT_MS = 20_000L
 
         private val POPULAR_TRENDING_PACKAGES = listOf(
             "com.openai.chatgpt",
@@ -854,15 +902,10 @@ internal object TodayFeedCurator {
                 .distinctBy { it.packageName }
         )
 
-        val playFallbackCards = buildPlayFallbackTallCards(
-            candidates = localPlayFallbackPool,
-            playArtworkMap = playArtworkMap,
-            excludedPkgs = appleCards.mapTo(HashSet()) { it.app.packageName },
-            daySeed = daySeed
-        )
-
-        // Prefer live Apple editorial cards; fall back to Play landscape cards only when Apple pool < 11.
-        val tallPool = (appleCards + playFallbackCards).distinctBy { it.app.packageName }
+        // Strictly real Apple Today editorial cards only (zero Google Play featureGraphic backfill).
+        val tallPool = appleCards
+            .filter { it.isAppleEditorial && it.artworkUrl.isNotBlank() }
+            .distinctBy { it.app.packageName }
 
         // 1. Lead Hero Card (with cross-tab #1 exclusion + daily/PTR ring-buffer rotation)
         val leadHeroCard = selectLeadHeroCard(
@@ -1451,10 +1494,14 @@ internal class TodayTabDiskStore(
         val matchedStories = root.getAsJsonArray("matchedStories")?.mapNotNull(::parseMatchedStory).orEmpty()
 
         val leadHeroCard = root.get("leadHeroCard")?.let(::parseTallCard)
+            ?.takeIf { it.isAppleEditorial && it.artworkUrl.isNotBlank() }
         val compactSpotlightCard = root.get("compactSpotlightCard")?.let(::parseCompactSpotlight)
         val popularApps = root.appList("popularApps")
         val dreamBigStoryCard = root.get("dreamBigStoryCard")?.let(::parseDreamBig)
-        val todaysTopEvents = root.getAsJsonArray("todaysTopEvents")?.mapNotNull(::parseTallCard).orEmpty()
+        val todaysTopEvents = root.getAsJsonArray("todaysTopEvents")
+            ?.mapNotNull(::parseTallCard)
+            ?.filter { it.isAppleEditorial && it.artworkUrl.isNotBlank() }
+            .orEmpty()
         val discoverArcadeApps = root.appList("discoverArcadeApps")
         val poweredByAiApps = root.appList("poweredByAiApps")
         val essentialDailyApps = root.appList("essentialDailyApps")
@@ -1742,7 +1789,7 @@ internal class TodayTabDiskStore(
     companion object {
         private const val TAG = "TodayDiskStore"
         private const val FILE_NAME = "today_tab_snapshot_v1.json"
-        private const val SCHEMA_VERSION = 2
+        private const val SCHEMA_VERSION = 3
 
         fun parseAppInfoPublic(elem: JsonElement): AppInfo? {
             if (!elem.isJsonObject) return null
@@ -1824,6 +1871,177 @@ internal class TodayTabDiskStore(
                 runCatching { el.asBoolean }.getOrNull()
             } else null
         }
+    }
+}
+
+/**
+ * Atomic JSON disk store for the resolved multi-shelf Apple Today feed
+ * (`apple_editorial_today_v3.json`, 4h fresh TTL, 48h stale fallback).
+ */
+private class TodayMultiShelfDiskStore(private val storageDir: File) {
+    private val storeFile: File get() = File(storageDir, FILE_NAME)
+
+    fun clear() {
+        runCatching { if (storeFile.exists()) storeFile.delete() }
+    }
+
+    fun load(nowMs: Long = System.currentTimeMillis()): TodayMultiShelfSnapshot? = runCatching {
+        val file = storeFile
+        if (!file.exists() || !file.isFile) return null
+        val root = JsonParser.parseString(file.readText(Charsets.UTF_8))?.takeIf { it.isJsonObject }?.asJsonObject
+            ?: return null
+        val schema = root.get("schemaVersion")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+        if (schema != SCHEMA_VERSION) return null
+        val savedAtMs = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        if (savedAtMs <= 0L || (nowMs - savedAtMs) > STALE_TTL_MS) return null
+        val savedRegion = root.get("effectiveRegion")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        if (savedRegion.isNotBlank() && !savedRegion.equals(RegionManager.effectiveCountryCode(), ignoreCase = true)) {
+            return null
+        }
+        val updatesCount = root.get("updatesCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+        val shelvesArr = root.getAsJsonArray("shelves") ?: return null
+        val shelves = shelvesArr.mapNotNull { el ->
+            val obj = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+            val shelfIndex = obj.get("shelfIndex")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
+            val title = obj.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val subtitle = obj.get("subtitle")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            val cards = obj.getAsJsonArray("cards")?.mapNotNull { cEl ->
+                val cObj = cEl.takeIf { it.isJsonObject }?.asJsonObject ?: return@mapNotNull null
+                val kindName = cObj.get("kind")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                val kind = runCatching { AppleTodayCardKind.valueOf(kindName) }.getOrNull() ?: return@mapNotNull null
+                val posterArtworks = cObj.getAsJsonArray("posterArtworks")?.mapNotNull { pEl ->
+                    pEl.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+                }.orEmpty()
+                val raw = AppleTodayShelfCardRaw(
+                    kind = kind,
+                    style = cObj.get("style")?.takeIf { it.isJsonPrimitive }?.asString ?: "dark",
+                    heading = cObj.get("heading")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    title = cObj.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    subtitle = cObj.get("subtitle")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    eventStatusBadge = cObj.get("eventStatusBadge")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    artworkUrl = cObj.get("artworkUrl")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+                    artworkBgColorArgb = cObj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong,
+                    videoUrl = cObj.get("videoUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() },
+                    isDayPick = cObj.get("isDayPick")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false,
+                    posterArtworks = posterArtworks
+                )
+                val app = cObj.get("app")?.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseMiniApp)
+                val apps = cObj.getAsJsonArray("apps")?.mapNotNull { aEl ->
+                    aEl.takeIf { it.isJsonObject }?.asJsonObject?.let(::parseMiniApp)
+                }.orEmpty()
+                when (kind) {
+                    AppleTodayCardKind.SINGLE_ARTWORK -> if (app == null || raw.artworkUrl.isBlank()) null else MatchedTodayShelfCard(raw, app, emptyList())
+                    AppleTodayCardKind.MULTI_APP_LIST -> if (apps.size < 3) null else MatchedTodayShelfCard(raw, null, apps)
+                    AppleTodayCardKind.ICON_RIVER_CHART -> if (apps.size < 6) null else MatchedTodayShelfCard(raw, null, apps)
+                    AppleTodayCardKind.EDITORIAL_MULTI_APP_HERO -> if (apps.size < 2 || raw.artworkUrl.isBlank()) null else MatchedTodayShelfCard(raw, null, apps)
+                    AppleTodayCardKind.STREAMING_POSTER_RIVER -> if (app == null || raw.posterArtworks.size < 4) null else MatchedTodayShelfCard(raw, app, emptyList())
+                }
+            }.orEmpty()
+            if (cards.isEmpty()) null else MatchedTodayShelf(shelfIndex, title, subtitle, cards)
+        }
+        if (shelves.isEmpty()) null else TodayMultiShelfSnapshot(savedAtMs, shelves, updatesCount)
+    }.getOrNull()
+
+    fun save(snapshot: TodayMultiShelfSnapshot) {
+        if (snapshot.shelves.isEmpty()) return
+        runCatching {
+            storageDir.mkdirs()
+            val root = JsonObject().apply {
+                addProperty("schemaVersion", SCHEMA_VERSION)
+                addProperty("savedAtMs", snapshot.savedAtMs)
+                addProperty("effectiveRegion", RegionManager.effectiveCountryCode())
+                addProperty("updatesCount", snapshot.updatesCount)
+                add("shelves", JsonArray().apply {
+                    for (shelf in snapshot.shelves) {
+                        add(JsonObject().apply {
+                            addProperty("shelfIndex", shelf.shelfIndex)
+                            addProperty("title", shelf.title)
+                            addProperty("subtitle", shelf.subtitle)
+                            add("cards", JsonArray().apply {
+                                for (card in shelf.cards) {
+                                    add(JsonObject().apply {
+                                        addProperty("kind", card.raw.kind.name)
+                                        addProperty("style", card.raw.style)
+                                        addProperty("heading", card.raw.heading)
+                                        addProperty("title", card.raw.title)
+                                        addProperty("subtitle", card.raw.subtitle)
+                                        addProperty("eventStatusBadge", card.raw.eventStatusBadge)
+                                        addProperty("artworkUrl", card.raw.artworkUrl)
+                                        card.raw.artworkBgColorArgb?.let { addProperty("artworkBgColorArgb", it) }
+                                        card.raw.videoUrl?.let { addProperty("videoUrl", it) }
+                                        if (card.raw.isDayPick) addProperty("isDayPick", true)
+                                        if (card.raw.posterArtworks.isNotEmpty()) {
+                                            add("posterArtworks", JsonArray().apply {
+                                                card.raw.posterArtworks.forEach { add(it) }
+                                            })
+                                        }
+                                        card.app?.let { add("app", serializeMiniApp(it)) }
+                                        if (card.apps.isNotEmpty()) {
+                                            add("apps", JsonArray().apply {
+                                                card.apps.forEach { add(serializeMiniApp(it)) }
+                                            })
+                                        }
+                                    })
+                                }
+                            })
+                        })
+                    }
+                })
+            }
+            val tmp = File(storageDir, "${FILE_NAME}.tmp")
+            tmp.writeText(NetworkModule.gson.toJson(root), Charsets.UTF_8)
+            val target = storeFile
+            if (!tmp.renameTo(target)) {
+                tmp.copyTo(target, overwrite = true)
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun serializeMiniApp(app: AppInfo): JsonObject = JsonObject().apply {
+        addProperty("packageName", app.packageName)
+        addProperty("name", app.name)
+        addProperty("developer", app.developer)
+        app.iconUrl?.let { addProperty("iconUrl", it) }
+        addProperty("summary", app.summary)
+        addProperty("category", app.category)
+        addProperty("rating", app.rating)
+        addProperty("ratingCount", app.ratingCount)
+        addProperty("versionCode", app.versionCode)
+        addProperty("versionName", app.versionName)
+        addProperty("source", app.source)
+        addProperty("isFree", app.isFree)
+        app.formattedPrice?.let { addProperty("formattedPrice", it) }
+        app.offersIap?.let { addProperty("offersIap", it) }
+    }
+
+    private fun parseMiniApp(obj: JsonObject): AppInfo? {
+        val pkg = obj.get("packageName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val name = obj.get("name")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        if (pkg.isBlank() || name.isBlank()) return null
+        return AppInfo(
+            packageName = pkg,
+            name = name,
+            developer = obj.get("developer")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            iconUrl = obj.get("iconUrl")?.takeIf { it.isJsonPrimitive }?.asString,
+            summary = obj.get("summary")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            category = obj.get("category")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            rating = obj.get("rating")?.takeIf { it.isJsonPrimitive }?.asFloat ?: 0f,
+            ratingCount = obj.get("ratingCount")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+            versionCode = obj.get("versionCode")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
+            versionName = obj.get("versionName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            source = obj.get("source")?.takeIf { it.isJsonPrimitive }?.asString ?: "play",
+            isFree = obj.get("isFree")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
+            formattedPrice = obj.get("formattedPrice")?.takeIf { it.isJsonPrimitive }?.asString,
+            offersIap = obj.get("offersIap")?.takeIf { it.isJsonPrimitive }?.asBoolean
+        )
+    }
+
+    companion object {
+        private const val FILE_NAME = "apple_editorial_today_v4.json"
+        private const val SCHEMA_VERSION = 2
+        const val FRESH_TTL_MS = 4L * 60L * 60L * 1000L
+        const val STALE_TTL_MS = 48L * 60L * 60L * 1000L
     }
 }
 

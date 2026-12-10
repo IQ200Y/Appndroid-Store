@@ -5,12 +5,21 @@ import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.graphics.Matrix
 import android.graphics.drawable.BitmapDrawable
 import android.text.format.DateFormat
 import android.util.LruCache
+import android.view.TextureView
+import android.view.View
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -56,6 +65,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ArrowCircleDown
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -100,15 +110,24 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import androidx.core.graphics.ColorUtils
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.ExoPlayer
 import coil.imageLoader
 import coil.request.CachePolicy
 import coil.request.ImageRequest
@@ -177,6 +196,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -327,6 +347,89 @@ fun TodayScreen(
         val eventRows = tabletTopEvents.chunked(layout.todayColumns)
         Triple(leadCols to leadRows, tabletTopEvents, eventRows)
     }
+    var activeAppListModal by remember { mutableStateOf<TodayAppListModalPayload?>(null) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember { mutableStateOf(true) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val visibleShelves = remember(uiState.shelves, visibility) {
+        uiState.shelves.mapNotNull { shelf ->
+            val filteredCards = shelf.cards.mapNotNull { card ->
+                when (card) {
+                    is TodaySingleCardUiModel ->
+                        card.takeIf { it.artworkUrl.isNotBlank() && !visibility.isExcludedFromDiscovery(it.app.packageName) }
+                    is TodayMultiAppListCardUiModel -> {
+                        val apps = visibility.filterDiscovery(card.apps).toImmutableList()
+                        if (apps.size >= 3) card.copy(apps = apps) else null
+                    }
+                    is TodayIconRiverChartCardUiModel -> {
+                        val apps = visibility.filterDiscovery(card.apps).toImmutableList()
+                        if (apps.size >= 6) card.copy(apps = apps) else null
+                    }
+                    is TodayEditorialMultiAppHeroCardUiModel -> {
+                        val apps = visibility.filterDiscovery(card.apps).toImmutableList()
+                        if (apps.size >= 2 && card.artworkUrl.isNotBlank()) card.copy(apps = apps) else null
+                    }
+                    is TodayStreamingPosterRiverCardUiModel ->
+                        card.takeIf { it.posterArtworks.size >= 4 && !visibility.isExcludedFromDiscovery(it.app.packageName) }
+                }
+            }
+            if (filteredCards.isEmpty()) null else shelf.copy(cards = filteredCards.toImmutableList())
+        }
+    }
+
+    val videoItemKeyToCardId = remember(visibleShelves) {
+        buildMap<String, String> {
+            visibleShelves.forEach { shelf ->
+                shelf.cards.forEach { card ->
+                    val hasVideo = when (card) {
+                        is TodaySingleCardUiModel -> !card.videoUrl.isNullOrBlank()
+                        is TodayEditorialMultiAppHeroCardUiModel -> !card.videoUrl.isNullOrBlank()
+                        else -> false
+                    }
+                    if (hasVideo) {
+                        put("vcard-${shelf.shelfIndex}-${card.id}", card.id)
+                    }
+                }
+            }
+        }
+    }
+
+    val canAutoPlayVideo = isTabActive &&
+        isLifecycleResumed &&
+        !areOverlaysOpen &&
+        activeAppListModal == null &&
+        !glassConfig.isBatterySaverOverrideActive
+
+    val activeVideoCardId by remember(listState, videoItemKeyToCardId, canAutoPlayVideo) {
+        derivedStateOf {
+            if (!canAutoPlayVideo || videoItemKeyToCardId.isEmpty()) return@derivedStateOf null
+            val info = listState.layoutInfo
+            val viewportCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2
+            var bestCardId: String? = null
+            var bestDist = Int.MAX_VALUE
+            for (itemInfo in info.visibleItemsInfo) {
+                val cardId = videoItemKeyToCardId[itemInfo.key as? String] ?: continue
+                val itemCenter = itemInfo.offset + itemInfo.size / 2
+                val dist = abs(itemCenter - viewportCenter)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestCardId = cardId
+                }
+            }
+            bestCardId
+        }
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -436,263 +539,154 @@ fun TodayScreen(
                     }
                 }
 
-                // First-launch shimmer ONLY when disk cache is completely empty
-                if (uiState.leadHeroCard == null && uiState.todaysTopEvents.isEmpty()) {
-                    item(key = "today-first-launch-skeleton", contentType = "today-skeleton") {
-                        if (layout.isTablet) {
-                            TabletCenteredContainer {
-                                TodayTabletFirstLaunchSkeleton(
-                                    columns = layout.todayColumns,
-                                    horizontalPadding = layout.horizontalPadding
-                                )
+                if (visibleShelves.isEmpty()) {
+                    item(key = "today-apple-status", contentType = "today-apple-status") {
+                        if (uiState.isLoadingAppleToday) {
+                            if (layout.isTablet) {
+                                TabletCenteredContainer {
+                                    TodayTabletFirstLaunchSkeleton(
+                                        columns = layout.todayColumns,
+                                        horizontalPadding = layout.horizontalPadding
+                                    )
+                                }
+                            } else {
+                                TodayFirstLaunchSkeleton()
                             }
                         } else {
-                            TodayFirstLaunchSkeleton()
+                            if (layout.isTablet) {
+                                TabletCenteredContainer {
+                                    TodayStoriesRetryCard(
+                                        onRetry = { viewModel.retryAppleToday() },
+                                        modifier = Modifier.padding(horizontal = layout.horizontalPadding)
+                                    )
+                                }
+                            } else {
+                                TodayStoriesRetryCard(
+                                    onRetry = { viewModel.retryAppleToday() },
+                                    modifier = Modifier.padding(horizontal = TODAY_HORIZONTAL_PADDING)
+                                )
+                            }
+                            Spacer(Modifier.height(24.dp))
                         }
                     }
-                } else if (layout.isTablet) {
-                    val (leadColsAndRows, tabletTopEvents, eventRows) = tabletLeadPlan
-                    val (leadCols, leadRows) = leadColsAndRows
-                    if (leadRows.isNotEmpty()) {
-                        items(
-                            items = leadRows,
-                            key = { row -> row.joinToString("|") { it.key } },
-                            contentType = { "today-tablet-lead-row" }
-                        ) { rowItems ->
-                            TabletCenteredContainer {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = layout.horizontalPadding),
-                                    horizontalArrangement = Arrangement.spacedBy(20.dp),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    rowItems.forEach { cardItem ->
-                                        val editorialCellModifier = Modifier
-                                            .weight(1f)
-                                            .height(430.dp)
-                                        val listCellModifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 430.dp)
-                                        when (cardItem) {
-                                            is TodayTabletLeadCard.Tall -> TodayTallEditorialCard(
-                                                card = cardItem.card,
-                                                onOpenApp = onOpenApp,
-                                                useFixedAspectRatio = false,
-                                                modifier = editorialCellModifier
+                } else {
+                    visibleShelves.forEachIndexed { visibleIdx, shelf ->
+                        val shelfHPad = if (layout.isTablet) layout.horizontalPadding else 16.dp
+
+                        if (shelf.title.isNotBlank()) {
+                            item(key = "today-shelf-header-${shelf.shelfIndex}", contentType = "today-shelf-header") {
+                                val headerContent: @Composable () -> Unit = {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = shelfHPad)
+                                    ) {
+                                        if (visibleIdx > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(bottom = 14.dp)
+                                                    .height(0.5.dp)
+                                                    .background(
+                                                        if (colors.isDark) Color.White.copy(alpha = 0.12f)
+                                                        else Color.Black.copy(alpha = 0.10f)
+                                                    )
                                             )
-                                            is TodayTabletLeadCard.Popular -> TodayGroupedListCard(
-                                                model = cardItem.model,
-                                                onOpenApp = onOpenApp,
-                                                maxRows = 4,
-                                                fillHeight = false,
-                                                modifier = listCellModifier
-                                            )
-                                            is TodayTabletLeadCard.DreamBig -> TodayDreamBigCard(
-                                                story = cardItem.story,
-                                                onOpenShelf = onOpenShelf,
-                                                useFixedAspectRatio = false,
-                                                modifier = editorialCellModifier
+                                        }
+                                        Text(
+                                            text = shelf.title,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontSize = 22.sp,
+                                            lineHeight = 26.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = (-0.35).sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (shelf.subtitle.isNotBlank()) {
+                                            Spacer(Modifier.height(2.dp))
+                                            Text(
+                                                text = shelf.subtitle,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 14.sp,
+                                                lineHeight = 18.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
                                     }
-                                    repeat((leadCols - rowItems.size).coerceAtLeast(0)) {
-                                        Spacer(Modifier.weight(1f))
+                                }
+                                if (layout.isTablet) {
+                                    TabletCenteredContainer { headerContent() }
+                                } else {
+                                    headerContent()
+                                }
+                                Spacer(Modifier.height(12.dp))
+                            }
+                        }
+
+                        if (layout.isTablet && shelf.cards.size >= 2) {
+                            val rows = shelf.cards.chunked(layout.todayColumns)
+                            items(
+                                items = rows,
+                                key = { row -> "trow-${shelf.shelfIndex}-${row.joinToString("|") { it.id }}" },
+                                contentType = { "today-tablet-shelf-row" }
+                            ) { rowCards ->
+                                TabletCenteredContainer {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = shelfHPad),
+                                        horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        rowCards.forEach { card ->
+                                            TodayShelfCardItem(
+                                                card = card,
+                                                onOpenApp = onOpenApp,
+                                                onOpenAppList = { activeAppListModal = it },
+                                                isVideoActive = activeVideoCardId == card.id,
+                                                useFixedHeight = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        repeat((layout.todayColumns - rowCards.size).coerceAtLeast(0)) {
+                                            Spacer(Modifier.weight(1f))
+                                        }
                                     }
                                 }
+                                Spacer(Modifier.height(20.dp))
                             }
-                            Spacer(Modifier.height(20.dp))
-                        }
-                    }
-
-                    if (tabletTopEvents.isNotEmpty()) {
-                        item(key = "today-top-events-header", contentType = "today-events-header") {
-                            Spacer(Modifier.height(4.dp))
-                            TabletCenteredContainer {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = layout.horizontalPadding)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.today_events_header),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        fontSize = 24.sp,
-                                        lineHeight = 28.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.4).sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        text = stringResource(R.string.today_events_subtitle),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        fontSize = 14.sp,
-                                        lineHeight = 18.sp,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            Spacer(Modifier.height(14.dp))
-                        }
-
-                        items(
-                            items = eventRows,
-                            key = { row -> row.joinToString("|") { "today-event-${it.id}-${it.app.packageName}" } },
-                            contentType = { "today-tablet-event-row" }
-                        ) { rowCards ->
-                            TabletCenteredContainer {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = layout.horizontalPadding),
-                                    horizontalArrangement = Arrangement.spacedBy(20.dp)
-                                ) {
-                                    rowCards.forEach { card ->
-                                        TodayTallEditorialCard(
+                        } else {
+                            items(
+                                items = shelf.cards,
+                                key = { "vcard-${shelf.shelfIndex}-${it.id}" },
+                                contentType = { it::class.simpleName }
+                            ) { card ->
+                                val isActiveVid = activeVideoCardId == card.id
+                                if (layout.isTablet) {
+                                    TabletCenteredContainer {
+                                        TodayShelfCardItem(
                                             card = card,
                                             onOpenApp = onOpenApp,
-                                            useFixedAspectRatio = false,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(430.dp)
+                                            onOpenAppList = { activeAppListModal = it },
+                                            isVideoActive = isActiveVid,
+                                            modifier = Modifier.padding(horizontal = shelfHPad)
                                         )
                                     }
-                                    repeat((layout.todayColumns - rowCards.size).coerceAtLeast(0)) {
-                                        Spacer(Modifier.weight(1f))
-                                    }
+                                } else {
+                                    TodayShelfCardItem(
+                                        card = card,
+                                        onOpenApp = onOpenApp,
+                                        onOpenAppList = { activeAppListModal = it },
+                                        isVideoActive = isActiveVid,
+                                        modifier = Modifier.padding(horizontal = shelfHPad)
+                                    )
                                 }
+                                Spacer(Modifier.height(20.dp))
                             }
-                            Spacer(Modifier.height(20.dp))
                         }
                     }
-
-                    todayDiscoveryShelfSection(
-                        key = "today-shelf-discover-arcade",
-                        shelf = uiState.discoverArcadeShelf,
-                        visibleApps = visibleDiscoverArcadeApps,
-                        onOpenShelf = onOpenShelf,
-                        onOpenApp = onOpenApp
-                    )
-                    todayDiscoveryShelfSection(
-                        key = "today-shelf-powered-by-ai",
-                        shelf = uiState.poweredByAiShelf,
-                        visibleApps = visiblePoweredByAiApps,
-                        onOpenShelf = onOpenShelf,
-                        onOpenApp = onOpenApp
-                    )
-                    todayDiscoveryShelfSection(
-                        key = "today-shelf-essential-daily",
-                        shelf = uiState.essentialDailyShelf,
-                        visibleApps = visibleEssentialDailyApps,
-                        onOpenShelf = onOpenShelf,
-                        onOpenApp = onOpenApp
-                    )
-                } else {
-                    // Block 1: Lead Tall Editorial Card
-                    visibleLeadHeroCard?.let { lead ->
-                            item(key = "today-lead-hero-${lead.id}", contentType = "today-tall-card") {
-                                TodayTallEditorialCard(
-                                    card = lead,
-                                    onOpenApp = onOpenApp,
-                                    modifier = Modifier.padding(horizontal = TODAY_HORIZONTAL_PADDING)
-                                )
-                                Spacer(Modifier.height(24.dp))
-                            }
-                        }
-
-                    // Block 3: Grouped Trending List Card ("Try These Popular Apps")
-                    visiblePopularAppsCard?.let { popular ->
-                            item(key = "today-popular-grouped", contentType = "today-grouped-list") {
-                                TodayGroupedListCard(
-                                    model = popular,
-                                    onOpenApp = onOpenApp,
-                                    modifier = Modifier.padding(horizontal = TODAY_HORIZONTAL_PADDING)
-                                )
-                                Spacer(Modifier.height(24.dp))
-                            }
-                        }
-
-                    // Block 4: Dream Big Pure Visual Editorial Story Card
-                    uiState.dreamBigStoryCard?.takeIf { it.artworkUrl.isNotBlank() }?.let { dreamBig ->
-                        item(key = "today-dream-big", contentType = "today-dream-big") {
-                            TodayDreamBigSection(
-                                story = dreamBig,
-                                onOpenShelf = onOpenShelf
-                            )
-                            Spacer(Modifier.height(24.dp))
-                        }
-                    }
-
-                    // Block 5: Today's Top Events Vertical Magazine Stream
-                    if (validTopEvents.isNotEmpty()) {
-                        item(key = "today-top-events-header", contentType = "today-events-header") {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = TODAY_HORIZONTAL_PADDING)
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.today_events_header),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 24.sp,
-                                    lineHeight = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = (-0.4).sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = stringResource(R.string.today_events_subtitle),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 14.sp,
-                                    lineHeight = 18.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.height(14.dp))
-                        }
-
-                        items(
-                            items = validTopEvents,
-                            key = { "today-event-${it.id}-${it.app.packageName}" },
-                            contentType = { "today-tall-card" }
-                        ) { card ->
-                            TodayTallEditorialCard(
-                                card = card,
-                                onOpenApp = onOpenApp,
-                                modifier = Modifier.padding(horizontal = TODAY_HORIZONTAL_PADDING)
-                            )
-                            Spacer(Modifier.height(24.dp))
-                        }
-                    }
-
-                    // Block 6: Bottom 3-Row Discovery Shelves
-                    todayDiscoveryShelfSection(
-                        key = "today-shelf-discover-arcade",
-                        shelf = uiState.discoverArcadeShelf,
-                        visibleApps = visibleDiscoverArcadeApps,
-                        onOpenShelf = onOpenShelf,
-                        onOpenApp = onOpenApp
-                    )
-                    todayDiscoveryShelfSection(
-                        key = "today-shelf-powered-by-ai",
-                        shelf = uiState.poweredByAiShelf,
-                        visibleApps = visiblePoweredByAiApps,
-                        onOpenShelf = onOpenShelf,
-                        onOpenApp = onOpenApp
-                    )
-                    todayDiscoveryShelfSection(
-                        key = "today-shelf-essential-daily",
-                        shelf = uiState.essentialDailyShelf,
-                        visibleApps = visibleEssentialDailyApps,
-                        onOpenShelf = onOpenShelf,
-                        onOpenApp = onOpenApp
-                    )
                 }
             }
         }
@@ -706,6 +700,16 @@ fun TodayScreen(
                 } else {
                     48.dp
                 }
+            )
+        }
+        activeAppListModal?.let { payload ->
+            TodayChartAppsModal(
+                payload = payload,
+                onOpenApp = { app ->
+                    activeAppListModal = null
+                    onOpenApp(app)
+                },
+                onDismiss = { activeAppListModal = null }
             )
         }
         }
@@ -1016,10 +1020,12 @@ private fun TodayTallEditorialCard(
     card: TodayTallCardModel,
     onOpenApp: (AppInfo) -> Unit,
     modifier: Modifier = Modifier,
-    useFixedAspectRatio: Boolean = true
+    useFixedAspectRatio: Boolean = true,
+    isVideoActive: Boolean = false
 ) {
     val colors = LocalAppColors.current
-    val hasTopBadge = card.statusLabel.isNotBlank()
+    val hasTopBadge = card.statusLabel.isNotBlank() &&
+        !card.statusLabel.equals(card.eyebrow, ignoreCase = true)
     val artworkAccent = remember(card.artworkBgColorArgb) {
         card.artworkBgColorArgb?.let { applyTodayAppleHslGuard(Color(it.toInt())) }
     }
@@ -1095,6 +1101,14 @@ private fun TodayTallEditorialCard(
                 modifier = Modifier.fillMaxSize()
             )
 
+            if (!card.videoUrl.isNullOrBlank()) {
+                TodayCardVideoOverlay(
+                    videoUrl = card.videoUrl,
+                    isActive = isVideoActive,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1134,7 +1148,8 @@ private fun TodayTallEditorialCard(
             TodayCardEditorialCopyBlock(
                 eyebrow = card.eyebrow,
                 headline = card.headline,
-                subtitle = card.subtitle
+                subtitle = card.subtitle,
+                isDayPick = card.isDayPick
             )
 
             Spacer(Modifier.height(14.dp))
@@ -1781,17 +1796,20 @@ private fun TodayCardEditorialCopyBlock(
     eyebrow: String,
     headline: String,
     subtitle: String,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isDayPick: Boolean = false
 ) {
     val cleanEyebrow = remember(eyebrow) { StoreTextSanitizer.sanitizeSingleLine(eyebrow) }
-    val cleanHeadline = remember(headline) { StoreTextSanitizer.sanitizeSingleLine(headline) }
+    val cleanHeadline = remember(headline, isDayPick) {
+        if (isDayPick) headline.trim() else StoreTextSanitizer.sanitizeSingleLine(headline)
+    }
     val cleanSubtitle = remember(subtitle) { StoreTextSanitizer.sanitizeSingleLine(subtitle) }
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
     ) {
-        if (cleanEyebrow.isNotBlank()) {
+        if (!isDayPick && cleanEyebrow.isNotBlank()) {
             Text(
                 text = localizeTodayEditorialLabel(cleanEyebrow.uppercase(Locale.US)),
                 color = Color.White.copy(alpha = 0.78f),
@@ -1804,21 +1822,34 @@ private fun TodayCardEditorialCopyBlock(
             )
             Spacer(Modifier.height(3.dp))
         }
-        Text(
-            text = cleanHeadline,
-            color = Color.White,
-            fontSize = 24.sp,
-            lineHeight = 27.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.3).sp,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
+        if (isDayPick) {
+            Text(
+                text = cleanHeadline,
+                color = Color.White,
+                fontSize = 36.sp,
+                lineHeight = 36.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = (-0.8).sp,
+                maxLines = 3,
+                overflow = TextOverflow.Clip
+            )
+        } else {
+            Text(
+                text = cleanHeadline,
+                color = Color.White,
+                fontSize = 24.sp,
+                lineHeight = 27.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         if (cleanSubtitle.isNotBlank()) {
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(if (isDayPick) 6.dp else 4.dp))
             Text(
                 text = cleanSubtitle,
-                color = Color.White.copy(alpha = 0.84f),
+                color = Color.White.copy(alpha = 0.86f),
                 fontSize = 13.5.sp,
                 lineHeight = 17.sp,
                 fontWeight = FontWeight.Normal,
@@ -2137,3 +2168,1014 @@ private tailrec fun Context.findTodayActivity(): Activity? = when (this) {
 @Composable
 private fun localizeTodayEditorialLabel(raw: String): String =
     StoreCopyLocalizer.localizedEditorialBadge(raw)
+
+@Composable
+private fun TodayStoriesRetryCard(
+    onRetry: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    val shape = RoundedCornerShape(20.dp)
+    val surfaceColor = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(surfaceColor)
+            .border(0.75.dp, borderColor, shape)
+            .padding(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "Couldn't load Today stories",
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = "Check your connection and try again.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp
+        )
+        Spacer(Modifier.height(16.dp))
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(Color(0xFF0A84FF))
+                .clickable(onClick = onRetry)
+                .padding(horizontal = 22.dp, vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Retry",
+                color = Color.White,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
+}
+
+private data class TodayAppListModalPayload(
+    val heading: String,
+    val title: String,
+    val apps: ImmutableList<AppInfo>
+)
+
+@Composable
+private fun TodayCardVideoOverlay(
+    videoUrl: String,
+    isActive: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (!isActive || videoUrl.isBlank()) return
+    val context = LocalContext.current
+    var firstFrameRendered by remember(videoUrl) { mutableStateOf(false) }
+    val videoAlpha by animateFloatAsState(
+        targetValue = if (firstFrameRendered) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "todayVideoFadeIn"
+    )
+    val videoDims = remember(videoUrl) { intArrayOf(0, 0) }
+    val textureViewRef = remember(videoUrl) { arrayOfNulls<TextureView>(1) }
+
+    fun applyCenterCrop(tv: TextureView, vw: Int, vh: Int) {
+        val viewW = tv.width
+        val viewH = tv.height
+        if (viewW <= 0 || viewH <= 0 || vw <= 0 || vh <= 0) return
+        val scaleX = viewW.toFloat() / vw.toFloat()
+        val scaleY = viewH.toFloat() / vh.toFloat()
+        val scale = maxOf(scaleX, scaleY)
+        val scaledW = vw * scale
+        val scaledH = vh * scale
+        val matrix = Matrix().apply {
+            setScale(scaledW / viewW, scaledH / viewH, viewW / 2f, viewH / 2f)
+        }
+        tv.setTransform(matrix)
+    }
+
+    val exoPlayer = remember(videoUrl) {
+        ExoPlayer.Builder(context.applicationContext).build().apply {
+            volume = 0f
+            repeatMode = Player.REPEAT_MODE_ONE
+            playWhenReady = true
+            setMediaItem(MediaItem.fromUri(videoUrl))
+            prepare()
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                firstFrameRendered = true
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoDims[0] = videoSize.width
+                videoDims[1] = videoSize.height
+                textureViewRef[0]?.let { tv ->
+                    applyCenterCrop(tv, videoSize.width, videoSize.height)
+                }
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            textureViewRef[0]?.let { exoPlayer.clearVideoTextureView(it) }
+            textureViewRef[0] = null
+            exoPlayer.release()
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            TextureView(ctx).apply {
+                isOpaque = false
+                textureViewRef[0] = this
+                exoPlayer.setVideoTextureView(this)
+                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
+                    val tv = v as? TextureView ?: return@addOnLayoutChangeListener
+                    applyCenterCrop(tv, videoDims[0], videoDims[1])
+                }
+            }
+        },
+        update = { tv ->
+            textureViewRef[0] = tv
+            if (videoDims[0] > 0 && videoDims[1] > 0) {
+                applyCenterCrop(tv, videoDims[0], videoDims[1])
+            }
+        },
+        modifier = modifier.graphicsLayer { alpha = videoAlpha }
+    )
+}
+
+@Composable
+private fun TodayShelfCardItem(
+    card: TodayShelfCardUiModel,
+    onOpenApp: (AppInfo) -> Unit,
+    onOpenAppList: (TodayAppListModalPayload) -> Unit,
+    isVideoActive: Boolean,
+    useFixedHeight: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val fixedCardHeight = 430.dp
+    when (card) {
+        is TodaySingleCardUiModel -> {
+            val tallCard = remember(card) {
+                TodayTallCardModel(
+                    id = card.id,
+                    app = card.app,
+                    statusLabel = card.eventStatusBadge,
+                    eyebrow = card.heading,
+                    headline = card.title,
+                    subtitle = card.subtitle,
+                    artworkUrl = card.artworkUrl,
+                    artworkBgColorArgb = card.artworkBgColorArgb,
+                    isAppleEditorial = true,
+                    videoUrl = card.videoUrl,
+                    isDayPick = card.isDayPick
+                )
+            }
+            TodayTallEditorialCard(
+                card = tallCard,
+                onOpenApp = onOpenApp,
+                useFixedAspectRatio = !useFixedHeight,
+                isVideoActive = isVideoActive,
+                modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
+            )
+        }
+        is TodayMultiAppListCardUiModel -> TodayMultiAppListCard(
+            card = card,
+            onOpenApp = onOpenApp,
+            modifier = modifier
+        )
+        is TodayIconRiverChartCardUiModel -> TodayIconRiverChartCard(
+            card = card,
+            onClick = {
+                onOpenAppList(
+                    TodayAppListModalPayload(
+                        heading = card.heading,
+                        title = card.title,
+                        apps = card.apps
+                    )
+                )
+            },
+            modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
+        )
+        is TodayEditorialMultiAppHeroCardUiModel -> TodayEditorialMultiAppHeroCard(
+            card = card,
+            isVideoActive = isVideoActive,
+            onClick = {
+                onOpenAppList(
+                    TodayAppListModalPayload(
+                        heading = card.heading,
+                        title = card.title,
+                        apps = card.apps
+                    )
+                )
+            },
+            useFixedAspectRatio = !useFixedHeight,
+            modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
+        )
+        is TodayStreamingPosterRiverCardUiModel -> TodayStreamingPosterRiverCard(
+            card = card,
+            onOpenApp = onOpenApp,
+            modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
+        )
+    }
+}
+
+@Composable
+private fun TodayMultiAppListCard(
+    card: TodayMultiAppListCardUiModel,
+    onOpenApp: (AppInfo) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    val cardShape = RoundedCornerShape(20.dp)
+    val surfaceColor = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val dividerColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+    val displayApps = remember(card.apps) { card.apps.take(4) }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .shadow(
+                elevation = if (colors.isDark) 10.dp else 14.dp,
+                shape = cardShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.45f else 0.16f)
+            )
+            .clip(cardShape)
+            .background(surfaceColor)
+            .border(0.75.dp, borderColor, cardShape)
+            .padding(horizontal = 18.dp, vertical = 18.dp)
+    ) {
+        if (card.heading.isNotBlank()) {
+            Text(
+                text = localizeTodayEditorialLabel(card.heading).uppercase(),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.6.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(3.dp))
+        }
+        Text(
+            text = card.title,
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 23.sp,
+            lineHeight = 27.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+        Spacer(Modifier.height(14.dp))
+
+        displayApps.forEachIndexed { index, app ->
+            val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+            val originWarning = rememberAppOriginWarning(app.packageName, hasPendingUpdate)
+            val subtitle = localizedTodayAppSubtitle(app)
+            val displayName = remember(app.name) { cleanDisplayName(app.name) }
+            val iconUrl = remember(app.iconUrl) {
+                upgradePlayImageUrl(app.iconUrl.orEmpty(), 192).ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .appContextClickable(
+                        app = app,
+                        onClick = { onOpenApp(app) }
+                    )
+                    .padding(vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (colors.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
+                        .border(0.5.dp, borderColor, RoundedCornerShape(12.dp))
+                ) {
+                    CrossfadeAsyncImage(
+                        url = iconUrl,
+                        contentDescription = displayName,
+                        modifier = Modifier.fillMaxSize(),
+                        contentScale = ContentScale.Crop
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = displayName,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 15.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (subtitle.isNotBlank()) {
+                        Text(
+                            text = subtitle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    AppOriginWarningText(
+                        warning = originWarning,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        maxLines = 2
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                GetButton(
+                    app = app,
+                    compact = true
+                )
+            }
+            if (index < displayApps.lastIndex) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 60.dp)
+                        .height(0.5.dp)
+                        .background(dividerColor)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayIconRiverChartCard(
+    card: TodayIconRiverChartCardUiModel,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    val cardShape = RoundedCornerShape(20.dp)
+    val baseColor = remember(card.artworkBgColorArgb) {
+        val raw = card.artworkBgColorArgb?.let { Color(it.toInt()) }
+            ?: Color(0xFF141824)
+        applyTodayAppleHslGuard(raw)
+    }
+    val darkerEdge = remember(baseColor) {
+        Color(ColorUtils.blendARGB(baseColor.toArgb(), android.graphics.Color.BLACK, 0.36f))
+    }
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+
+    val row1Apps = remember(card.apps) {
+        val list = card.apps.filterIndexed { i, _ -> i % 2 == 0 }
+        if (list.size >= 4) list else card.apps.take(6)
+    }
+    val row2Apps = remember(card.apps) {
+        val list = card.apps.filterIndexed { i, _ -> i % 2 == 1 }
+        if (list.size >= 4) list else card.apps.reversed().take(6)
+    }
+
+    val iconSizeDp = 72.dp
+    val iconSpacingDp = 12.dp
+    val density = LocalDensity.current
+    val stepPx = with(density) { (iconSizeDp + iconSpacingDp).toPx() }
+    val row1LoopPx = (row1Apps.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
+    val row2LoopPx = (row2Apps.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
+
+    val infiniteTransition = rememberInfiniteTransition(label = "todayIconRiver")
+    val driftProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 28000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "todayIconRiverDrift"
+    )
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(348.dp)
+            .todayPressScale(0.975f)
+            .shadow(
+                elevation = if (colors.isDark) 12.dp else 16.dp,
+                shape = cardShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.18f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.18f)
+            )
+            .clip(cardShape)
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(baseColor, darkerEdge)
+                )
+            )
+            .border(0.75.dp, borderColor, cardShape)
+            .clickable(onClick = onClick)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(iconSpacingDp),
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .graphicsLayer {
+                            translationX = -(driftProgress * row1LoopPx)
+                        }
+                ) {
+                    repeat(2) {
+                        row1Apps.forEach { app ->
+                            TodayRiverAppIcon(app = app, size = iconSizeDp)
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(iconSpacingDp),
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .graphicsLayer {
+                            translationX = -row2LoopPx + (driftProgress * row2LoopPx)
+                        }
+                ) {
+                    repeat(2) {
+                        row2Apps.forEach { app ->
+                            TodayRiverAppIcon(app = app, size = iconSizeDp)
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .align(Alignment.CenterStart)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(baseColor, Color.Transparent)
+                        )
+                    )
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .align(Alignment.CenterEnd)
+                    .background(
+                        Brush.horizontalGradient(
+                            colors = listOf(Color.Transparent, baseColor)
+                        )
+                    )
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
+            if (card.heading.isNotBlank()) {
+                Text(
+                    text = localizeTodayEditorialLabel(card.heading).uppercase(),
+                    color = Color.White.copy(alpha = 0.72f),
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.7.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(4.dp))
+            }
+            Text(
+                text = card.title,
+                color = Color.White,
+                fontSize = 24.sp,
+                lineHeight = 28.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.4).sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (card.subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = card.subtitle,
+                    color = Color.White.copy(alpha = 0.78f),
+                    fontSize = 13.sp,
+                    lineHeight = 17.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayRiverAppIcon(
+    app: AppInfo,
+    size: Dp
+) {
+    val iconShape = RoundedCornerShape(16.dp)
+    val displayName = remember(app.name) { cleanDisplayName(app.name) }
+    val iconUrl = remember(app.iconUrl) {
+        upgradePlayImageUrl(app.iconUrl.orEmpty(), 192).ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
+    }
+    Box(
+        modifier = Modifier
+            .size(size)
+            .shadow(4.dp, iconShape, clip = false)
+            .clip(iconShape)
+            .background(Color.White.copy(alpha = 0.12f))
+            .border(0.5.dp, Color.White.copy(alpha = 0.22f), iconShape)
+    ) {
+        CrossfadeAsyncImage(
+            url = iconUrl,
+            contentDescription = displayName,
+            modifier = Modifier.fillMaxSize(),
+            contentScale = ContentScale.Crop
+        )
+    }
+}
+
+@Composable
+private fun TodayEditorialMultiAppHeroCard(
+    card: TodayEditorialMultiAppHeroCardUiModel,
+    isVideoActive: Boolean,
+    onClick: () -> Unit,
+    useFixedAspectRatio: Boolean = true,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    val artworkAccent = remember(card.artworkBgColorArgb) {
+        card.artworkBgColorArgb?.let { applyTodayAppleHslGuard(Color(it.toInt())) }
+    }
+    val targetBaseColor = rememberTodayEditorialColor(
+        primaryUrl = card.artworkUrl,
+        secondaryUrl = card.apps.firstOrNull()?.iconUrl,
+        fallback = artworkAccent ?: Color(0xFF1A2236)
+    )
+    val cardBaseColor by animateColorAsState(
+        targetValue = targetBaseColor,
+        animationSpec = tween(durationMillis = 240),
+        label = "todayMultiHeroBaseColor"
+    )
+    val artworkFeatherBrush = remember(cardBaseColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.40f to Color.Transparent,
+                0.68f to cardBaseColor.copy(alpha = 0.64f),
+                0.88f to cardBaseColor.copy(alpha = 0.96f),
+                1.00f to cardBaseColor
+            )
+        )
+    }
+
+    Box(
+        modifier = modifier
+            .then(if (useFixedAspectRatio) Modifier.todayEditorialCardSize() else Modifier)
+            .todayPressScale(0.985f)
+            .iosCardShadow(
+                cornerRadius = 18.dp,
+                isDark = colors.isDark,
+                blurRadius = 22.dp,
+                offsetY = 9.dp,
+                spread = 0.dp,
+                alpha = 0.16f
+            )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(TODAY_CARD_SHAPE)
+                .background(cardBaseColor)
+                .clickable(onClick = onClick)
+        ) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.76f)
+            ) {
+                CrossfadeAsyncImage(
+                    url = card.artworkUrl,
+                    contentDescription = card.title,
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.Center,
+                    filterQuality = FilterQuality.Low,
+                    showShimmer = true,
+                    targetWidth = 420.dp,
+                    targetHeight = 330.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (!card.videoUrl.isNullOrBlank()) {
+                    TodayCardVideoOverlay(
+                        videoUrl = card.videoUrl,
+                        isActive = isVideoActive,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(artworkFeatherBrush)
+                )
+            }
+
+            Column(modifier = Modifier.fillMaxSize()) {
+                Spacer(Modifier.weight(1f))
+
+                TodayCardEditorialCopyBlock(
+                    eyebrow = card.heading,
+                    headline = card.title,
+                    subtitle = card.subtitle
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black.copy(alpha = 0.24f))
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    card.apps.take(6).forEach { app ->
+                        TodayRiverAppIcon(app = app, size = 44.dp)
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.80f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayStreamingPosterRiverCard(
+    card: TodayStreamingPosterRiverCardUiModel,
+    onOpenApp: (AppInfo) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalAppColors.current
+    val cardShape = RoundedCornerShape(20.dp)
+    val baseColor = remember(card.artworkBgColorArgb) {
+        val raw = card.artworkBgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF141824)
+        applyTodayAppleHslGuard(raw)
+    }
+    val darkerEdge = remember(baseColor) {
+        Color(ColorUtils.blendARGB(baseColor.toArgb(), android.graphics.Color.BLACK, 0.36f))
+    }
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f)
+
+    val row1Posters = remember(card.posterArtworks) {
+        val list = card.posterArtworks.filterIndexed { i, _ -> i % 2 == 0 }
+        if (list.size >= 3) list else card.posterArtworks.take(6)
+    }
+    val row2Posters = remember(card.posterArtworks) {
+        val list = card.posterArtworks.filterIndexed { i, _ -> i % 2 == 1 }
+        if (list.size >= 3) list else card.posterArtworks.reversed().take(6)
+    }
+
+    val posterW = 92.dp
+    val posterH = 112.dp
+    val spacing = 10.dp
+    val density = LocalDensity.current
+    val stepPx = with(density) { (posterW + spacing).toPx() }
+    val row1LoopPx = (row1Posters.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
+    val row2LoopPx = (row2Posters.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
+
+    val infiniteTransition = rememberInfiniteTransition(label = "todayPosterRiver")
+    val driftProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 32000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "todayPosterRiverDrift"
+    )
+    val categoryText = localizedTodayAppSubtitle(card.app)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .todayPressScale(0.985f)
+            .shadow(
+                elevation = if (colors.isDark) 12.dp else 16.dp,
+                shape = cardShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.18f),
+                spotColor = Color.Black.copy(alpha = if (colors.isDark) 0.50f else 0.18f)
+            )
+            .clip(cardShape)
+            .background(Brush.verticalGradient(colors = listOf(baseColor, darkerEdge)))
+            .border(0.75.dp, borderColor, cardShape)
+            .appContextClickable(app = card.app) { onOpenApp(card.app) }
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(252.dp)
+                .padding(top = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .graphicsLayer { translationX = -(driftProgress * row1LoopPx) }
+                ) {
+                    repeat(2) {
+                        row1Posters.forEach { url ->
+                            Box(
+                                modifier = Modifier
+                                    .size(width = posterW, height = posterH)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                            ) {
+                                CrossfadeAsyncImage(
+                                    url = url,
+                                    contentDescription = card.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(spacing),
+                    modifier = Modifier
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .graphicsLayer { translationX = -row2LoopPx + (driftProgress * row2LoopPx) }
+                ) {
+                    repeat(2) {
+                        row2Posters.forEach { url ->
+                            Box(
+                                modifier = Modifier
+                                    .size(width = posterW, height = posterH)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color.White.copy(alpha = 0.10f))
+                            ) {
+                                CrossfadeAsyncImage(
+                                    url = url,
+                                    contentDescription = card.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(24.dp)
+                    .align(Alignment.CenterStart)
+                    .background(Brush.horizontalGradient(listOf(baseColor, Color.Transparent)))
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .width(24.dp)
+                    .align(Alignment.CenterEnd)
+                    .background(Brush.horizontalGradient(listOf(Color.Transparent, baseColor)))
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        TodayCardEditorialCopyBlock(
+            eyebrow = card.heading,
+            headline = card.title,
+            subtitle = card.subtitle
+        )
+        Spacer(Modifier.height(14.dp))
+        TodayCardAppFooterStrip(
+            app = card.app,
+            subtitleOverride = categoryText
+        )
+    }
+}
+
+@Composable
+private fun TodayChartAppsModal(
+    payload: TodayAppListModalPayload,
+    onOpenApp: (AppInfo) -> Unit,
+    onDismiss: () -> Unit
+) {
+    BackHandler(onBack = onDismiss)
+    val colors = LocalAppColors.current
+    val sheetBg = if (colors.isDark) Color(0xFF141416) else Color(0xFFF8F8FA)
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+    val dividerColor = if (colors.isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(40f)
+            .background(Color.Black.copy(alpha = 0.56f))
+            .clickable(onClick = onDismiss),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight(0.84f)
+                .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                .background(sheetBg)
+                .border(
+                    width = 0.75.dp,
+                    color = borderColor,
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+                )
+                .clickable(enabled = false) {}
+                .padding(top = 14.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    if (payload.heading.isNotBlank()) {
+                        Text(
+                            text = localizeTodayEditorialLabel(payload.heading).uppercase(),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                            maxLines = 1
+                        )
+                    }
+                    Text(
+                        text = payload.title,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 21.sp,
+                        lineHeight = 25.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f))
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.5.dp)
+                    .background(dividerColor)
+            )
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 8.dp,
+                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+                )
+            ) {
+                itemsIndexed(
+                    items = payload.apps,
+                    key = { idx, app -> "chart-app-$idx-${app.packageName}" }
+                ) { index, app ->
+                    val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+                    val originWarning = rememberAppOriginWarning(app.packageName, hasPendingUpdate)
+                    val subtitle = localizedTodayAppSubtitle(app)
+                    val displayName = remember(app.name) { cleanDisplayName(app.name) }
+                    val iconUrl = remember(app.iconUrl) {
+                        upgradePlayImageUrl(app.iconUrl.orEmpty(), 192).ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .appContextClickable(
+                                app = app,
+                                onClick = { onOpenApp(app) }
+                            )
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${index + 1}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.width(24.dp)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (colors.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
+                                .border(0.5.dp, borderColor, RoundedCornerShape(12.dp))
+                        ) {
+                            CrossfadeAsyncImage(
+                                url = iconUrl,
+                                contentDescription = displayName,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = displayName,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 15.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitle.isNotBlank()) {
+                                Text(
+                                    text = subtitle,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            AppOriginWarningText(
+                                warning = originWarning,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
+                                maxLines = 2
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        GetButton(
+                            app = app,
+                            compact = true
+                        )
+                    }
+                    if (index < payload.apps.lastIndex) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 86.dp)
+                                .height(0.5.dp)
+                                .background(dividerColor)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
