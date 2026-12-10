@@ -1169,33 +1169,6 @@ object UpdatesRepository {
         InstallerEngine.startDownload(item.playApp, forcedSource = forced)
     }
 
-    private val OFFICIAL_STORE_INSTALLERS = setOf(
-        "com.android.vending",
-        "com.sec.android.app.samsungapps",
-        "com.amazon.venezia",
-        "com.huawei.appmarket",
-        "com.xiaomi.market",
-        "com.oppo.market",
-        "com.vivo.appstore",
-        "org.fdroid.fdroid",
-        "org.fdroid.basic",
-        "com.aurora.store"
-    )
-
-    private val MODDED_CERT_MARKERS = listOf(
-        "android debug",
-        "androiddebugkey",
-        "revanced",
-        "lucky patcher",
-        "mt manager",
-        "np manager",
-        "testkey",
-        "test-keys",
-        "apktool",
-        "patched",
-        "modded"
-    )
-
     internal fun isUnpurchasedPaidApp(
         app: AppInfo,
         isRealAccount: Boolean,
@@ -1215,72 +1188,13 @@ object UpdatesRepository {
         storeManagedPackages: Set<String>,
         versionHistoryPackages: Set<String>,
         conflictPackages: Set<String>
-    ): UpdateOriginWarning {
-        val pm = context.packageManager
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            PackageManager.GET_SIGNING_CERTIFICATES
-        } else {
-            @Suppress("DEPRECATION")
-            PackageManager.GET_SIGNATURES
-        }
-        val info = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(flags.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(packageName, flags)
-            }
-        }.getOrNull() ?: return UpdateOriginWarning.NONE
-
-        val appFlags = info.applicationInfo?.flags ?: 0
-        val isSystemOrUpdatedSystem = (appFlags and
-            (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
-        if (isSystemOrUpdatedSystem) return UpdateOriginWarning.NONE
-
-        if (packageName in conflictPackages) {
-            return UpdateOriginWarning.CONFIRMED_MODDED
-        }
-
-        if (hasModdedSigningCertificate(info)) {
-            return UpdateOriginWarning.CONFIRMED_MODDED
-        }
-
-        if (packageName in storeManagedPackages || packageName in versionHistoryPackages) {
-            return UpdateOriginWarning.NONE
-        }
-
-        val installer = resolveSystemInstallerPackage(context, packageName)
-        val isOfficialStore = installer != null &&
-            (installer == context.packageName || installer in OFFICIAL_STORE_INSTALLERS)
-        return if (!isOfficialStore) {
-            UpdateOriginWarning.SIDELOADED_MAYBE_MODDED
-        } else {
-            UpdateOriginWarning.NONE
-        }
-    }
-
-    private fun hasModdedSigningCertificate(info: PackageInfo): Boolean {
-        val signatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners
-                ?: info.signingInfo?.signingCertificateHistory
-        } else {
-            @Suppress("DEPRECATION")
-            info.signatures
-        } ?: return false
-
-        val factory = runCatching { CertificateFactory.getInstance("X.509") }.getOrNull() ?: return false
-        for (sig in signatures) {
-            val cert = runCatching {
-                factory.generateCertificate(ByteArrayInputStream(sig.toByteArray())) as? X509Certificate
-            }.getOrNull() ?: continue
-            val dn = "${cert.subjectX500Principal?.name.orEmpty()} ${cert.issuerX500Principal?.name.orEmpty()}"
-                .lowercase(Locale.ROOT)
-            if (MODDED_CERT_MARKERS.any { marker -> dn.contains(marker) }) {
-                return true
-            }
-        }
-        return false
-    }
+    ): UpdateOriginWarning = InstalledAppOriginClassifier.classifySyncOffMain(
+        context = context,
+        packageName = packageName,
+        storeManagedPackages = storeManagedPackages,
+        versionHistoryPackages = versionHistoryPackages,
+        conflictPackages = conflictPackages
+    )
 
     /** Queues sequential updates for safe regular available updates, excluding Version History and modded/sideloaded apps. */
     fun updateAll(excludePackages: Set<String>? = null) {

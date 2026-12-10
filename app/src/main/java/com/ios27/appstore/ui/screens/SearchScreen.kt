@@ -141,7 +141,10 @@ import com.ios27.appstore.data.settings.StoreCopyLocalizer
 import com.ios27.appstore.ui.components.AppsSectionDivider
 import com.ios27.appstore.ui.components.AppsSectionHeader
 import com.ios27.appstore.ui.components.CrossfadeAsyncImage
+import com.ios27.appstore.ui.components.AppOriginWarningText
 import com.ios27.appstore.ui.components.GetButton
+import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
+import com.ios27.appstore.ui.components.rememberAppOriginWarning
 import com.ios27.appstore.ui.components.IosCategoryAppRow
 import com.ios27.appstore.ui.components.IosCategoryListScreen
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
@@ -2016,6 +2019,20 @@ private fun SearchResultBlock(
             Spacer(Modifier.height(10.dp))
         }
 
+        val hasPendingUpdate = rememberAppHasPendingUpdate(item.app)
+        val originWarning = rememberAppOriginWarning(
+            packageName = item.app.packageName,
+            isUpdateAvailable = hasPendingUpdate
+        )
+        AppOriginWarningText(
+            warning = originWarning,
+            maxLines = 2,
+            modifier = Modifier.padding(
+                top = if (item.developerName.isBlank() && item.metadataTags.isEmpty() && item.screenshots.isEmpty()) 6.dp else 0.dp,
+                bottom = if (item.screenshots.isNotEmpty()) 8.dp else 2.dp
+            )
+        )
+
         // Row 3: Adaptive screenshots preview (1 full-width landscape OR 3 portrait columns)
         if (item.screenshots.isNotEmpty()) {
             if (item.isLandscape) {
@@ -2369,6 +2386,20 @@ private fun TabletSearchResultCard(
         } else if (item.screenshots.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
         }
+
+        val tabletHasPendingUpdate = rememberAppHasPendingUpdate(item.app)
+        val tabletOriginWarning = rememberAppOriginWarning(
+            packageName = item.app.packageName,
+            isUpdateAvailable = tabletHasPendingUpdate
+        )
+        AppOriginWarningText(
+            warning = tabletOriginWarning,
+            maxLines = 2,
+            modifier = Modifier.padding(
+                top = if (item.developerName.isBlank() && item.metadataTags.isEmpty() && item.screenshots.isEmpty()) 6.dp else 0.dp,
+                bottom = if (item.screenshots.isNotEmpty()) 8.dp else 2.dp
+            )
+        )
 
         if (item.screenshots.isNotEmpty()) {
             if (item.isLandscape) {

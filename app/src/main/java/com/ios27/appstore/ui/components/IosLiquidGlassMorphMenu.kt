@@ -43,6 +43,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -885,7 +886,7 @@ fun IosLiquidGlassMorphMenuHost(
                                     if (minDim.isFinite() && minDim > 2f) {
                                         vibrancy()
                                         if (blurPx.isFinite() && blurPx > 0.5f) {
-                                            blur(blurPx)
+                                            blur(blurPx, edgeTreatment = TileMode.Clamp)
                                         }
                                         if (popupsStyle == GlassSurfaceStyle.LIQUID_GLASS) {
                                             val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
@@ -917,6 +918,10 @@ fun IosLiquidGlassMorphMenuHost(
                                 },
                                 layerBlock = {
                                     alpha = frameHolder.currentCardAlpha(animProgress.value)
+                                },
+                                onDrawBackdrop = { drawBackdrop ->
+                                    drawRect(if (isDark) Color(0xFF0A0A0C) else Color(0xFFF2F2F7))
+                                    drawBackdrop()
                                 },
                                 onDrawSurface = {
                                     val customSurfaceTint = config.surfaceTintColor

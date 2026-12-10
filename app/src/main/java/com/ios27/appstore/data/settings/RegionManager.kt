@@ -128,16 +128,18 @@ object RegionManager {
         if (price.isEmpty() || price.equals("Free", ignoreCase = true)) return null
 
         val upper = price.uppercase(Locale.US)
-        // Explicit multi-country / shared currencies must fall back.
-        if (SHARED_CURRENCY_REGEX.containsMatchIn(upper)) return null
+        // Explicit multi-country / shared currencies (including "US$") must not match sub-prefixes like "S$".
+        if (SHARED_CURRENCY_REGEX.containsMatchIn(upper) || US_DOLLAR_PREFIX_REGEX.containsMatchIn(upper)) {
+            return null
+        }
         if (price.contains('€')) return null
 
         for ((regex, country) in ISO_CURRENCY_TO_COUNTRY) {
             if (regex.containsMatchIn(upper)) return country
         }
 
-        for ((prefix, country) in PREFIX_TO_COUNTRY) {
-            if (upper.contains(prefix)) return country
+        for ((regex, country) in PREFIX_TO_COUNTRY) {
+            if (regex.containsMatchIn(upper)) return country
         }
 
         // Single-char currency symbols (checked after multi-char prefixes like E£, CA$, R$, MX$, A$)
@@ -186,6 +188,7 @@ object RegionManager {
     }
 
     private val SHARED_CURRENCY_REGEX = Regex("\\b(USD|EUR|XOF|XAF|XCD)\\b")
+    private val US_DOLLAR_PREFIX_REGEX = Regex("(?<![A-Z])US\\$")
 
     private val ISO_CURRENCY_TO_COUNTRY: List<Pair<Regex, String>> = listOf(
         "IQD" to "IQ",
@@ -245,7 +248,7 @@ object RegionManager {
         "ISK" to "IS"
     ).map { (code, country) -> Regex("\\b$code\\b") to country }
 
-    private val PREFIX_TO_COUNTRY: List<Pair<String, String>> = listOf(
+    private val PREFIX_TO_COUNTRY: List<Pair<Regex, String>> = listOf(
         "CA$" to "CA",
         "AU$" to "AU",
         "MX$" to "MX",
@@ -257,7 +260,7 @@ object RegionManager {
         "R$" to "BR",
         "S$" to "SG",
         "E£" to "EG"
-    )
+    ).map { (prefix, country) -> Regex("(?<![A-Z])${Regex.escape(prefix)}") to country }
 
     private val TIMEZONE_TO_COUNTRY: Map<String, String> = mapOf(
         "Asia/Baghdad" to "IQ",

@@ -7,6 +7,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.shape.GenericShape
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,7 +33,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import com.ios27.appstore.R
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -291,27 +294,15 @@ private fun sweptRocketFinPath(cx: Float, s: Float, sideSign: Float): Path = Pat
     close()
 }
 
-/** Search tab — bold iOS App Store magnifying glass in 24×24 canonical coordinates. */
+/** Search tab — iOS App Store magnifying glass vector drawable. */
 @Composable
 internal fun SearchGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Canvas(modifier) {
-        drawCanonical24 { s ->
-            val stroke = 2.35f * s
-            drawCircle(
-                color = tint,
-                radius = 6.3f * s,
-                center = Offset(10.5f * s, 10.5f * s),
-                style = Stroke(width = stroke)
-            )
-            drawLine(
-                color = tint,
-                start = Offset(15.1f * s, 15.1f * s),
-                end = Offset(19.8f * s, 19.8f * s),
-                strokeWidth = stroke,
-                cap = StrokeCap.Round
-            )
-        }
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_nav_search),
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -333,46 +324,15 @@ internal fun GridGlyph(modifier: Modifier = Modifier, tint: Color = Color.White)
     }
 }
 
-/**
- * Today tab — vertical App Store editorial card in 24×24 canonical coordinates
- * with 2.0 stroke frame, two left-aligned header bars, and solid lower feature block.
- */
+/** Today tab — iOS App Store editorial card vector drawable. */
 @Composable
 internal fun CalendarGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Canvas(modifier) {
-        drawCanonical24 { s ->
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(4.75f * s, 2.25f * s),
-                size = Size(14.5f * s, 19.5f * s),
-                cornerRadius = CornerRadius(3.0f * s, 3.0f * s),
-                style = Stroke(width = 2.0f * s)
-            )
-
-            val barStroke = 1.75f * s
-            drawLine(
-                color = tint,
-                start = Offset(7.5f * s, 6.3f * s),
-                end = Offset(14.5f * s, 6.3f * s),
-                strokeWidth = barStroke,
-                cap = StrokeCap.Round
-            )
-            drawLine(
-                color = tint,
-                start = Offset(7.5f * s, 9.2f * s),
-                end = Offset(11.8f * s, 9.2f * s),
-                strokeWidth = barStroke,
-                cap = StrokeCap.Round
-            )
-
-            drawRoundRect(
-                color = tint,
-                topLeft = Offset(7.3f * s, 11.7f * s),
-                size = Size(9.4f * s, 7.2f * s),
-                cornerRadius = CornerRadius(1.4f * s, 1.4f * s)
-            )
-        }
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_nav_today),
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+    )
 }
 
 @Composable
@@ -395,193 +355,37 @@ internal fun StarGlyph(modifier: Modifier = Modifier, tint: Color = Color.White)
     }
 }
 
-/**
- * Arcade tab — 3D chunky isometric console base with seamless 2.1 vertical front skirt,
- * true BlendMode.Clear oval action button and socket collar cutouts, and upright ball joystick.
- */
+/** Arcade tab — iOS App Store isometric arcade joystick vector drawable. */
 @Composable
 internal fun ArcadeGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Canvas(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-        drawCanonical24 { s ->
-            // Chunky 3D isometric base (top rounded diamond + 2.1 vertical front skirt)
-            val basePath = extrudedIsometricBasePath(
-                cx = 12.0f * s,
-                topY = 10.6f * s,
-                rightX = 21.2f * s,
-                bottomY = 19.4f * s,
-                leftX = 2.8f * s,
-                cornerRadius = 2.0f * s,
-                skirtDepth = 2.1f * s
-            )
-            drawPath(path = basePath, color = tint)
-
-            // True transparent oval action button cutout on the left deck
-            drawOval(
-                color = Color.Black,
-                topLeft = Offset((7.4f - 1.25f) * s, (15.0f - 0.85f) * s),
-                size = Size(2.5f * s, 1.7f * s),
-                blendMode = BlendMode.Clear
-            )
-
-            // Subtle base socket collar cutout where the stick meets the deck
-            drawOval(
-                color = Color.Black,
-                topLeft = Offset((12.0f - 1.9f) * s, (14.3f - 1.1f) * s),
-                size = Size(3.8f * s, 2.2f * s),
-                style = Stroke(width = 0.9f * s),
-                blendMode = BlendMode.Clear
-            )
-
-            // Vertical joystick shaft sitting cleanly inside the recessed socket collar + solid ball knob
-            drawLine(
-                color = tint,
-                start = Offset(12.0f * s, 13.95f * s),
-                end = Offset(12.0f * s, 6.6f * s),
-                strokeWidth = 2.1f * s,
-                cap = StrokeCap.Round
-            )
-            drawCircle(
-                color = tint,
-                radius = 2.75f * s,
-                center = Offset(12.0f * s, 5.2f * s)
-            )
-        }
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_nav_arcade),
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+    )
 }
 
-/**
- * Games tab — plump 45°-tilted App Store rocket with smoothly rounded nose, curved swept-back
- * side fins emerging gracefully from the lower waist, curved tail base, BlendMode.Clear circular
- * porthole, and plump teardrop flame.
- */
+/** Games tab — iOS App Store rocket vector drawable. */
 @Composable
 internal fun RocketGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Canvas(modifier.graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }) {
-        drawCanonical24 { s ->
-            val cx = 12f * s
-            rotate(degrees = 45f, pivot = Offset(cx, cx)) {
-                // Smooth plump aerodynamic fuselage pointing up in local space (-> (20.2, 3.8) rotated)
-                val fuselage = Path().apply {
-                    moveTo(cx, 0.42f * s)
-                    cubicTo(
-                        13.65f * s, 0.42f * s,
-                        15.95f * s, 4.15f * s,
-                        15.95f * s, 8.65f * s
-                    )
-                    cubicTo(
-                        15.95f * s, 12.15f * s,
-                        15.30f * s, 15.20f * s,
-                        14.38f * s, 17.18f * s
-                    )
-                    // Slightly curved tail base centered at (8.2f, 15.8f) when rotated
-                    quadraticTo(cx, 17.64f * s, 9.62f * s, 17.18f * s)
-                    cubicTo(
-                        8.70f * s, 15.20f * s,
-                        8.05f * s, 12.15f * s,
-                        8.05f * s, 8.65f * s
-                    )
-                    cubicTo(
-                        8.05f * s, 4.15f * s,
-                        10.35f * s, 0.42f * s,
-                        cx, 0.42f * s
-                    )
-                    close()
-                }
-
-                val rightFin = sweptRocketFinPath(cx = cx, s = s, sideSign = 1f)
-                val leftFin = sweptRocketFinPath(cx = cx, s = s, sideSign = -1f)
-                val body = Path.combine(
-                    PathOperation.Union,
-                    fuselage,
-                    Path.combine(PathOperation.Union, rightFin, leftFin)
-                )
-                drawPath(path = body, color = tint)
-
-                // Plump rounded teardrop exhaust flame separated by a clean ~1.4f gap behind tail
-                val flame = Path().apply {
-                    moveTo(cx, 18.82f * s)
-                    cubicTo(
-                        13.52f * s, 18.82f * s,
-                        14.22f * s, 19.72f * s,
-                        14.04f * s, 20.80f * s
-                    )
-                    cubicTo(
-                        13.82f * s, 22.05f * s,
-                        12.72f * s, 23.62f * s,
-                        cx, 23.82f * s
-                    )
-                    cubicTo(
-                        11.28f * s, 23.62f * s,
-                        10.18f * s, 22.05f * s,
-                        9.96f * s, 20.80f * s
-                    )
-                    cubicTo(
-                        9.78f * s, 19.72f * s,
-                        10.48f * s, 18.82f * s,
-                        cx, 18.82f * s
-                    )
-                    close()
-                }
-                drawPath(path = flame, color = tint)
-            }
-
-            // Crisp true transparent porthole cutout centered at (14.4f, 9.6f)
-            drawCircle(
-                color = Color.Black,
-                radius = 1.85f * s,
-                center = Offset(14.4f * s, 9.6f * s),
-                blendMode = BlendMode.Clear
-            )
-        }
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_nav_games),
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+    )
 }
 
-/**
- * Apps tab — 3 solid isometric rounded layers in 24×24 canonical coordinates:
- * rounded top diamond plus two bold parallel V-shaped chevrons of equal visual thickness
- * and crisp transparent separation gaps.
- */
+/** Apps tab — iOS App Store stacked isometric layers vector drawable. */
 @Composable
 internal fun StackedDiamondsGlyph(modifier: Modifier = Modifier, tint: Color = Color.White) {
-    Canvas(modifier) {
-        drawCanonical24 { s ->
-            val cornerR = 1.8f * s
-
-            // Layer 1: Solid filled rounded isometric diamond
-            val topDiamond = roundedCornerPolygonPath(
-                points = listOf(
-                    Offset(12.0f * s, 2.6f * s),
-                    Offset(21.0f * s, 7.2f * s),
-                    Offset(12.0f * s, 11.8f * s),
-                    Offset(3.0f * s, 7.2f * s)
-                ),
-                radius = cornerR
-            )
-            drawPath(path = topDiamond, color = tint)
-
-            // Layers 2 & 3: Two thick parallel V-shaped chevrons matching CornerPathEffect(1.8 * s)
-            val strokeWidth = 2.35f * s
-            val chevronStyle = Stroke(
-                width = strokeWidth,
-                cap = StrokeCap.Round,
-                join = StrokeJoin.Round,
-                pathEffect = PathEffect.cornerPathEffect(cornerR)
-            )
-            // Round caps extend half-stroke outward; inset endpoints so all 3 layers align flush
-            val leftX = 4.75f * s
-            val rightX = 19.25f * s
-            val endRise = (12.0f * s - leftX) * (4.6f / 9.0f)
-
-            for (bottomCenterY in listOf(15.25f * s, 20.0f * s)) {
-                val chevron = Path().apply {
-                    moveTo(leftX, bottomCenterY - endRise)
-                    lineTo(12.0f * s, bottomCenterY)
-                    lineTo(rightX, bottomCenterY - endRise)
-                }
-                drawPath(path = chevron, color = tint, style = chevronStyle)
-            }
-        }
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_nav_apps),
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+    )
 }
 
 @Composable

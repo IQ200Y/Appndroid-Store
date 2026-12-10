@@ -276,6 +276,16 @@ private fun SearchResultRow(app: AppInfo, onClick: () -> Unit) {
                 style = AppTypography.footnote,
                 maxLines = 1
             )
+            val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+            val originWarning = rememberAppOriginWarning(
+                packageName = app.packageName,
+                isUpdateAvailable = hasPendingUpdate
+            )
+            AppOriginWarningText(
+                warning = originWarning,
+                maxLines = 2,
+                modifier = Modifier.padding(top = 2.dp)
+            )
         }
         Spacer(Modifier.width(8.dp))
         GetButton(app = app)

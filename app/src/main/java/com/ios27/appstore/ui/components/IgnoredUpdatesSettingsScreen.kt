@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -232,22 +233,25 @@ internal fun IgnoredUpdateAppRow(
 
         Box(
             modifier = Modifier
+                .widthIn(min = 74.dp)
+                .height(32.dp)
                 .clip(CircleShape)
-                .background(if (isDark) IosBlue.copy(alpha = 0.22f) else IosBlue.copy(alpha = 0.12f))
+                .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7))
                 .pressScale(0.95f)
                 .clickable(role = Role.Button) {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onRestore()
                 }
-                .padding(horizontal = 13.dp, vertical = 7.dp),
+                .padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = stringResource(R.string.ignored_updates_restore),
                 color = IosBlue,
                 fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

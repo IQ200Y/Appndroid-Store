@@ -121,7 +121,10 @@ import com.ios27.appstore.data.settings.StoreCopyLocalizer
 import com.ios27.appstore.ui.components.AppsSectionDivider
 import com.ios27.appstore.ui.components.AppsSectionHeader
 import com.ios27.appstore.ui.components.CrossfadeAsyncImage
+import com.ios27.appstore.ui.components.AppOriginWarningText
 import com.ios27.appstore.ui.components.GetButton
+import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
+import com.ios27.appstore.ui.components.rememberAppOriginWarning
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
 import com.ios27.appstore.ui.components.IosPullToRefreshBox
 import com.ios27.appstore.ui.components.IosShimmerBox
@@ -1164,6 +1167,18 @@ private fun GamesShelfRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+                val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+                val originWarning = rememberAppOriginWarning(
+                    packageName = app.packageName,
+                    isUpdateAvailable = hasPendingUpdate
+                )
+                AppOriginWarningText(
+                    warning = originWarning,
+                    maxLines = 2,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    modifier = Modifier.padding(top = 2.dp)
                 )
             }
         }

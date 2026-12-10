@@ -13,10 +13,16 @@ import androidx.annotation.StringRes
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -57,6 +63,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.PhotoLibrary
@@ -1120,17 +1127,31 @@ private fun AccountSettingsMainContent(
     ) {
         // ---- Account Header & Multi-Account Card ----
         item(key = "sec-account-header", contentType = "account-card") {
+            var accountsExpanded by remember { mutableStateOf(false) }
+            val accountChevronRotation by animateFloatAsState(
+                targetValue = if (accountsExpanded) 180f else 0f,
+                label = "accountCardChevron"
+            )
+            val isSignedIn = authState is PlayAuthState.SignedIn
+            val avatarSize = if (isSignedIn) 54.dp else 64.dp
             IosSettingsCard {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .then(
+                            if (isSignedIn) {
+                                Modifier.clickable { accountsExpanded = !accountsExpanded }
+                            } else {
+                                Modifier
+                            }
+                        )
                         .padding(horizontal = 16.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(modifier = Modifier.wrapContentSize(Alignment.TopStart)) {
                         Box(
                             modifier = Modifier
-                                .size(64.dp)
+                                .size(avatarSize)
                                 .morphMenuAnchor(avatarAnchor)
                                 .pressScale(0.95f)
                                 .clickable(
@@ -1144,16 +1165,16 @@ private fun AccountSettingsMainContent(
 
                             Box(
                                 modifier = Modifier
-                                    .size(64.dp)
+                                    .size(avatarSize)
                                     .clip(CircleShape)
                                     .background(avatarRingBg)
-                                    .border(0.75.dp, avatarBorder, CircleShape),
+                                    .border(if (isSignedIn) 1.dp else 0.75.dp, avatarBorder, CircleShape),
                                 contentAlignment = Alignment.Center
                             ) {
                                 ProfileAvatarContent(
                                     avatarModel = settingsState.avatarConfig.effectiveAvatarModel,
                                     tint = IosBlue,
-                                    iconSize = 32.dp,
+                                    iconSize = if (isSignedIn) 28.dp else 32.dp,
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .clip(CircleShape)
@@ -1165,7 +1186,7 @@ private fun AccountSettingsMainContent(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .size(22.dp)
+                                    .size(if (isSignedIn) 20.dp else 22.dp)
                                     .clip(CircleShape)
                                     .background(IosBlue)
                                     .border(1.8.dp, cardBg, CircleShape),
@@ -1175,7 +1196,7 @@ private fun AccountSettingsMainContent(
                                     imageVector = Icons.Rounded.CameraAlt,
                                     contentDescription = stringResource(R.string.settings_edit_profile_photo_cd),
                                     tint = Color.White,
-                                    modifier = Modifier.size(12.dp)
+                                    modifier = Modifier.size(if (isSignedIn) 11.dp else 12.dp)
                                 )
                             }
                         }
@@ -1236,7 +1257,7 @@ private fun AccountSettingsMainContent(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 fontSize = 17.sp,
                                 lineHeight = 21.sp,
-                                fontWeight = FontWeight.Bold,
+                                fontWeight = if (isSignedIn) FontWeight.SemiBold else FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -1265,16 +1286,6 @@ private fun AccountSettingsMainContent(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (authState.gsfId.isNotBlank()) {
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = stringResource(R.string.settings_gsf_id_fmt, authState.gsfId.uppercase()),
-                                    color = mutedColor,
-                                    fontSize = 11.5.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         } else {
                             Spacer(Modifier.height(2.dp))
                             Text(
@@ -1286,127 +1297,173 @@ private fun AccountSettingsMainContent(
                             )
                         }
                     }
-                }
 
-                IosSettingsDivider()
+                    if (isSignedIn) {
+                        Spacer(Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = mutedColor,
+                            modifier = Modifier
+                                .size(20.dp)
+                                .graphicsLayer { rotationZ = accountChevronRotation }
+                        )
+                    }
+                }
 
                 when (authState) {
                     is PlayAuthState.SignedIn -> {
-                        if (savedAccounts.size >= 2) {
-                            savedAccounts.forEach { account ->
-                                val isActive = if (!activeAccountId.isNullOrBlank()) {
-                                    account.accountId == activeAccountId
-                                } else {
-                                    account.email.equals(authState.email, ignoreCase = true)
-                                }
-                                val accountTitle = account.displayName
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: account.email
-                                val accountSubtitle = buildString {
-                                    if (!account.displayName.isNullOrBlank() &&
-                                        !account.displayName.equals(account.email, ignoreCase = true)
-                                    ) {
-                                        append(account.email)
-                                        append(" • ")
+                        val otherAccounts = savedAccounts.filterNot { account ->
+                            if (!activeAccountId.isNullOrBlank()) {
+                                account.accountId == activeAccountId
+                            } else {
+                                account.email.equals(authState.email, ignoreCase = true)
+                            }
+                        }
+                        AnimatedVisibility(
+                            visible = accountsExpanded,
+                            enter = expandVertically() + fadeIn(),
+                            exit = shrinkVertically() + fadeOut()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                IosSettingsDivider()
+
+                                if (authState.gsfId.isNotBlank()) {
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Text(
+                                            text = stringResource(
+                                                R.string.settings_gsf_id_fmt,
+                                                authState.gsfId.uppercase()
+                                            ),
+                                            color = mutedColor,
+                                            fontSize = 12.sp,
+                                            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 16.dp, vertical = 9.dp)
+                                        )
                                     }
-                                    append(account.countryName)
+                                    IosSettingsDivider()
+                                }
+
+                                if (otherAccounts.isNotEmpty()) {
+                                    Text(
+                                        text = stringResource(R.string.settings_switch_account),
+                                        color = mutedColor,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        letterSpacing = 0.4.sp,
+                                        modifier = Modifier.padding(
+                                            start = 16.dp,
+                                            end = 16.dp,
+                                            top = 10.dp,
+                                            bottom = 4.dp
+                                        )
+                                    )
+                                    otherAccounts.forEach { account ->
+                                        val accountTitle = account.displayName
+                                            ?.takeIf { it.isNotBlank() }
+                                            ?: account.email
+                                        val accountSubtitle = buildString {
+                                            if (!account.displayName.isNullOrBlank() &&
+                                                !account.displayName.equals(account.email, ignoreCase = true)
+                                            ) {
+                                                append(account.email)
+                                                append(" · ")
+                                            }
+                                            append(account.countryName)
+                                        }
+
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    accountsExpanded = false
+                                                    onSwitchAccount(account.accountId)
+                                                }
+                                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = accountTitle,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    fontSize = 15.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Spacer(Modifier.height(1.dp))
+                                                Text(
+                                                    text = accountSubtitle,
+                                                    color = mutedColor,
+                                                    fontSize = 12.5.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        IosSettingsDivider()
+                                    }
                                 }
 
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable {
-                                            if (!isActive) {
-                                                onSwitchAccount(account.accountId)
-                                            }
-                                        }
-                                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                                        .clickable { onSignInClick() }
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = accountTitle,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            fontSize = 15.5.sp,
-                                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Spacer(Modifier.height(1.dp))
-                                        Text(
-                                            text = accountSubtitle,
-                                            color = mutedColor,
-                                            fontSize = 12.5.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                    if (isActive) {
-                                        Spacer(Modifier.width(8.dp))
-                                        Icon(
-                                            imageVector = Icons.Rounded.Check,
-                                            contentDescription = stringResource(R.string.settings_active_account_cd),
-                                            tint = IosBlue,
-                                            modifier = Modifier.size(19.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = stringResource(R.string.settings_add_another_account),
+                                        color = IosBlue,
+                                        fontSize = 16.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
                                 IosSettingsDivider()
-                            }
-                        }
+                                Box(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .morphMenuAnchor(signOutAnchor)
+                                            .clickable { showSignOutConfirm = true }
+                                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.settings_sign_out),
+                                            color = IosRed,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
 
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onSignInClick() }
-                                .padding(horizontal = 16.dp, vertical = 13.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = stringResource(R.string.settings_add_another_account),
-                                color = IosBlue,
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        IosSettingsDivider()
-                        Box(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .morphMenuAnchor(signOutAnchor)
-                                    .clickable { showSignOutConfirm = true }
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.settings_sign_out),
-                                    color = IosRed,
-                                    fontSize = 16.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-
-                            MorphConfirmMenu(
-                                expanded = showSignOutConfirm,
-                                title = stringResource(R.string.settings_sign_out_title),
-                                message = stringResource(R.string.settings_sign_out_message),
-                                confirmLabel = stringResource(R.string.settings_sign_out),
-                                destructive = true,
-                                anchor = signOutAnchor,
-                                anchorCornerRadiusDp = 20.dp,
-                                horizontalAlignment = MorphMenuAlignment.Center,
-                                preferAbove = true,
-                                onDismiss = { showSignOutConfirm = false },
-                                onConfirm = {
-                                    showSignOutConfirm = false
-                                    onSignOut()
+                                    MorphConfirmMenu(
+                                        expanded = showSignOutConfirm,
+                                        title = stringResource(R.string.settings_sign_out_title),
+                                        message = stringResource(R.string.settings_sign_out_message),
+                                        confirmLabel = stringResource(R.string.settings_sign_out),
+                                        destructive = true,
+                                        anchor = signOutAnchor,
+                                        anchorCornerRadiusDp = 20.dp,
+                                        horizontalAlignment = MorphMenuAlignment.Center,
+                                        preferAbove = true,
+                                        onDismiss = { showSignOutConfirm = false },
+                                        onConfirm = {
+                                            showSignOutConfirm = false
+                                            onSignOut()
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
                     }
 
                     is PlayAuthState.Authenticating -> {
+                        IosSettingsDivider()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1424,6 +1481,7 @@ private fun AccountSettingsMainContent(
 
                     is PlayAuthState.SignedOut,
                     is PlayAuthState.Error -> {
+                        IosSettingsDivider()
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

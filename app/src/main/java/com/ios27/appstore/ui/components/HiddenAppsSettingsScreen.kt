@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -343,18 +344,21 @@ private fun HiddenFilteredAppRow(
         Spacer(Modifier.width(10.dp))
         Box(
             modifier = Modifier
+                .widthIn(min = 74.dp)
+                .height(32.dp)
                 .clip(CircleShape)
-                .background(IosBlue.copy(alpha = if (isDark) 0.22f else 0.12f))
+                .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7))
                 .clickable(role = Role.Button, onClick = onRestore)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
+                .padding(horizontal = 14.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(
                 text = stringResource(R.string.action_restore),
                 color = IosBlue,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

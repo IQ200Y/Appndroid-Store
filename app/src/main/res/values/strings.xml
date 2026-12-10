@@ -82,6 +82,7 @@
     <string name="settings_sign_in">Sign In</string>
     <string name="settings_sign_out">Sign Out</string>
     <string name="settings_add_another_account">Add Another Account</string>
+    <string name="settings_switch_account">SWITCH ACCOUNT</string>
     <string name="settings_not_signed_in">Not Signed In</string>
     <string name="settings_not_connected">Not Connected</string>
     <string name="settings_connecting">Connecting…</string>

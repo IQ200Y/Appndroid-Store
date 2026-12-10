@@ -1059,13 +1059,13 @@ internal fun TabletFloatingTabPill(
                                     TopNavTabIcon(
                                         tabId = tab.id,
                                         tint = inactiveTint,
-                                        size = 18.dp,
+                                        size = 28.dp,
                                         modifier = iconBoxMod.graphicsLayer { alpha = (1f - tabProximity()).coerceIn(0f, 1f) }
                                     )
                                     TopNavTabIcon(
                                         tabId = tab.id,
                                         tint = TABLET_ACTIVE_BLUE,
-                                        size = 18.dp,
+                                        size = 28.dp,
                                         modifier = iconBoxMod.graphicsLayer { alpha = tabProximity().coerceIn(0f, 1f) }
                                     )
                                 }
@@ -1084,21 +1084,21 @@ internal fun TabletFloatingTabPill(
                                     TopNavTabIcon(
                                         tabId = tab.id,
                                         tint = inactiveTint,
-                                        size = 21.dp,
+                                        size = 28.dp,
                                         modifier = iconBoxMod.graphicsLayer { alpha = (1f - tabProximity()).coerceIn(0f, 1f) }
                                     )
                                     TopNavTabIcon(
                                         tabId = tab.id,
                                         tint = TABLET_ACTIVE_BLUE,
-                                        size = 21.dp,
+                                        size = 28.dp,
                                         modifier = iconBoxMod.graphicsLayer { alpha = tabProximity().coerceIn(0f, 1f) }
                                     )
                                 }
                             }
 
                             displayMode == NavBarDisplayMode.ICONS_AND_LABELS -> {
-                                val iconDp = if (isCompactWidth) 18.dp else 19.dp
-                                val textSp = if (isCompactWidth) 9.5f else 10f
+                                val iconDp = 28.dp
+                                val textSp = 10.5f
                                 Box(
                                     modifier = slotModifier.padding(horizontal = 3.dp),
                                     contentAlignment = Alignment.Center

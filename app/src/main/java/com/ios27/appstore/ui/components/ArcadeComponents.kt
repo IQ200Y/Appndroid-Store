@@ -826,6 +826,18 @@ private fun ArcadeShelfRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+            val originWarning = rememberAppOriginWarning(
+                packageName = app.packageName,
+                isUpdateAvailable = hasPendingUpdate
+            )
+            AppOriginWarningText(
+                warning = originWarning,
+                maxLines = 2,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
         }
 
         Spacer(Modifier.width(10.dp))

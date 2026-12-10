@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -69,6 +70,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1004,72 +1006,14 @@ private fun RedActionGlassPillMenu(
 internal fun CloudDownloadOutlineGlyph(
     modifier: Modifier = Modifier,
     tint: Color = IOS_BLUE,
-    strokeWidth: Dp = 1.85.dp
+    @Suppress("UNUSED_PARAMETER") strokeWidth: Dp = 1.85.dp
 ) {
-    Canvas(modifier = modifier) {
-        val s = size.minDimension / 24f
-        val dx = (size.width - 24f * s) * 0.5f
-        val dy = (size.height - 24f * s) * 0.5f
-        val strokePx = strokeWidth.toPx()
-
-        val cloudPath = Path().apply {
-            moveTo(dx + 8.2f * s, dy + 17.0f * s)
-            lineTo(dx + 6.5f * s, dy + 17.0f * s)
-            cubicTo(
-                dx + 4.0f * s, dy + 17.0f * s,
-                dx + 2.2f * s, dy + 15.1f * s,
-                dx + 2.2f * s, dy + 12.7f * s
-            )
-            cubicTo(
-                dx + 2.2f * s, dy + 10.6f * s,
-                dx + 3.7f * s, dy + 8.9f * s,
-                dx + 5.8f * s, dy + 8.6f * s
-            )
-            cubicTo(
-                dx + 6.3f * s, dy + 5.4f * s,
-                dx + 9.1f * s, dy + 3.4f * s,
-                dx + 12.4f * s, dy + 3.6f * s
-            )
-            cubicTo(
-                dx + 15.6f * s, dy + 3.8f * s,
-                dx + 18.0f * s, dy + 6.2f * s,
-                dx + 18.2f * s, dy + 9.2f * s
-            )
-            cubicTo(
-                dx + 20.4f * s, dy + 9.5f * s,
-                dx + 21.8f * s, dy + 11.2f * s,
-                dx + 21.8f * s, dy + 13.2f * s
-            )
-            cubicTo(
-                dx + 21.8f * s, dy + 15.3f * s,
-                dx + 20.1f * s, dy + 17.0f * s,
-                dx + 17.9f * s, dy + 17.0f * s
-            )
-            lineTo(dx + 15.8f * s, dy + 17.0f * s)
-        }
-
-        val arrowHeadPath = Path().apply {
-            moveTo(dx + 9.4f * s, dy + 17.7f * s)
-            lineTo(dx + 12.0f * s, dy + 20.4f * s)
-            lineTo(dx + 14.6f * s, dy + 17.7f * s)
-        }
-
-        val strokeStyle = Stroke(
-            width = strokePx,
-            cap = StrokeCap.Round,
-            join = StrokeJoin.Round
-        )
-
-        drawPath(path = cloudPath, color = tint, style = strokeStyle)
-        drawLine(
-            color = tint,
-            start = Offset(dx + 12.0f * s, dy + 10.8f * s),
-            end = Offset(dx + 12.0f * s, dy + 20.2f * s),
-            strokeWidth = strokePx,
-            cap = StrokeCap.Round
-        )
-        drawPath(path = arrowHeadPath, color = tint, style = strokeStyle)
-    }
+    Icon(
+        painter = painterResource(R.drawable.ic_icloud_download),
+        contentDescription = null,
+        tint = tint,
+        modifier = modifier
+    )
 }
 
 /**

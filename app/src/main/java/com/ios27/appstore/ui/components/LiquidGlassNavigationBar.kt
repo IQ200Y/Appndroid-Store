@@ -1335,7 +1335,7 @@ fun LiquidGlassNavBarPreview(
 private fun TabIcon(
     tabId: Int,
     tint: Color,
-    iconSize: Dp = 22.dp,
+    iconSize: Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
     val iconModifier = modifier.size(iconSize)
@@ -1453,11 +1453,11 @@ private fun NavTabFace(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(23.dp)
+                        .size(28.dp)
                         .then(iconScaleModifier),
                     contentAlignment = Alignment.Center
                 ) {
-                    TabIcon(tabId, tint, iconSize = 23.dp)
+                    TabIcon(tabId, tint, iconSize = 28.dp)
                 }
             }
         }
@@ -1495,18 +1495,18 @@ private fun NavTabFace(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(22.dp)
+                        .size(28.dp)
                         .then(iconScaleModifier),
                     contentAlignment = Alignment.Center
                 ) {
-                    TabIcon(tabId, tint)
+                    TabIcon(tabId, tint, iconSize = 28.dp)
                 }
-                Spacer(Modifier.height(3.dp))
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = label,
                     style = AppTypography.caption2.copy(
-                        fontSize = 10.sp,
-                        lineHeight = 12.sp,
+                        fontSize = 10.5.sp,
+                        lineHeight = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.1).sp,
                         textAlign = TextAlign.Center

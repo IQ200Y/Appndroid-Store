@@ -171,8 +171,11 @@ import com.ios27.appstore.data.settings.MirrorProbeResult
 import com.ios27.appstore.data.settings.StoreCopyLocalizer
 import com.ios27.appstore.data.video.isDirectMediaUrl
 import com.ios27.appstore.ui.components.GetButton
+import com.ios27.appstore.ui.components.AppOriginWarningText
 import com.ios27.appstore.ui.components.IosActionButtonVariant
 import com.ios27.appstore.ui.components.IosAppActionButton
+import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
+import com.ios27.appstore.ui.components.rememberAppOriginWarning
 import com.ios27.appstore.ui.components.IosLiquidGlassCircleButton
 import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenu
 import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenuHost
@@ -1367,6 +1370,19 @@ private fun DetailHeroHeader(
                 }
             }
         }
+
+        val hasPendingUpdate = rememberAppHasPendingUpdate(uiState.appInfo)
+        val originWarning = rememberAppOriginWarning(
+            packageName = uiState.packageName,
+            isUpdateAvailable = hasPendingUpdate
+        )
+        AppOriginWarningText(
+            warning = originWarning,
+            maxLines = 3,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            modifier = Modifier.padding(top = 10.dp)
+        )
 
         if (uiState.appInfo.isFullDiscountFree) {
             Spacer(Modifier.height(10.dp))

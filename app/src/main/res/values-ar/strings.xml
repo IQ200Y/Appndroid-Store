@@ -74,6 +74,7 @@
     <string name="settings_sign_in">تسجيل الدخول</string>
     <string name="settings_sign_out">تسجيل الخروج</string>
     <string name="settings_add_another_account">إضافة حساب آخر</string>
+    <string name="settings_switch_account">تبديل الحساب</string>
     <string name="settings_not_signed_in">غير مسجل الدخول</string>
     <string name="settings_not_connected">غير متصل</string>
     <string name="settings_connecting">جارٍ الاتصال…</string>

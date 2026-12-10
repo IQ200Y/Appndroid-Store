@@ -88,6 +88,7 @@ import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.InstallState
 import com.ios27.appstore.data.repository.AppUpdateItem
 import com.ios27.appstore.data.repository.InstalledAppItem
+import com.ios27.appstore.data.repository.UpdateOriginWarning
 import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
@@ -940,8 +941,6 @@ private fun InstalledAppRow(
 
                 InstalledSourceMorphPopover(
                     expanded = showSourceTooltip,
-                    appName = item.appName,
-                    metaSubtitle = subtitle,
                     sourceDisplay = item.installSourceDisplay,
                     isDark = isDark,
                     anchor = sourceAnchor,
@@ -956,19 +955,21 @@ private fun InstalledAppRow(
                 Box(
                     modifier = Modifier
                         .morphMenuAnchor(uninstallAnchor)
+                        .height(32.dp)
                         .clip(CircleShape)
-                        .background(IosRed.copy(alpha = 0.14f))
-                        .pressScale(0.95f)
+                        .background(Color(0xFFFF3B30))
+                        .pressScale(0.94f)
                         .clickable(role = Role.Button, onClick = onUninstallClick)
-                        .padding(horizontal = 13.dp, vertical = 7.dp),
+                        .padding(horizontal = 14.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = stringResource(R.string.installed_uninstall),
-                        color = IosRed,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        color = Color.White,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -982,17 +983,38 @@ private fun InstalledAppRow(
                 )
             }
         }
-        if (!isTablet && updateItem != null) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 60.dp, top = 4.dp, bottom = 4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IosAppActionButton(
-                    app = updateItem.playApp,
-                    compact = true,
-                    variant = IosActionButtonVariant.SECONDARY_PILL
+        if (updateItem != null) {
+            val classifiedWarning = rememberAppOriginWarning(
+                packageName = item.packageName,
+                isUpdateAvailable = true
+            )
+            val originWarning = if (updateItem.originWarning != UpdateOriginWarning.NONE) {
+                updateItem.originWarning
+            } else {
+                classifiedWarning
+            }
+            if (!isTablet) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 60.dp, top = 4.dp, bottom = 4.dp)
+                ) {
+                    IosAppActionButton(
+                        app = updateItem.playApp,
+                        compact = true,
+                        variant = IosActionButtonVariant.SECONDARY_PILL
+                    )
+                    AppOriginWarningText(
+                        warning = originWarning,
+                        maxLines = 3,
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            } else if (originWarning != UpdateOriginWarning.NONE) {
+                AppOriginWarningText(
+                    warning = originWarning,
+                    maxLines = 3,
+                    modifier = Modifier.padding(start = 60.dp, top = 2.dp, bottom = 4.dp)
                 )
             }
         }
@@ -1002,54 +1024,31 @@ private fun InstalledAppRow(
 @Composable
 private fun InstalledSourceMorphPopover(
     expanded: Boolean,
-    appName: String,
-    metaSubtitle: String,
     sourceDisplay: String,
     isDark: Boolean,
     anchor: IosMorphMenuAnchor,
     onDismiss: () -> Unit
 ) {
     val primaryText = if (isDark) Color.White else Color(0xFF000000)
-    val secondaryText = if (isDark) Color(0xFFB4B4BC) else Color(0xFF6E6E73)
-    val hairline = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
 
     IosLiquidGlassMorphMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
         anchor = anchor,
         anchorCornerRadiusDp = 18.dp,
-        targetCornerRadiusDp = 26.dp,
+        targetCornerRadiusDp = 20.dp,
         preferAbove = true,
         horizontalAlignment = MorphMenuAlignment.End
     ) {
-        Column(
+        Box(
             modifier = Modifier
-                .widthIn(min = 216.dp, max = 290.dp)
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .widthIn(min = 164.dp, max = 276.dp)
+                .padding(horizontal = 15.dp, vertical = 11.dp)
         ) {
             Text(
-                text = appName,
-                fontSize = 14.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = primaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = metaSubtitle,
-                fontSize = 12.sp,
-                color = secondaryText,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Spacer(Modifier.height(10.dp))
-            HorizontalDivider(thickness = 0.5.dp, color = hairline)
-            Spacer(Modifier.height(10.dp))
-            Text(
                 text = stringResource(R.string.installed_source_fmt, sourceDisplay),
-                fontSize = 13.sp,
-                lineHeight = 17.sp,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
                 fontWeight = FontWeight.Medium,
                 color = primaryText,
                 maxLines = 2,

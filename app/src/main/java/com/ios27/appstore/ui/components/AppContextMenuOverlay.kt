@@ -224,214 +224,166 @@ fun AppContextMenuHost(
     val layout = LocalAppWindowLayout.current
     val density = LocalDensity.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-    val popupStyle = LocalLiquidGlassConfig.current.popupsAndMenusStyle
 
-    BackHandler(enabled = target != null) {
-        controller.dismissMenu()
+    // Keep last target alive briefly so the exit morph animation renders real menu content.
+    var renderedTarget by remember { mutableStateOf<AppContextMenuTarget?>(null) }
+    if (target != null) {
+        renderedTarget = target
     }
+    var hostHeightPx by remember { mutableStateOf(0f) }
+    val statusBarTopPx = with(density) { WindowInsets.statusBars.getTop(this).toFloat() }
+    val navBarBottomPx = with(density) { WindowInsets.navigationBars.getBottom(this).toFloat() }
+    val morphAnchor = remember { IosMorphMenuAnchor() }
+    var placeMenuAbove by remember { mutableStateOf(false) }
 
-    Box(modifier = modifier.fillMaxSize()) {
-        if (target != null) {
-            val animScale = remember(target.app.packageName) { Animatable(0.90f) }
-            val animAlpha = remember(target.app.packageName) { Animatable(0f) }
-            LaunchedEffect(target.app.packageName) {
-                animScale.animateTo(1f, spring(dampingRatio = 0.78f, stiffness = 520f))
+    val activeBounds = target?.boundsInRoot
+    if (activeBounds != null && activeBounds != Rect.Zero) {
+        val gapPx = with(density) { 8.dp.toPx() }
+        val estimatedMenuHeightPx = with(density) { 160.dp.toPx() }
+        val safeTopPx = statusBarTopPx + with(density) {
+            if (layout.useTopFloatingNavBar) 56.dp.toPx() else 8.dp.toPx()
+        }
+        val effectiveHostHeightPx = if (hostHeightPx > 0f) {
+            hostHeightPx
+        } else {
+            context.resources.displayMetrics.heightPixels.toFloat()
+        }
+        val safeBottomPx = (effectiveHostHeightPx - navBarBottomPx - with(density) {
+            if (layout.useTopFloatingNavBar) 16.dp.toPx() else 84.dp.toPx()
+        }).coerceAtLeast(safeTopPx + estimatedMenuHeightPx)
+
+        val spaceBelow = (safeBottomPx - (activeBounds.bottom + gapPx)).coerceAtLeast(0f)
+        val spaceAbove = ((activeBounds.top - gapPx) - safeTopPx).coerceAtLeast(0f)
+        val shouldPlaceAbove = when {
+            spaceBelow >= estimatedMenuHeightPx -> false
+            spaceAbove >= estimatedMenuHeightPx -> true
+            else -> spaceAbove > spaceBelow
+        }
+        placeMenuAbove = shouldPlaceAbove
+
+        val maxAnchorW = with(density) { 180.dp.toPx() }
+        val maxAnchorH = with(density) { 44.dp.toPx() }
+        val anchorW = activeBounds.width.coerceAtMost(maxAnchorW)
+        val anchorH = activeBounds.height.coerceAtMost(maxAnchorH)
+        val left = if (isRtl) activeBounds.right - anchorW else activeBounds.left
+
+        val (edgeTop, edgeBottom) = if (shouldPlaceAbove) {
+            val topEdge = if (spaceAbove >= estimatedMenuHeightPx) {
+                activeBounds.top
+            } else {
+                (safeTopPx + gapPx + estimatedMenuHeightPx).coerceAtMost(safeBottomPx)
             }
-            LaunchedEffect(target.app.packageName) {
-                animAlpha.animateTo(1f, tween(150))
+            topEdge to (topEdge + anchorH)
+        } else {
+            val bottomEdge = if (spaceBelow >= estimatedMenuHeightPx) {
+                activeBounds.bottom
+            } else {
+                (safeBottomPx - gapPx - estimatedMenuHeightPx).coerceAtLeast(safeTopPx)
             }
-
-            var rootSize by remember { mutableStateOf(IntSize.Zero) }
-            var menuSize by remember(target.app.packageName, target.boundsInRoot) { mutableStateOf(IntSize.Zero) }
-            val isLayoutReady = rootSize.width > 0 && rootSize.height > 0 && menuSize.width > 0 && menuSize.height > 0
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .onSizeChanged { rootSize = it }
-                    .background(Color.Black.copy(alpha = (if (isDark) 0.38f else 0.22f) * animAlpha.value))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null
-                    ) {
-                        controller.dismissMenu()
-                    },
-                contentAlignment = AbsoluteAlignment.TopLeft
-            ) {
-                val rootWidthPx = rootSize.width.toFloat()
-                val rootHeightPx = rootSize.height.toFloat()
-                val rootWidthDp = with(density) { rootWidthPx.toDp() }
-                val maxAllowedWidthDp = if (rootWidthPx > 0f) (rootWidthDp - 32.dp).coerceAtLeast(200.dp) else 286.dp
-                val minMenuWidthDp = minOf(236.dp, maxAllowedWidthDp)
-                val maxMenuWidthDp = minOf(286.dp, maxAllowedWidthDp)
-
-                val fallbackMenuWidthPx = with(density) { minMenuWidthDp.toPx() }
-                val fallbackMenuHeightPx = with(density) { 156.dp.toPx() }
-                val menuWidthPx = if (menuSize.width > 0) menuSize.width.toFloat() else fallbackMenuWidthPx
-                val menuHeightPx = if (menuSize.height > 0) menuSize.height.toFloat() else fallbackMenuHeightPx
-
-                val edgeMarginPx = with(density) { 16.dp.toPx() }
-                val gapPx = with(density) { 8.dp.toPx() }
-                val topSafeMarginPx = with(density) {
-                    WindowInsets.statusBars.asPaddingValues().calculateTopPadding().toPx() +
-                        (if (layout.useTopFloatingNavBar) 56.dp.toPx() else 10.dp.toPx())
-                }
-                val bottomSafeMarginPx = with(density) {
-                    WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding().toPx() +
-                        (if (layout.useTopFloatingNavBar) 24.dp.toPx() else 84.dp.toPx())
-                }
-
-                val anchorBounds = target.boundsInRoot
-                val preferredLeftPx = if (anchorBounds == Rect.Zero) {
-                    (rootWidthPx - menuWidthPx) * 0.5f
-                } else if (isRtl) {
-                    anchorBounds.right - menuWidthPx
-                } else {
-                    anchorBounds.left
-                }
-                val maxLeftPx = (rootWidthPx - menuWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx)
-                val clampedLeftPx = preferredLeftPx.coerceIn(edgeMarginPx, maxLeftPx)
-
-                val belowTopPx = if (anchorBounds == Rect.Zero) {
-                    (rootHeightPx - menuHeightPx) * 0.5f
-                } else {
-                    anchorBounds.bottom + gapPx
-                }
-                val aboveTopPx = anchorBounds.top - menuHeightPx - gapPx
-                val opensAbove = anchorBounds != Rect.Zero &&
-                    (belowTopPx + menuHeightPx > rootHeightPx - bottomSafeMarginPx) &&
-                    (aboveTopPx >= topSafeMarginPx)
-                val preferredTopPx = when {
-                    anchorBounds == Rect.Zero -> (rootHeightPx - menuHeightPx) * 0.5f
-                    opensAbove -> aboveTopPx
-                    else -> belowTopPx
-                }
-                val maxTopPx = (rootHeightPx - menuHeightPx - bottomSafeMarginPx).coerceAtLeast(topSafeMarginPx)
-                val clampedTopPx = preferredTopPx.coerceIn(topSafeMarginPx, maxTopPx)
-
-                val anchorCenterX = if (anchorBounds == Rect.Zero) {
-                    rootWidthPx * 0.5f
-                } else {
-                    (anchorBounds.left + anchorBounds.right) * 0.5f
-                }
-                val pivotFractionX = ((anchorCenterX - clampedLeftPx) / menuWidthPx.coerceAtLeast(1f)).coerceIn(0.15f, 0.85f)
-                val pivotFractionY = if (opensAbove) 1f else 0f
-
-                val menuShape = RoundedCornerShape(22.dp)
-                val surfaceBg = when (popupStyle) {
-                    GlassSurfaceStyle.SOLID -> if (isDark) Color(0xFF2C2C2E) else Color.White
-                    GlassSurfaceStyle.FROSTED ->
-                        if (isDark) Color(0xFF262629).copy(alpha = 0.94f)
-                        else Color(0xFFFBFBFD).copy(alpha = 0.95f)
-                    GlassSurfaceStyle.LIQUID_GLASS ->
-                        if (isDark) Color(0xFF242428).copy(alpha = 0.90f)
-                        else Color.White.copy(alpha = 0.92f)
-                }
-                val borderColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)
-                val hairlineColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
-                val cleanTitle = remember(target.app.packageName, target.app.name) {
-                    cleanDisplayName(target.app.name).ifBlank { target.app.packageName }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .absoluteOffset { IntOffset(clampedLeftPx.roundToInt(), clampedTopPx.roundToInt()) }
-                        .widthIn(min = minMenuWidthDp, max = maxMenuWidthDp)
-                        .onSizeChanged { menuSize = it }
-                        .graphicsLayer {
-                            transformOrigin = TransformOrigin(pivotFractionX, pivotFractionY)
-                            scaleX = animScale.value
-                            scaleY = animScale.value
-                            alpha = if (isLayoutReady) animAlpha.value else 0f
-                        }
-                        .shadow(
-                            elevation = 20.dp,
-                            shape = menuShape,
-                            clip = false,
-                            ambientColor = Color.Black.copy(alpha = if (isDark) 0.52f else 0.20f),
-                            spotColor = Color.Black.copy(alpha = if (isDark) 0.52f else 0.20f)
-                        )
-                        .clip(menuShape)
-                        .background(surfaceBg)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.07f else 0.35f),
-                                    Color.Transparent
-                                )
-                            )
-                        )
-                        .border(0.75.dp, borderColor, menuShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {}
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SquircleAppIcon(
-                            url = target.app.iconUrl,
-                            name = cleanTitle,
-                            size = 28.dp
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            text = cleanTitle,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrLtr),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(hairlineColor)
-                    )
-
-                    AppContextMenuActionRow(
-                        label = stringResource(R.string.action_dont_recommend),
-                        icon = Icons.Rounded.ThumbDownOffAlt,
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        onClick = {
-                            val selectedApp = target.app
-                            controller.dismissMenu()
-                            AppVisibilityManager.muteApp(context, selectedApp)
-                            controller.showUndoToast(selectedApp, AppContextUndoKind.MUTED)
-                        }
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(0.5.dp)
-                            .background(hairlineColor)
-                    )
-
-                    AppContextMenuActionRow(
-                        label = stringResource(R.string.action_hide_app),
-                        icon = Icons.Rounded.VisibilityOff,
-                        tint = Color(0xFFFF3B30),
-                        onClick = {
-                            val selectedApp = target.app
-                            controller.dismissMenu()
-                            AppVisibilityManager.hideApp(context, selectedApp)
-                            controller.showUndoToast(selectedApp, AppContextUndoKind.HIDDEN)
-                        }
-                    )
-                }
-            }
+            (bottomEdge - anchorH) to bottomEdge
         }
 
+        morphAnchor.lastBoundsInRoot = Rect(
+            left = left,
+            top = edgeTop,
+            right = left + anchorW,
+            bottom = edgeBottom
+        )
+    }
+
+    val hairlineColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+
+    IosLiquidGlassMorphMenu(
+        expanded = target != null,
+        onDismissRequest = { controller.dismissMenu() },
+        anchor = if (morphAnchor.lastBoundsInRoot != null) morphAnchor else null,
+        anchorCornerRadiusDp = 16.dp,
+        targetCornerRadiusDp = 22.dp,
+        horizontalAlignment = MorphMenuAlignment.Start,
+        preferAbove = placeMenuAbove,
+        overlapAnchor = false,
+        hideAnchorWhenOpen = false,
+        gapDp = 8.dp,
+        edgeMarginDp = 16.dp
+    ) {
+        val displayTarget = target ?: renderedTarget
+        if (displayTarget != null) {
+            val cleanTitle = remember(displayTarget.app.packageName, displayTarget.app.name) {
+                cleanDisplayName(displayTarget.app.name).ifBlank { displayTarget.app.packageName }
+            }
+            Column(
+                modifier = Modifier.widthIn(min = 236.dp, max = 286.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SquircleAppIcon(
+                        url = displayTarget.app.iconUrl,
+                        name = cleanTitle,
+                        size = 28.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Text(
+                        text = cleanTitle,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = androidx.compose.ui.text.TextStyle(textDirection = TextDirection.ContentOrLtr),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(hairlineColor)
+                )
+
+                AppContextMenuActionRow(
+                    label = stringResource(R.string.action_dont_recommend),
+                    icon = Icons.Rounded.ThumbDownOffAlt,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    onClick = {
+                        val selectedApp = displayTarget.app
+                        controller.dismissMenu()
+                        AppVisibilityManager.muteApp(context, selectedApp)
+                        controller.showUndoToast(selectedApp, AppContextUndoKind.MUTED)
+                    }
+                )
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(hairlineColor)
+                )
+
+                AppContextMenuActionRow(
+                    label = stringResource(R.string.action_hide_app),
+                    icon = Icons.Rounded.VisibilityOff,
+                    tint = Color(0xFFFF3B30),
+                    onClick = {
+                        val selectedApp = displayTarget.app
+                        controller.dismissMenu()
+                        AppVisibilityManager.hideApp(context, selectedApp)
+                        controller.showUndoToast(selectedApp, AppContextUndoKind.HIDDEN)
+                    }
+                )
+            }
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged { hostHeightPx = it.height.toFloat() }
+    ) {
         if (toast != null) {
             LaunchedEffect(toast.nonce) {
                 delay(4000L)

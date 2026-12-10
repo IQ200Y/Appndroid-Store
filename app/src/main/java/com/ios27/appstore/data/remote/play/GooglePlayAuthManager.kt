@@ -31,6 +31,7 @@ import com.ios27.appstore.data.settings.RegionManager
 import com.ios27.appstore.data.settings.StoredPlayAccount
 import com.ios27.appstore.installer.root.InstallManager
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -609,6 +610,7 @@ object GooglePlayAuthManager {
                 timestampMs = nextEntry.tokenTimestampMs
             )
             RegionManager.setAccountCountry(nextEntry.countryCode, nextEntry.countryName)
+            refreshActiveAccountCountryAsync(appContext, force = false)
             _authState.value = if (nextSession != null) {
                 PlayAuthState.SignedIn(nextSession.email, nextSession.gsfId)
             } else {
@@ -1134,6 +1136,44 @@ object GooglePlayAuthManager {
         }
     }
 
+    private val lastCountryRefreshByAccount = ConcurrentHashMap<String, Long>()
+    private val COUNTRY_REFRESH_TTL_MS = 6L * 60L * 60L * 1000L
+
+    /**
+     * Re-verifies the active authenticated account's real Google Play billing country
+     * off the main thread (rate-limited per account) to auto-heal stale cached regions
+     * without ever overwriting with unverified IP/locale fallbacks.
+     */
+    fun refreshActiveAccountCountryAsync(context: Context, force: Boolean = false) {
+        val appContext = context.applicationContext
+        val accountId = _activeAccountId.value ?: return
+        val session = cachedSession ?: return
+        val now = System.currentTimeMillis()
+        val lastAt = lastCountryRefreshByAccount[accountId] ?: 0L
+        if (!force && (now - lastAt) < COUNTRY_REFRESH_TTL_MS) return
+        lastCountryRefreshByAccount[accountId] = now
+
+        scope.launch {
+            val (code, name, detected) = detectAccountCountry(appContext, session)
+            if (!detected) return@launch
+            val previousCode = _savedAccounts.value
+                .firstOrNull { it.accountId == accountId }
+                ?.countryCode
+            updateAccountMetadata(
+                context = appContext,
+                accountId = accountId,
+                countryCode = code,
+                countryName = name
+            )
+            if (_activeAccountId.value == accountId) {
+                RegionManager.setAccountCountry(code, name)
+                if (previousCode == null || !code.equals(previousCode, ignoreCase = true)) {
+                    _accountChangeVersion.update { it + 1L }
+                }
+            }
+        }
+    }
+
     private suspend fun detectAccountCountry(
         context: Context,
         session: AuthenticatedSession
@@ -1145,10 +1185,17 @@ object GooglePlayAuthManager {
             )
         }.getOrDefault(emptyMap())
 
+        // Prefer the authoritative ISO-4217 currency code from Play DFE before parsing formatted price strings.
         val fdfeCode = bulkOffers.values.firstNotNullOfOrNull { offer ->
+            val rawCurr = offer.rawCurrencyCode?.trim()?.uppercase(Locale.US)
+            when {
+                !rawCurr.isNullOrEmpty() && rawCurr == "USD" && !offer.isFree -> "US"
+                !rawCurr.isNullOrEmpty() -> RegionManager.countryCodeFromPrice(rawCurr)
+                else -> RegionManager.countryCodeFromPrice(offer.formattedPrice)
+            }
+        } ?: bulkOffers.values.firstNotNullOfOrNull { offer ->
             RegionManager.countryCodeFromPrice(offer.formattedPrice)
-                ?: offer.rawCurrencyCode?.let { RegionManager.countryCodeFromPrice(it) }
-        } ?: if (bulkOffers.values.any { it.rawCurrencyCode == "USD" && !it.isFree }) {
+        } ?: if (bulkOffers.values.any { it.rawCurrencyCode.equals("USD", ignoreCase = true) && !it.isFree }) {
             "US"
         } else {
             null
@@ -1164,7 +1211,15 @@ object GooglePlayAuthManager {
                 ItemFields.of(AppField.PRICE)
             )
             apps.firstNotNullOfOrNull { app ->
-                RegionManager.countryCodeFromPrice(app.price)
+                val p = app.price.trim()
+                RegionManager.countryCodeFromPrice(p) ?: if (
+                    p.contains("US$", ignoreCase = true) ||
+                    (p.startsWith("$") && p.any { it.isDigit() })
+                ) {
+                    "US"
+                } else {
+                    null
+                }
             }
         }.getOrNull()
 
@@ -1351,26 +1406,8 @@ object GooglePlayAuthManager {
                 gsfId = session.gsfId
             )
 
-            // Backfill storefront country in background for legacy-migrated or unprobed accounts.
-            if (!activeEntry.countryDetected) {
-                scope.launch {
-                    val (code, name, detected) = detectAccountCountry(context, session)
-                    if (detected) {
-                        updateAccountMetadata(
-                            context = context,
-                            accountId = activeEntry.accountId,
-                            countryCode = code,
-                            countryName = name
-                        )
-                        if (_activeAccountId.value == activeEntry.accountId) {
-                            RegionManager.setAccountCountry(code, name)
-                            if (!code.equals(activeEntry.countryCode, ignoreCase = true)) {
-                                _accountChangeVersion.update { it + 1L }
-                            }
-                        }
-                    }
-                }
-            }
+            // Re-verify storefront country in background once per launch to auto-heal stale regions.
+            refreshActiveAccountCountryAsync(context, force = !activeEntry.countryDetected)
             session
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to restore persisted Play vault", t)

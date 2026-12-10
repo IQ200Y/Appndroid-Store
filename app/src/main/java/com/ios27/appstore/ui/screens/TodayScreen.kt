@@ -136,7 +136,10 @@ import com.ios27.appstore.data.settings.AppVisibilityState
 import com.ios27.appstore.data.settings.CategoryLocalizer
 import com.ios27.appstore.data.settings.StoreCopyLocalizer
 import com.ios27.appstore.ui.components.CrossfadeAsyncImage
+import com.ios27.appstore.ui.components.AppOriginWarningText
 import com.ios27.appstore.ui.components.GetButton
+import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
+import com.ios27.appstore.ui.components.rememberAppOriginWarning
 import com.ios27.appstore.ui.components.IosActionButtonVariant
 import com.ios27.appstore.ui.components.IosAppActionButton
 import com.ios27.appstore.ui.components.IosLiquidGlassCircleButton
@@ -1305,6 +1308,18 @@ private fun TodayGroupedAppRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+            val originWarning = rememberAppOriginWarning(
+                packageName = app.packageName,
+                isUpdateAvailable = hasPendingUpdate
+            )
+            AppOriginWarningText(
+                warning = originWarning,
+                maxLines = 2,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                modifier = Modifier.padding(top = 2.dp)
+            )
         }
         Spacer(Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -1700,6 +1715,18 @@ private fun TodayDiscoveryShelfRow(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
+            )
+            val hasPendingUpdate = rememberAppHasPendingUpdate(app)
+            val originWarning = rememberAppOriginWarning(
+                packageName = app.packageName,
+                isUpdateAvailable = hasPendingUpdate
+            )
+            AppOriginWarningText(
+                warning = originWarning,
+                maxLines = 2,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                modifier = Modifier.padding(top = 2.dp)
             )
         }
 
