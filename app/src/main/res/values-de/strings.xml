@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">Weitere Storys werden geladen…</string>
     <string name="today_end_of_feed">Du bist für heute auf dem neuesten Stand</string>
+
+    <string name="games_end_of_feed">Du hast das Ende von Spiele erreicht</string>
+    <string name="games_loading_more">Weitere Spiele werden geladen…</string>
+    <string name="games_load_error">Spiele konnten gerade nicht geladen werden</string>
 </resources>

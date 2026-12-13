@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">さらにストーリーを読み込み中…</string>
     <string name="today_end_of_feed">今日のストーリーは以上です</string>
+
+    <string name="games_end_of_feed">ゲーム一覧の最後まで表示しました</string>
+    <string name="games_loading_more">さらにゲームを読み込み中…</string>
+    <string name="games_load_error">現在ゲームを読み込めません</string>
 </resources>

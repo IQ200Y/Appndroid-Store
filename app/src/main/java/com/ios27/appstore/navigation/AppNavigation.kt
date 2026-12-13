@@ -128,6 +128,9 @@ import com.ios27.appstore.ui.screens.AppsScreen
 import com.ios27.appstore.ui.screens.ArcadeScreen
 import com.ios27.appstore.ui.screens.ArticleScreen
 import com.ios27.appstore.ui.screens.DeveloperPortfolioScreen
+import com.ios27.appstore.ui.screens.GamesEditorialDetailScreen
+import com.ios27.appstore.ui.screens.GamesEditorialDetailSeed
+import com.ios27.appstore.ui.screens.GamesEditorialNavigationState
 import com.ios27.appstore.ui.screens.GamesScreen
 import com.ios27.appstore.ui.screens.SearchScreen
 import com.ios27.appstore.ui.screens.ShelfScreen
@@ -170,6 +173,7 @@ object Routes {
     fun detail(pkg: String) = "detail/$pkg"
     const val ARTICLE = "article"   // story is passed via a saved-state JSON string; see AppNavigation
     const val TODAY_STORY = "today_story"
+    const val GAMES_EDITORIAL = "games_editorial"
     const val SHELF = "shelf/{feedKey}"
     fun shelf(feedKey: String) = "shelf/${android.net.Uri.encode(feedKey)}"
     const val DEVELOPER = "developer/{developer}"
@@ -610,6 +614,14 @@ fun AppNavigation(
                                         }
                                     }
                                 }
+                                val openGamesEditorialCallback: (GamesEditorialDetailSeed) -> Unit = remember(navController) {
+                                    { seed ->
+                                        GamesEditorialNavigationState.activeEditorial = seed
+                                        navController.navigate(Routes.GAMES_EDITORIAL) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
                                 TabKeepAliveContainer(
                                     selectedTab = selectedTab,
                                     mountedTabsMask = mountedTabsMask,
@@ -620,6 +632,7 @@ fun AppNavigation(
                                     onOpenApp = openAppDetail,
                                     onOpenStory = openStoryCallback,
                                     onOpenTodayStory = openTodayStoryCallback,
+                                    onOpenGamesEditorial = openGamesEditorialCallback,
                                     onOpenShelf = openShelfCallback,
                                     onOpenAccount = openAccountCallback,
                                     onOpenInstalledApps = openInstalledAppsCallback,
@@ -671,6 +684,31 @@ fun AppNavigation(
                                     repository = repository,
                                     onBack = popBackStackCallback,
                                     onOpenApp = openAppDetail
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { popBackStackCallback() }
+                            }
+                        }
+
+                        composable(
+                            route = Routes.GAMES_EDITORIAL,
+                            enterTransition = iosEnterTransition,
+                            exitTransition = iosExitTransition,
+                            popEnterTransition = iosPopEnterTransition,
+                            popExitTransition = iosPopExitTransition,
+                            sizeTransform = null,
+                        ) {
+                            val activeEditorial = GamesEditorialNavigationState.activeEditorial
+                            if (activeEditorial != null) {
+                                GamesEditorialDetailScreen(
+                                    seed = activeEditorial,
+                                    repository = repository,
+                                    onBack = popBackStackCallback,
+                                    onOpenApp = openAppDetail,
+                                    onOpenNestedEditorial = { nested ->
+                                        GamesEditorialNavigationState.activeEditorial = nested
+                                        navController.navigate(Routes.GAMES_EDITORIAL)
+                                    }
                                 )
                             } else {
                                 LaunchedEffect(Unit) { popBackStackCallback() }
@@ -1746,6 +1784,7 @@ private fun TabKeepAliveContainer(
     onOpenApp: (AppInfo) -> Unit,
     onOpenStory: (EditorialStory) -> Unit,
     onOpenTodayStory: (TodayShelfCardUiModel) -> Unit = {},
+    onOpenGamesEditorial: (GamesEditorialDetailSeed) -> Unit = {},
     onOpenShelf: (String) -> Unit,
     onOpenAccount: () -> Unit,
     onOpenInstalledApps: () -> Unit,
@@ -1799,6 +1838,8 @@ private fun TabKeepAliveContainer(
                         onOpenApp = onOpenApp,
                         onOpenShelf = onOpenShelf,
                         onOpenStory = onOpenStory,
+                        onOpenTodayStory = onOpenTodayStory,
+                        onOpenGamesEditorial = onOpenGamesEditorial,
                         onOpenAccount = onOpenAccount,
                         isTabActive = tabInteractable && isActive,
                     )

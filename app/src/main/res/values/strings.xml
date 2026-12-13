@@ -1200,4 +1200,8 @@
 
     <string name="today_loading_more">Loading more stories…</string>
     <string name="today_end_of_feed">You\'re all caught up for today</string>
+
+    <string name="games_end_of_feed">You\'ve reached the end of Games</string>
+    <string name="games_loading_more">Loading more games…</string>
+    <string name="games_load_error">Couldn\'t load Games right now</string>
 </resources>

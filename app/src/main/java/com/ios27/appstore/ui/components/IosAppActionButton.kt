@@ -113,7 +113,8 @@ enum class IosActionButtonVariant {
     PRIMARY_BLUE,
     SECONDARY_PILL,
     HERO_FROSTED,
-    HERO_TRANSLUCENT
+    HERO_TRANSLUCENT,
+    HERO_TRANSLUCENT_BORDERLESS
 }
 
 private val IOS_BLUE = Color(0xFF007AFF)
@@ -580,7 +581,9 @@ fun IosAppActionButton(
         ) { bucket ->
             when (bucket) {
                 ActionVisualBucket.CLOUD_REDOWNLOAD -> {
-                    val strokeColor = if (effectiveVariant == IosActionButtonVariant.HERO_TRANSLUCENT) {
+                    val strokeColor = if (effectiveVariant == IosActionButtonVariant.HERO_TRANSLUCENT ||
+                        effectiveVariant == IosActionButtonVariant.HERO_TRANSLUCENT_BORDERLESS
+                    ) {
                         Color.White
                     } else {
                         IOS_BLUE
@@ -654,7 +657,8 @@ fun IosAppActionButton(
                     )
                     val mutedTint = when (effectiveVariant) {
                         IosActionButtonVariant.PRIMARY_BLUE -> Color.White.copy(alpha = 0.78f)
-                        IosActionButtonVariant.HERO_TRANSLUCENT -> Color.White.copy(alpha = 0.78f)
+                        IosActionButtonVariant.HERO_TRANSLUCENT,
+                        IosActionButtonVariant.HERO_TRANSLUCENT_BORDERLESS -> Color.White.copy(alpha = 0.78f)
                         IosActionButtonVariant.HERO_FROSTED -> Color(0xFF6E6E73)
                         IosActionButtonVariant.SECONDARY_PILL ->
                             if (isDark) Color(0xFF98989D) else Color(0xFF86868B)
@@ -754,6 +758,9 @@ private fun resolvePillStyle(
             Modifier
                 .background(IOS_BLUE, CircleShape)
                 .border(1.dp, Color.White.copy(alpha = 0.28f), CircleShape) to Color.White
+        }
+        IosActionButtonVariant.HERO_TRANSLUCENT_BORDERLESS -> {
+            Modifier.background(Color.White.copy(alpha = 0.24f), CircleShape) to Color.White
         }
         IosActionButtonVariant.SECONDARY_PILL -> {
             val bg = if (isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)

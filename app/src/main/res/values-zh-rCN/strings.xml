@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">正在加载更多故事…</string>
     <string name="today_end_of_feed">今天的内容已全部看完</string>
+
+    <string name="games_end_of_feed">已浏览完所有游戏</string>
+    <string name="games_loading_more">正在加载更多游戏…</string>
+    <string name="games_load_error">暂时无法加载游戏</string>
 </resources>

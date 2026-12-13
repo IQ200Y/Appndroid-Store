@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">Daha fazla hikaye yükleniyor…</string>
     <string name="today_end_of_feed">Bugünlük tüm hikayeleri gördün</string>
+
+    <string name="games_end_of_feed">Oyunların sonuna ulaştınız</string>
+    <string name="games_loading_more">Daha fazla oyun yükleniyor…</string>
+    <string name="games_load_error">Oyunlar şu anda yüklenemedi</string>
 </resources>

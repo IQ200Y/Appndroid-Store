@@ -2,196 +2,854 @@ package com.ios27.appstore.ui.screens
 
 import android.app.Application
 import android.util.Log
-import androidx.annotation.DrawableRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import coil.imageLoader
-import coil.request.ImageRequest
-import coil.size.Precision
-import coil.size.Scale
-import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.ImmutableList
 import com.ios27.appstore.data.model.emptyImmutableList
-import com.ios27.appstore.data.model.isGameOnly
 import com.ios27.appstore.data.model.toImmutableList
-import com.ios27.appstore.data.model.upgradePlayImageUrl
 import com.ios27.appstore.data.network.NetworkMonitor
-import com.ios27.appstore.data.remote.apple.AppleEditorialFeed
-import com.ios27.appstore.data.remote.apple.MatchedAppleEditorial
+import com.ios27.appstore.data.remote.apple.AppleGamesTabSource
+import com.ios27.appstore.data.remote.apple.GamesCopySanitizer
+import com.ios27.appstore.data.remote.apple.GamesBreakoutItem
+import com.ios27.appstore.data.remote.apple.GamesCategoryTileItem
+import com.ios27.appstore.data.remote.apple.GamesChartType
+import com.ios27.appstore.data.remote.apple.GamesEditorialBrickItem
+import com.ios27.appstore.data.remote.apple.GamesRawShelf
+import com.ios27.appstore.data.remote.apple.GamesRibbonPillItem
+import com.ios27.appstore.data.remote.apple.GamesShelfKind
 import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
 import com.ios27.appstore.data.repository.AppRepository
-import com.ios27.appstore.data.repository.GamesEventRecord
-import com.ios27.appstore.data.repository.GamesFeedCurator
 import com.ios27.appstore.data.repository.GamesFeedRepository
-import com.ios27.appstore.data.repository.GamesHeroRecord
-import com.ios27.appstore.data.repository.GamesTabSnapshot
-import com.ios27.appstore.data.repository.GamesWave1Pools
-import com.ios27.appstore.data.repository.GamesWave2Pools
+import com.ios27.appstore.data.repository.GamesMatchedEventRecord
+import com.ios27.appstore.data.repository.GamesMatchedHeroRecord
+import com.ios27.appstore.data.repository.GamesResolvedShelfCache
+import com.ios27.appstore.data.repository.GamesResolvedShelfRecord
+import com.ios27.appstore.data.repository.GamesShelfLoadState
+import com.ios27.appstore.data.repository.GamesTabDiskSnapshot
 import com.ios27.appstore.data.repository.PlayAppRepository
-import com.ios27.appstore.data.repository.SearchRepository
 import com.ios27.appstore.data.settings.SettingsRepository
-import com.ios27.appstore.installer.root.InstallManager
-import com.ios27.appstore.installer.root.InstallPhase
 import com.ios27.appstore.installer.root.InstalledPackageMonitor
-import com.ios27.appstore.ui.components.ArtworkPalette
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
-import java.time.LocalDate
-import java.util.concurrent.atomic.AtomicReference
-import kotlin.math.roundToInt
+import java.util.ArrayDeque
 
 @Immutable
-data class GamesCategoryPillSpec(
-    val label: String,
-    @DrawableRes val iconRes: Int,
+data class GamesRibbonPillUiModel(
+    val id: String,
+    val title: String,
+    val iconUrl: String,
+    val pageUrl: String,
     val feedKey: String
 )
 
-val GAMES_CATEGORY_PILLS: ImmutableList<GamesCategoryPillSpec> = listOf(
-    GamesCategoryPillSpec("Action", R.drawable.cat_25d_action, "category:GAME:Action"),
-    GamesCategoryPillSpec("Adventure", R.drawable.cat_25d_adventure, "category:GAME:Adventure"),
-    GamesCategoryPillSpec("Card", R.drawable.cat_25d_card, "category:GAME:Card"),
-    GamesCategoryPillSpec("Casual", R.drawable.cat_25d_casual, "category:GAME:Casual"),
-    GamesCategoryPillSpec("Family", R.drawable.cat_25d_family, "category:GAME:Family"),
-    GamesCategoryPillSpec("Puzzle", R.drawable.cat_25d_puzzle, "category:GAME:Puzzle"),
-    GamesCategoryPillSpec("Sports", R.drawable.cat_25d_sports, "category:GAME:Sports"),
-    GamesCategoryPillSpec("Strategy", R.drawable.cat_25d_strategy, "category:GAME:Strategy")
-).toImmutableList()
-
 @Immutable
 data class GamesEditorialHero(
+    val id: String,
     val app: AppInfo,
     val eyebrow: String,
     val headline: String,
     val subtitle: String,
     val artworkUrl: String,
     val artworkBgColorArgb: Long? = null,
-    val isAppleEditorial: Boolean = true
+    val artworkTextColorArgb: Long? = null,
+    val badgeText: String = "",
+    val pageUrl: String = ""
 )
 
 @Immutable
 data class GamesEventCard(
+    val id: String,
     val app: AppInfo,
-    val statusLabel: String,
-    val eventKind: String,
-    val eventTitle: String,
-    val eventSubtitle: String,
+    val badge: String,
+    val formattedDate: String,
+    val title: String,
+    val subtitle: String,
     val artworkUrl: String,
     val artworkBgColorArgb: Long? = null,
-    val isAppleEditorial: Boolean = true
+    val pageUrl: String = ""
+)
+
+@Immutable
+data class GamesEditorialBrickUiModel(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String,
+    val bgColorArgb: Long?,
+    val pageUrl: String
+)
+
+@Immutable
+data class GamesBreakoutUiModel(
+    val id: String,
+    val eyebrow: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String,
+    val videoUrl: String = "",
+    val bgColorArgb: Long?,
+    val pageUrl: String
+)
+
+@Immutable
+data class GamesCategoryTileUiModel(
+    val id: String,
+    val title: String,
+    val artworkUrl: String,
+    val bgColorArgb: Long?,
+    val pageUrl: String,
+    val feedKey: String
+)
+
+@Immutable
+data class GamesShelfUiModel(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val contentType: String,
+    val kind: GamesShelfKind = GamesShelfKind.LOCKUPS,
+    val chartType: GamesChartType = GamesChartType.NONE,
+    val loadState: GamesShelfLoadState = GamesShelfLoadState.PENDING,
+    val apps: ImmutableList<AppInfo> = emptyImmutableList(),
+    val events: ImmutableList<GamesEventCard> = emptyImmutableList(),
+    val bricks: ImmutableList<GamesEditorialBrickUiModel> = emptyImmutableList(),
+    val breakout: GamesBreakoutUiModel? = null,
+    val categoryTiles: ImmutableList<GamesCategoryTileUiModel> = emptyImmutableList()
 )
 
 @Immutable
 data class GamesUiState(
-    val categoryPills: ImmutableList<GamesCategoryPillSpec> = GAMES_CATEGORY_PILLS,
+    val ribbonPills: ImmutableList<GamesRibbonPillUiModel> = emptyImmutableList(),
     val heroEditorialCards: ImmutableList<GamesEditorialHero> = emptyImmutableList(),
-    val whatWerePlaying: ImmutableList<AppInfo> = emptyImmutableList(),
-    val greatGames: ImmutableList<AppInfo> = emptyImmutableList(),
-    val basedOnRecentDownloads: ImmutableList<AppInfo> = emptyImmutableList(),
-    val trendingGames: ImmutableList<AppInfo> = emptyImmutableList(),
-    val arcadePicksForYou: ImmutableList<AppInfo> = emptyImmutableList(),
-    val moreGamesYouMightLike: ImmutableList<AppInfo> = emptyImmutableList(),
-    val topFreeGames: ImmutableList<AppInfo> = emptyImmutableList(),
-    val blastsFromThePast: ImmutableList<AppInfo> = emptyImmutableList(),
+    val shelves: ImmutableList<GamesShelfUiModel> = emptyImmutableList(),
     val eventsYouMightLike: ImmutableList<GamesEventCard> = emptyImmutableList(),
-    val bestOfWhatsHot: ImmutableList<AppInfo> = emptyImmutableList(),
-    val bestGamesWithNewUpdates: ImmutableList<AppInfo> = emptyImmutableList(),
-    val newGamesWeLove: ImmutableList<AppInfo> = emptyImmutableList(),
-    val indieGamesWeLove: ImmutableList<AppInfo> = emptyImmutableList(),
     val updatesCount: Int = 0,
-    val isRefreshing: Boolean = false
-)
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val hasError: Boolean = false,
+    val allShelvesSettled: Boolean = false
+) {
+    val hasContent: Boolean
+        get() = heroEditorialCards.isNotEmpty() ||
+            shelves.any {
+                it.apps.isNotEmpty() || it.events.isNotEmpty() ||
+                    it.bricks.isNotEmpty() || it.breakout != null || it.categoryTiles.isNotEmpty()
+            }
+}
 
-/**
- * Persistent ViewModel for the iOS 27 `Games` tab:
- * - Instant 0ms hydration from memory cache or full-tab disk snapshot (`games_tab_snapshot_v1.json`)
- * - Stale-While-Revalidate live Apple Games editorial scraping + cross-matching across 5 storefronts
- * - Throttled Play shelf loading (`Semaphore(3)`), strict global deduplication, and daily/PTR rotation
- * - Off-main Coil icon warmup, [ArtworkPalette] color warming, and live install/update status tracking.
- */
 internal class GamesViewModel(
     application: Application,
     private val repository: AppRepository
 ) : AndroidViewModel(application) {
 
-    private val daySeed: Long = LocalDate.now().toEpochDay()
     private val appContext = application.applicationContext
-    private val icon60Px: Int = (60f * application.resources.displayMetrics.density).roundToInt().coerceAtLeast(1)
     private val gamesFeedRepository = GamesFeedRepository(appContext, repository)
 
-    private var wave1 = GamesWave1Pools()
-    private var wave2 = GamesWave2Pools()
-    private var localCatalog: List<AppInfo> = emptyList()
-    private var appleFeed = AppleEditorialFeed()
-    private var matchedApplePool = MatchedAppleEditorial()
-    private var activeAppleEditorial = MatchedAppleEditorial()
-    private var shownHeroPkgs: List<String> = emptyList()
-    private var shownEventPkgs: List<String> = emptyList()
-    private var lastDiskDaySeed: Long = daySeed
-    private var lastDiskSavedAtMs: Long = 0L
-    private var updatesCountCache: Int = 0
-    private var hydratedFromMemory = false
+    private var activeFeedKey: Pair<String, String>? = null
+    private var loadJob: Job? = null
+    private var heroTailJob: Job? = null
+    private var prefetchCoordinatorJob: Job? = null
+
+    private val queueLock = Any()
+    private val pendingPriorityQueue = ArrayDeque<String>()
+    private val claimedShelfIds = HashSet<String>()
+
+    private var rawShelvesById: Map<String, GamesRawShelf> = emptyMap()
+    private var knownPlayPool: List<AppInfo> = emptyList()
 
     private val _uiState = MutableStateFlow(initInitialState())
     val uiState: StateFlow<GamesUiState> = _uiState.asStateFlow()
 
-    private var loadJob: Job? = null
-    private var enrichJob: Job? = null
-    private var paletteJob: Job? = null
-    private var activeFetchJob: Job? = null
-    private var activeLoadId: Long = 0L
-
     init {
-        val current = _uiState.value
-        if (current.heroEditorialCards.isNotEmpty() || current.whatWerePlaying.isNotEmpty()) {
-            warmVisibleIcons(current)
-            launchPaletteWarmup(current)
-        }
-        observeCatalogFallback()
-        observeInstallStateChanges()
-        observeRegionChanges()
+        observeInstallEvents()
+        observeNetworkChanges()
         observeAccountChanges()
-        observeConnectivityRecovery()
+        observeRegionChanges()
         startLoading(forceRefresh = false)
     }
 
-    private fun observeConnectivityRecovery() {
+    fun refresh() {
+        if (!NetworkMonitor.isOnline.value) {
+            _uiState.update { it.copy(isRefreshing = false) }
+            return
+        }
+        startLoading(forceRefresh = true)
+    }
+
+    fun retry() {
+        startLoading(forceRefresh = true)
+    }
+
+    fun onShelfApproachingViewport(shelfId: String) {
+        val currentShelves = _uiState.value.shelves
+        val idx = currentShelves.indexOfFirst { it.id == shelfId }
+        if (idx < 0) return
+
+        val endIdx = (idx + LOOKAHEAD_SHELVES).coerceAtMost(currentShelves.lastIndex)
+        val priorityIds = ArrayList<String>(LOOKAHEAD_SHELVES + 1)
+        for (i in idx..endIdx) {
+            val s = currentShelves[i]
+            if (s.loadState == GamesShelfLoadState.PENDING && needsCrossMatch(s)) {
+                priorityIds += s.id
+            }
+        }
+        if (priorityIds.isEmpty()) return
+
+        synchronized(queueLock) {
+            for (i in priorityIds.lastIndex downTo 0) {
+                val id = priorityIds[i]
+                if (id !in claimedShelfIds) {
+                    pendingPriorityQueue.remove(id)
+                    pendingPriorityQueue.addFirst(id)
+                }
+            }
+        }
+        ensurePrefetchWorkersRunning()
+    }
+
+    private fun needsCrossMatch(shelf: GamesShelfUiModel): Boolean =
+        shelf.kind == GamesShelfKind.LOCKUPS ||
+            shelf.kind == GamesShelfKind.APP_EVENTS ||
+            shelf.chartType == GamesChartType.TOP_PLAYED
+
+    private fun initInitialState(): GamesUiState {
+        val cached = (repository as? PlayAppRepository)
+            ?.getCachedGamesState(GamesUiState::class.java)
+        if (cached != null && cached.hasContent) {
+            val installed = InstalledPackageMonitor.currentInstalledVersions()
+            return if (installed != null) cached.withInstallSnapshot(installed) else cached
+        }
+        return GamesUiState()
+    }
+
+    private fun startLoading(forceRefresh: Boolean) {
+        val storefront = AppleGamesTabSource.activeStorefront()
+        val langCode = AppleGamesTabSource.activeLanguageCode()
+        val newKey = storefront to langCode
+
+        if (!forceRefresh &&
+            newKey == activeFeedKey &&
+            (_uiState.value.hasContent || loadJob?.isActive == true)
+        ) {
+            return
+        }
+
+        val localeChanged = activeFeedKey != null && activeFeedKey != newKey
+        activeFeedKey = newKey
+
+        loadJob?.cancel()
+        heroTailJob?.cancel()
+        prefetchCoordinatorJob?.cancel()
+        synchronized(queueLock) {
+            pendingPriorityQueue.clear()
+            claimedShelfIds.clear()
+        }
+
+        if (localeChanged) {
+            rawShelvesById = emptyMap()
+            GamesResolvedShelfCache.clear()
+            _uiState.value = GamesUiState(isLoading = true)
+        } else if (forceRefresh) {
+            _uiState.update { it.copy(isRefreshing = true, hasError = false) }
+        }
+
+        loadJob = viewModelScope.launch {
+            try {
+                if (!forceRefresh && !_uiState.value.hasContent) {
+                    val snapshot = withContext(Dispatchers.IO) {
+                        gamesFeedRepository.loadDiskSnapshot(storefront, langCode)
+                    }
+                    if (snapshot != null && (snapshot.heroes.isNotEmpty() || snapshot.shelves.isNotEmpty())) {
+                        applyDiskSnapshot(snapshot)
+                    }
+                }
+
+                if (!NetworkMonitor.isOnline.value) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            hasError = !it.hasContent
+                        )
+                    }
+                    return@launch
+                }
+
+                // Wave 0: Fetch live Apple Games page + Google Play Top Free & Top Paid charts IN PARALLEL
+                val (applePage, topFreeGames, topPaidGames, updatesCount) = coroutineScope {
+                    val appleD = async { gamesFeedRepository.fetchLiveApplePage(storefront, langCode) }
+                    val freeD = async { gamesFeedRepository.fetchTopFreeGames(langCode) }
+                    val paidD = async { gamesFeedRepository.fetchTopPaidGames(langCode) }
+                    val updatesD = async { gamesFeedRepository.fetchAvailableUpdatesCount() }
+                    Wave0Fetch(appleD.await(), freeD.await(), paidD.await(), updatesD.await())
+                }
+
+                val combinedPool = (topFreeGames + topPaidGames).distinctBy { it.packageName }
+                knownPlayPool = combinedPool
+                rawShelvesById = applePage.shelves.associateBy { it.id }
+
+                if (applePage.heroItems.isEmpty() && applePage.shelves.isEmpty() && combinedPool.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            hasError = !it.hasContent,
+                            updatesCount = updatesCount
+                        )
+                    }
+                    return@launch
+                }
+
+                // Wave 0 Cross-Match: First 8 Hero items + First editorial lockup shelf
+                val firstEditorialShelf = applePage.shelves.firstOrNull {
+                    it.kind == GamesShelfKind.LOCKUPS && it.lockups.isNotEmpty()
+                }
+                val firstHeroBatchRaw = applePage.heroItems.take(WAVE0_HERO_COUNT)
+                val remainingHeroesRaw = applePage.heroItems.drop(WAVE0_HERO_COUNT)
+
+                val (firstHeroes, firstEditorialApps) = coroutineScope {
+                    val heroD = async {
+                        gamesFeedRepository.resolveHeroBatch(firstHeroBatchRaw, combinedPool, langCode)
+                    }
+                    val firstShelfD = async {
+                        if (firstEditorialShelf != null) {
+                            gamesFeedRepository.resolveLockupBatch(
+                                lockups = firstEditorialShelf.lockups.take(12),
+                                existingPool = combinedPool,
+                                langCode = langCode,
+                                maxItems = 12
+                            )
+                        } else {
+                            emptyList()
+                        }
+                    }
+                    heroD.await() to firstShelfD.await()
+                }
+
+                val ribbonUi = applePage.ribbonPills.map { it.toUiModel() }.toImmutableList()
+                val heroUi = firstHeroes.map { it.toHeroUi() }.toImmutableList()
+
+                // Build initial shelf list preserving Apple's exact vertical order.
+                // Editorial Bricks, Hero Breakout, and Browse Categories render INSTANTLY (zero cross-match!).
+                val initialShelves = ArrayList<GamesShelfUiModel>(applePage.shelves.size)
+                val pendingToQueue = ArrayList<String>()
+
+                for (raw in applePage.shelves) {
+                    when {
+                        raw.kind == GamesShelfKind.EDITORIAL_BRICKS && raw.bricks.isNotEmpty() -> {
+                            initialShelves += GamesShelfUiModel(
+                                id = raw.id,
+                                title = raw.title,
+                                subtitle = raw.subtitle,
+                                contentType = raw.contentType,
+                                kind = GamesShelfKind.EDITORIAL_BRICKS,
+                                loadState = GamesShelfLoadState.RESOLVED,
+                                bricks = raw.bricks.map { it.toUiModel() }.toImmutableList()
+                            )
+                        }
+                        raw.kind == GamesShelfKind.HERO_BREAKOUT && raw.breakout != null -> {
+                            initialShelves += GamesShelfUiModel(
+                                id = raw.id,
+                                title = raw.title,
+                                subtitle = raw.subtitle,
+                                contentType = raw.contentType,
+                                kind = GamesShelfKind.HERO_BREAKOUT,
+                                loadState = GamesShelfLoadState.RESOLVED,
+                                breakout = raw.breakout.toUiModel()
+                            )
+                        }
+                        raw.kind == GamesShelfKind.CATEGORY_BRICKS && raw.categoryTiles.isNotEmpty() -> {
+                            initialShelves += GamesShelfUiModel(
+                                id = raw.id,
+                                title = raw.title,
+                                subtitle = raw.subtitle,
+                                contentType = raw.contentType,
+                                kind = GamesShelfKind.CATEGORY_BRICKS,
+                                loadState = GamesShelfLoadState.RESOLVED,
+                                categoryTiles = raw.categoryTiles.map { it.toUiModel() }.toImmutableList()
+                            )
+                        }
+                        raw.chartType == GamesChartType.TOP_FREE -> {
+                            if (topFreeGames.isNotEmpty()) {
+                                initialShelves += GamesShelfUiModel(
+                                    id = raw.id,
+                                    title = raw.title,
+                                    subtitle = raw.subtitle,
+                                    contentType = raw.contentType,
+                                    kind = GamesShelfKind.CHART,
+                                    chartType = GamesChartType.TOP_FREE,
+                                    loadState = GamesShelfLoadState.RESOLVED,
+                                    apps = topFreeGames.toImmutableList()
+                                )
+                            }
+                        }
+                        raw.chartType == GamesChartType.TOP_PAID -> {
+                            if (topPaidGames.isNotEmpty()) {
+                                initialShelves += GamesShelfUiModel(
+                                    id = raw.id,
+                                    title = raw.title,
+                                    subtitle = raw.subtitle,
+                                    contentType = raw.contentType,
+                                    kind = GamesShelfKind.CHART,
+                                    chartType = GamesChartType.TOP_PAID,
+                                    loadState = GamesShelfLoadState.RESOLVED,
+                                    apps = topPaidGames.toImmutableList()
+                                )
+                            }
+                        }
+                        firstEditorialShelf != null && raw.id == firstEditorialShelf.id -> {
+                            if (firstEditorialApps.size >= MIN_SHELF_GAMES) {
+                                GamesResolvedShelfCache.put(raw.id, raw.title, firstEditorialApps)
+                                initialShelves += GamesShelfUiModel(
+                                    id = raw.id,
+                                    title = raw.title,
+                                    subtitle = raw.subtitle,
+                                    contentType = raw.contentType,
+                                    kind = GamesShelfKind.LOCKUPS,
+                                    loadState = GamesShelfLoadState.RESOLVED,
+                                    apps = firstEditorialApps.toImmutableList()
+                                )
+                            }
+                        }
+                        else -> {
+                            initialShelves += GamesShelfUiModel(
+                                id = raw.id,
+                                title = raw.title,
+                                subtitle = raw.subtitle,
+                                contentType = raw.contentType,
+                                kind = raw.kind,
+                                chartType = raw.chartType,
+                                loadState = GamesShelfLoadState.PENDING
+                            )
+                            pendingToQueue += raw.id
+                        }
+                    }
+                }
+
+                val finalPills = if (ribbonUi.isNotEmpty()) ribbonUi else _uiState.value.ribbonPills
+                val finalHeroes = if (heroUi.isNotEmpty()) heroUi else _uiState.value.heroEditorialCards
+
+                val nextState = GamesUiState(
+                    ribbonPills = finalPills,
+                    heroEditorialCards = finalHeroes,
+                    shelves = initialShelves.toImmutableList(),
+                    eventsYouMightLike = extractAllEvents(initialShelves),
+                    updatesCount = updatesCount,
+                    isLoading = false,
+                    isRefreshing = false,
+                    hasError = false,
+                    allShelvesSettled = pendingToQueue.isEmpty()
+                ).withCurrentInstallSnapshot()
+
+                _uiState.value = nextState
+                cacheInPlayRepo(nextState)
+                persistCurrentState(storefront, langCode, nextState)
+
+                synchronized(queueLock) {
+                    pendingPriorityQueue.clear()
+                    claimedShelfIds.clear()
+                    pendingToQueue.forEach { pendingPriorityQueue.addLast(it) }
+                }
+                ensurePrefetchWorkersRunning()
+
+                if (remainingHeroesRaw.isNotEmpty()) {
+                    heroTailJob = viewModelScope.launch {
+                        try {
+                            val tailMatched = gamesFeedRepository.resolveHeroBatch(
+                                remainingHeroesRaw,
+                                knownPlayPool,
+                                langCode
+                            )
+                            if (tailMatched.isNotEmpty() && activeFeedKey == newKey) {
+                                val mergedHeroes = (_uiState.value.heroEditorialCards + tailMatched.map { it.toHeroUi() })
+                                    .distinctBy { it.app.packageName }
+                                    .toImmutableList()
+                                _uiState.update { cur ->
+                                    cur.copy(heroEditorialCards = mergedHeroes).withCurrentInstallSnapshot()
+                                }
+                                cacheInPlayRepo(_uiState.value)
+                                persistCurrentState(storefront, langCode, _uiState.value)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Hero tail match error: ${t.message}")
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Games load failed: ${t.message}")
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        isRefreshing = false,
+                        hasError = !it.hasContent
+                    )
+                }
+            }
+        }
+    }
+
+    private fun ensurePrefetchWorkersRunning() {
+        if (prefetchCoordinatorJob?.isActive == true) return
+        val keySnapshot = activeFeedKey ?: return
+
+        prefetchCoordinatorJob = viewModelScope.launch {
+            val workers = List(MAX_CONCURRENT_SHELVES) {
+                launch {
+                    while (true) {
+                        val nextShelfId = synchronized(queueLock) {
+                            var picked: String? = null
+                            while (pendingPriorityQueue.isNotEmpty()) {
+                                val candidate = pendingPriorityQueue.removeFirst()
+                                if (claimedShelfIds.add(candidate)) {
+                                    picked = candidate
+                                    break
+                                }
+                            }
+                            picked
+                        } ?: break
+
+                        if (activeFeedKey != keySnapshot) break
+                        resolveShelfTwoStage(nextShelfId, keySnapshot)
+                    }
+                }
+            }
+            workers.joinAll()
+
+            if (activeFeedKey == keySnapshot) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        allShelvesSettled = cur.shelves.none { it.loadState != GamesShelfLoadState.RESOLVED }
+                    )
+                }
+                persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value)
+            }
+        }
+    }
+
+    private suspend fun resolveShelfTwoStage(
+        shelfId: String,
+        keySnapshot: Pair<String, String>
+    ) {
+        val rawShelf = rawShelvesById[shelfId] ?: return
+        val langCode = keySnapshot.second
+        try {
+            _uiState.update { cur ->
+                val updated = cur.shelves.map { s ->
+                    if (s.id == shelfId && s.loadState == GamesShelfLoadState.PENDING) {
+                        s.copy(loadState = GamesShelfLoadState.LOADING)
+                    } else {
+                        s
+                    }
+                }
+                cur.copy(shelves = updated.toImmutableList())
+            }
+
+            if (rawShelf.kind == GamesShelfKind.APP_EVENTS) {
+                val events = gamesFeedRepository.resolveEventShelf(rawShelf.events, knownPlayPool, langCode)
+                if (activeFeedKey != keySnapshot) return
+                applyResolvedEventShelf(shelfId, events)
+                cacheInPlayRepo(_uiState.value)
+                persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value)
+                return
+            }
+
+            val firstBatch = rawShelf.lockups.take(FAST_BATCH_SIZE)
+            val tailBatch = rawShelf.lockups.drop(FAST_BATCH_SIZE)
+
+            val firstResolved = gamesFeedRepository.resolveLockupBatch(
+                lockups = firstBatch,
+                existingPool = knownPlayPool,
+                langCode = langCode,
+                maxItems = FAST_BATCH_SIZE
+            )
+            if (activeFeedKey != keySnapshot) return
+
+            if (firstResolved.size >= MIN_SHELF_GAMES) {
+                applyResolvedLockupShelf(
+                    shelfId = shelfId,
+                    title = rawShelf.title,
+                    apps = firstResolved,
+                    finalStage = tailBatch.isEmpty()
+                )
+                cacheInPlayRepo(_uiState.value)
+            }
+
+            if (tailBatch.isNotEmpty()) {
+                val tailResolved = gamesFeedRepository.resolveLockupBatch(
+                    lockups = tailBatch,
+                    existingPool = knownPlayPool,
+                    langCode = langCode,
+                    maxItems = MAX_SHELF_GAMES
+                )
+                if (activeFeedKey != keySnapshot) return
+
+                val merged = (firstResolved + tailResolved)
+                    .distinctBy { it.packageName }
+                    .take(MAX_SHELF_GAMES)
+                applyResolvedLockupShelf(
+                    shelfId = shelfId,
+                    title = rawShelf.title,
+                    apps = merged,
+                    finalStage = true
+                )
+                cacheInPlayRepo(_uiState.value)
+            } else if (firstResolved.size < MIN_SHELF_GAMES) {
+                applyResolvedLockupShelf(
+                    shelfId = shelfId,
+                    title = rawShelf.title,
+                    apps = firstResolved,
+                    finalStage = true
+                )
+            }
+
+            persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "Two-stage resolve failed for shelf=$shelfId: ${t.message}")
+            _uiState.update { cur ->
+                val filtered = cur.shelves.filterNot { it.id == shelfId }
+                cur.copy(
+                    shelves = filtered.toImmutableList(),
+                    allShelvesSettled = filtered.none { it.loadState != GamesShelfLoadState.RESOLVED }
+                )
+            }
+        }
+    }
+
+    private fun applyResolvedLockupShelf(
+        shelfId: String,
+        title: String,
+        apps: List<AppInfo>,
+        finalStage: Boolean
+    ) {
+        val installedVersions = InstalledPackageMonitor.currentInstalledVersions()
+        _uiState.update { cur ->
+            val updated = ArrayList<GamesShelfUiModel>(cur.shelves.size)
+            for (s in cur.shelves) {
+                if (s.id != shelfId) {
+                    updated += s
+                    continue
+                }
+                if (apps.size >= MIN_SHELF_GAMES) {
+                    GamesResolvedShelfCache.put(s.id, title.ifBlank { s.title }, apps)
+                    updated += s.copy(
+                        loadState = GamesShelfLoadState.RESOLVED,
+                        apps = apps.toImmutableList()
+                    )
+                } else if (!finalStage) {
+                    updated += s
+                }
+            }
+            val next = cur.copy(
+                shelves = updated.toImmutableList(),
+                allShelvesSettled = updated.none { it.loadState != GamesShelfLoadState.RESOLVED }
+            )
+            if (installedVersions != null) next.withInstallSnapshot(installedVersions) else next
+        }
+    }
+
+    private fun applyResolvedEventShelf(
+        shelfId: String,
+        events: List<GamesMatchedEventRecord>
+    ) {
+        val installedVersions = InstalledPackageMonitor.currentInstalledVersions()
+        _uiState.update { cur ->
+            val updated = ArrayList<GamesShelfUiModel>(cur.shelves.size)
+            for (s in cur.shelves) {
+                if (s.id != shelfId) {
+                    updated += s
+                    continue
+                }
+                if (events.isNotEmpty()) {
+                    updated += s.copy(
+                        loadState = GamesShelfLoadState.RESOLVED,
+                        events = events.map { it.toEventUi() }.toImmutableList()
+                    )
+                }
+            }
+            val next = cur.copy(
+                shelves = updated.toImmutableList(),
+                eventsYouMightLike = extractAllEvents(updated),
+                allShelvesSettled = updated.none { it.loadState != GamesShelfLoadState.RESOLVED }
+            )
+            if (installedVersions != null) next.withInstallSnapshot(installedVersions) else next
+        }
+    }
+
+    private fun applyDiskSnapshot(snapshot: GamesTabDiskSnapshot) {
+        val shelvesUi = snapshot.shelves.map { s ->
+            if (s.chartType != GamesChartType.TOP_FREE && s.chartType != GamesChartType.TOP_PAID && s.apps.isNotEmpty()) {
+                GamesResolvedShelfCache.put(s.id, s.title, s.apps)
+            }
+            GamesShelfUiModel(
+                id = s.id,
+                title = s.title,
+                subtitle = s.subtitle,
+                contentType = s.contentType,
+                kind = s.kind,
+                chartType = s.chartType,
+                loadState = GamesShelfLoadState.RESOLVED,
+                apps = s.apps.toImmutableList(),
+                events = s.events.map { it.toEventUi() }.toImmutableList(),
+                bricks = s.bricks.map { it.toUiModel() }.toImmutableList(),
+                breakout = s.breakout?.toUiModel(),
+                categoryTiles = s.categoryTiles.map { it.toUiModel() }.toImmutableList()
+            )
+        }
+        val state = GamesUiState(
+            ribbonPills = snapshot.ribbonPills.map { it.toUiModel() }.toImmutableList(),
+            heroEditorialCards = snapshot.heroes.map { it.toHeroUi() }.toImmutableList(),
+            shelves = shelvesUi.toImmutableList(),
+            eventsYouMightLike = extractAllEvents(shelvesUi),
+            isLoading = false,
+            isRefreshing = false,
+            hasError = false,
+            allShelvesSettled = false
+        ).withCurrentInstallSnapshot()
+        _uiState.value = state
+        cacheInPlayRepo(state)
+    }
+
+    private fun persistCurrentState(storefront: String, langCode: String, state: GamesUiState) {
+        if (!state.hasContent) return
+        val snapshot = GamesTabDiskSnapshot(
+            storefront = storefront,
+            langCode = langCode,
+            ribbonPills = state.ribbonPills.map {
+                GamesRibbonPillItem(
+                    id = it.id,
+                    title = it.title,
+                    iconUrl = it.iconUrl,
+                    pageUrl = it.pageUrl,
+                    categoryId = it.id
+                )
+            },
+            heroes = state.heroEditorialCards.map {
+                GamesMatchedHeroRecord(
+                    id = it.id,
+                    caption = it.eyebrow,
+                    title = it.headline,
+                    subtitle = it.subtitle,
+                    artworkUrl = it.artworkUrl,
+                    bgColorArgb = it.artworkBgColorArgb,
+                    textColorArgb = it.artworkTextColorArgb,
+                    badgeText = it.badgeText,
+                    pageUrl = it.pageUrl,
+                    app = it.app
+                )
+            },
+            shelves = state.shelves
+                .filter { it.loadState == GamesShelfLoadState.RESOLVED }
+                .map { s ->
+                    GamesResolvedShelfRecord(
+                        id = s.id,
+                        title = s.title,
+                        subtitle = s.subtitle,
+                        contentType = s.contentType,
+                        kind = s.kind,
+                        chartType = s.chartType,
+                        state = s.loadState,
+                        apps = s.apps,
+                        events = s.events.map { ev ->
+                            GamesMatchedEventRecord(
+                                id = ev.id,
+                                badge = ev.badge,
+                                formattedDate = ev.formattedDate,
+                                title = ev.title,
+                                subtitle = ev.subtitle,
+                                artworkUrl = ev.artworkUrl,
+                                bgColorArgb = ev.artworkBgColorArgb,
+                                pageUrl = ev.pageUrl,
+                                app = ev.app
+                            )
+                        },
+                        bricks = s.bricks.map { b ->
+                            GamesEditorialBrickItem(
+                                id = b.id,
+                                title = b.title,
+                                subtitle = b.subtitle,
+                                artworkUrl = b.artworkUrl,
+                                bgColorArgb = b.bgColorArgb,
+                                pageUrl = b.pageUrl
+                            )
+                        },
+                        breakout = s.breakout?.let { br ->
+                            GamesBreakoutItem(
+                                id = br.id,
+                                eyebrow = br.eyebrow,
+                                title = br.title,
+                                subtitle = br.subtitle,
+                                artworkUrl = br.artworkUrl,
+                                videoUrl = br.videoUrl,
+                                bgColorArgb = br.bgColorArgb,
+                                pageUrl = br.pageUrl
+                            )
+                        },
+                        categoryTiles = s.categoryTiles.map { t ->
+                            GamesCategoryTileItem(
+                                id = t.id,
+                                title = t.title,
+                                artworkUrl = t.artworkUrl,
+                                bgColorArgb = t.bgColorArgb,
+                                pageUrl = t.pageUrl,
+                                categoryId = t.id
+                            )
+                        }
+                    )
+                },
+            savedAtMs = System.currentTimeMillis()
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            gamesFeedRepository.saveDiskSnapshot(snapshot)
+        }
+    }
+
+    private fun cacheInPlayRepo(state: GamesUiState) {
+        (repository as? PlayAppRepository)?.cacheGamesState(state)
+    }
+
+    private fun observeInstallEvents() {
+        viewModelScope.launch {
+            InstalledPackageMonitor.installedVersions
+                .drop(1)
+                .collect { versions ->
+                    if (versions != null) {
+                        _uiState.update { it.withInstallSnapshot(versions) }
+                    }
+                }
+        }
+    }
+
+    private fun observeNetworkChanges() {
         viewModelScope.launch {
             NetworkMonitor.isOnline
                 .drop(1)
                 .distinctUntilChanged()
                 .collect { online ->
-                    if (online) {
-                        val cur = _uiState.value
-                        if (cur.whatWerePlaying.isEmpty() && cur.heroEditorialCards.isEmpty()) {
-                            startLoading(forceRefresh = false)
-                        }
-                    } else {
-                        activeFetchJob?.cancel()
+                    if (online && !_uiState.value.hasContent) {
+                        startLoading(forceRefresh = false)
+                    } else if (!online) {
                         _uiState.update { it.copy(isRefreshing = false) }
                     }
                 }
@@ -203,7 +861,9 @@ internal class GamesViewModel(
             GooglePlayAuthManager.accountChangeVersion
                 .drop(1)
                 .collect {
-                    resetAndReloadForContextChange()
+                    activeFeedKey = null
+                    gamesFeedRepository.invalidateAllCaches()
+                    startLoading(forceRefresh = true)
                 }
         }
     }
@@ -213,781 +873,193 @@ internal class GamesViewModel(
             SettingsRepository.regionChangeCounter
                 .drop(1)
                 .collect {
-                    resetAndReloadForContextChange()
-                }
-        }
-    }
-
-    private fun resetAndReloadForContextChange() {
-        loadJob?.cancel()
-        enrichJob?.cancel()
-        paletteJob?.cancel()
-        activeFetchJob?.cancel()
-        hydratedFromMemory = false
-        lastDiskSavedAtMs = 0L
-        wave1 = GamesWave1Pools()
-        wave2 = GamesWave2Pools()
-        localCatalog = emptyList()
-        appleFeed = AppleEditorialFeed()
-        matchedApplePool = MatchedAppleEditorial()
-        activeAppleEditorial = MatchedAppleEditorial()
-        gamesFeedRepository.invalidateAllCaches()
-        _uiState.value = GamesUiState()
-        startLoading(forceRefresh = false)
-    }
-
-    private fun initInitialState(): GamesUiState {
-        val memCached = (repository as? PlayAppRepository)
-            ?.getCachedGamesState(GamesUiState::class.java)
-        if (memCached != null && memCached.whatWerePlaying.isNotEmpty()) {
-            hydratedFromMemory = true
-            updatesCountCache = memCached.updatesCount
-            val installed = InstalledPackageMonitor.currentInstalledVersions()
-            return if (installed != null) memCached.withInstallSnapshot(installed) else memCached
-        }
-        return GamesUiState()
-    }
-
-    private fun observeCatalogFallback() {
-        viewModelScope.launch {
-            @Suppress("OPT_IN_USAGE")
-            repository.observeCatalogFallbackSlice(limit = 200, gamesOnly = true)
-                .distinctUntilChanged()
-                .debounce(300L)
-                .collect { catalog ->
-                    localCatalog = catalog
-                    if (loadJob?.isActive != true &&
-                        _uiState.value.whatWerePlaying.isEmpty() &&
-                        _uiState.value.topFreeGames.isEmpty()
-                    ) {
-                        val hasLocalGames = withContext(Dispatchers.Default) {
-                            catalog.any { isGameOnly(it) && !it.iconUrl.isNullOrBlank() }
-                        }
-                        if (hasLocalGames) {
-                            emitCuratedSnapshot(isRefreshing = _uiState.value.isRefreshing, persist = false)
-                        }
+                    val newKey = AppleGamesTabSource.activeStorefront() to AppleGamesTabSource.activeLanguageCode()
+                    if (newKey != activeFeedKey) {
+                        startLoading(forceRefresh = false)
                     }
                 }
         }
     }
 
-    private fun observeInstallStateChanges() {
-        viewModelScope.launch {
-            @Suppress("OPT_IN_USAGE")
-            InstalledPackageMonitor.installedVersions
-                .drop(1)
-                .distinctUntilChanged()
-                .debounce(120L)
-                .collect { versions ->
-                    applyInstallVersionsToState(versions)
-                    refreshUpdatesCountOnly()
-                }
-        }
-        viewModelScope.launch {
-            InstallManager.progress
-                .filter { it.phase == InstallPhase.SUCCESS }
-                .collect { event ->
-                    withContext(Dispatchers.IO) {
-                        runCatching { InstalledPackageMonitor.refreshPackageSync(appContext, event.packageName) }
-                    }
-                    applyInstallVersionsToState(InstalledPackageMonitor.currentInstalledVersions())
-                    refreshUpdatesCountOnly()
-                }
-        }
-    }
-
-    private fun applyInstallVersionsToState(versions: Map<String, Long>?) {
-        val snapshot = versions ?: InstalledPackageMonitor.currentInstalledVersions() ?: return
-        _uiState.update { state ->
-            fun mapApps(list: ImmutableList<AppInfo>): ImmutableList<AppInfo> =
-                list.map { SearchRepository.resolveAppInstallState(it, snapshot) }.toImmutableList()
-
-            state.copy(
-                heroEditorialCards = state.heroEditorialCards.map { hero ->
-                    hero.copy(app = SearchRepository.resolveAppInstallState(hero.app, snapshot))
-                }.toImmutableList(),
-                eventsYouMightLike = state.eventsYouMightLike.map { event ->
-                    event.copy(app = SearchRepository.resolveAppInstallState(event.app, snapshot))
-                }.toImmutableList(),
-                whatWerePlaying = mapApps(state.whatWerePlaying),
-                greatGames = mapApps(state.greatGames),
-                basedOnRecentDownloads = mapApps(state.basedOnRecentDownloads),
-                trendingGames = mapApps(state.trendingGames),
-                arcadePicksForYou = mapApps(state.arcadePicksForYou),
-                moreGamesYouMightLike = mapApps(state.moreGamesYouMightLike),
-                topFreeGames = mapApps(state.topFreeGames),
-                blastsFromThePast = mapApps(state.blastsFromThePast),
-                bestOfWhatsHot = mapApps(state.bestOfWhatsHot),
-                bestGamesWithNewUpdates = mapApps(state.bestGamesWithNewUpdates),
-                newGamesWeLove = mapApps(state.newGamesWeLove),
-                indieGamesWeLove = mapApps(state.indieGamesWeLove)
-            )
-        }
-    }
-
-    private fun refreshUpdatesCountOnly() {
-        viewModelScope.launch {
-            val count = gamesFeedRepository.fetchAvailableUpdatesCount()
-            updatesCountCache = count
-            _uiState.update { it.copy(updatesCount = count) }
-        }
-    }
-
-    fun refresh() {
-        startLoading(forceRefresh = true)
-    }
-
-    private fun startLoading(forceRefresh: Boolean) {
-        loadJob?.cancel()
-        enrichJob?.cancel()
-        paletteJob?.cancel()
-        activeFetchJob?.cancel()
-        val loadId = ++activeLoadId
-        loadJob = viewModelScope.launch {
-            try {
-                // Always hydrate valid disk cache FIRST (even before NetworkMonitor settles or offline).
-                if (!forceRefresh && _uiState.value.whatWerePlaying.isEmpty()) {
-                    val snapshot = withContext(Dispatchers.IO) { gamesFeedRepository.loadDiskSnapshot() }
-                    if (snapshot != null) {
-                        lastDiskSavedAtMs = snapshot.savedAtMs
-                        val hydratedUi = withContext(Dispatchers.Default) {
-                            wave1 = GamesWave1Pools(
-                                whatWerePlaying = snapshot.whatWerePlaying,
-                                greatGames = snapshot.greatGames,
-                                basedOnRecentDownloads = snapshot.basedOnRecentDownloads,
-                                trendingGames = snapshot.trendingGames,
-                                topFreeGames = snapshot.topFreeGames
-                            )
-                            wave2 = GamesWave2Pools(
-                                arcadePicksForYou = snapshot.arcadePicksForYou,
-                                moreGamesYouMightLike = snapshot.moreGamesYouMightLike,
-                                blastsFromThePast = snapshot.blastsFromThePast,
-                                bestOfWhatsHot = snapshot.bestOfWhatsHot,
-                                bestGamesWithNewUpdates = snapshot.bestGamesWithNewUpdates,
-                                newGamesWeLove = snapshot.newGamesWeLove,
-                                indieGamesWeLove = snapshot.indieGamesWeLove
-                            )
-                            matchedApplePool = snapshot.matchedEditorial
-                            lastDiskDaySeed = snapshot.lastDaySeed
-                            shownHeroPkgs = snapshot.shownHeroPkgs
-                            shownEventPkgs = snapshot.shownEventPkgs
-                            updatesCountCache = snapshot.updatesCount
-
-                            val effectiveSnapshot = if (snapshot.lastDaySeed != daySeed && snapshot.matchedEditorial.heroes.isNotEmpty()) {
-                                val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                                    pool = snapshot.matchedEditorial,
-                                    daySeed = daySeed,
-                                    forceRotateUnshown = true,
-                                    previousShownHeroPkgs = snapshot.shownHeroPkgs,
-                                    previousShownEventPkgs = snapshot.shownEventPkgs
-                                )
-                                activeAppleEditorial = rotated.rotatedEditorial
-                                shownHeroPkgs = rotated.nextShownHeroPkgs
-                                shownEventPkgs = rotated.nextShownEventPkgs
-                                lastDiskDaySeed = daySeed
-                                val reCurated = GamesFeedCurator.curateSnapshot(
-                                    w1 = wave1,
-                                    w2 = wave2,
-                                    localCatalog = emptyList(),
-                                    activeEditorial = activeAppleEditorial,
-                                    matchedPool = matchedApplePool,
-                                    shownHeroPkgs = shownHeroPkgs,
-                                    shownEventPkgs = shownEventPkgs,
-                                    updatesCount = updatesCountCache,
-                                    daySeed = daySeed
-                                )
-                                reCurated.copy(
-                                    heroEditorialCards = reCurated.heroEditorialCards.ifEmpty { snapshot.heroEditorialCards },
-                                    eventsYouMightLike = reCurated.eventsYouMightLike.ifEmpty { snapshot.eventsYouMightLike }
-                                )
-                            } else {
-                                activeAppleEditorial = snapshot.matchedEditorial
-                                snapshot
-                            }
-                            val resolvedSnapshot = effectiveSnapshot.toUiState(isRefreshing = false)
-                            val installed = InstalledPackageMonitor.currentInstalledVersions()
-                            if (installed != null) resolvedSnapshot.withInstallSnapshot(installed) else resolvedSnapshot
-                        }
-                        _uiState.value = hydratedUi
-                        (repository as? PlayAppRepository)?.cacheGamesState(hydratedUi)
-                        warmVisibleIcons(hydratedUi)
-                        launchPaletteWarmup(hydratedUi)
-                    }
-                }
-                if (!NetworkMonitor.isOnline.value) {
-                    _uiState.update { it.copy(isRefreshing = false) }
-                    return@launch
-                }
-                if (forceRefresh) {
-                    (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = false)
-                    // Keep currently visible cards intact until refresh completes (never wipe to empty).
-                    _uiState.update { it.copy(isRefreshing = true) }
-
-                    val existingVisibleState = _uiState.value
-                    val hasFullVisibleCache = existingVisibleState.whatWerePlaying.isNotEmpty() &&
-                        existingVisibleState.blastsFromThePast.isNotEmpty()
-
-                    val fetchSupervisor = SupervisorJob(viewModelScope.coroutineContext[Job])
-                    activeFetchJob = fetchSupervisor
-                    val fetchScope = CoroutineScope(viewModelScope.coroutineContext + fetchSupervisor)
-
-                    val fetchedUpdates = AtomicReference<Int?>(null)
-                    val fetchedW1 = AtomicReference<GamesWave1Pools?>(null)
-                    val fetchedEditorial = AtomicReference<Pair<AppleEditorialFeed, MatchedAppleEditorial>?>(null)
-
-                    val updatesD = fetchScope.async(Dispatchers.IO) {
-                        gamesFeedRepository.fetchAvailableUpdatesCount().also { fetchedUpdates.set(it) }
-                    }
-                    val w1D = fetchScope.async(Dispatchers.IO) {
-                        gamesFeedRepository.fetchWave1().also {
-                            if (it != GamesWave1Pools()) fetchedW1.set(it)
-                        }
-                    }
-                    val editorialD = fetchScope.async(Dispatchers.IO) {
-                        val poolSnapshot = (wave1.whatWerePlaying + wave1.greatGames + wave1.topFreeGames +
-                            wave1.trendingGames + wave1.basedOnRecentDownloads +
-                            wave2.arcadePicksForYou + wave2.moreGamesYouMightLike +
-                            wave2.blastsFromThePast + wave2.bestOfWhatsHot +
-                            wave2.bestGamesWithNewUpdates + wave2.newGamesWeLove +
-                            wave2.indieGamesWeLove + localCatalog)
-                            .filter { isGameOnly(it) }
-                            .distinctBy { it.packageName }
-                        gamesFeedRepository.fetchAndCrossMatchEditorial(
-                            forceRefresh = true,
-                            existingPool = poolSnapshot
-                        ).also { fetchedEditorial.set(it) }
-                    }
-
-                    // Strictly bound pull-to-refresh wait under 3.8s; Deferreds run on fetchScope so
-                    // withTimeoutOrNull returns immediately even if blocking network sockets are slow.
-                    withTimeoutOrNull(REFRESH_BUDGET_MS) {
-                        coroutineScope {
-                            launch { updatesD.await() }
-                            launch { w1D.await() }
-                            launch { editorialD.await() }
-                        }
-                    }
-
-                    fetchedUpdates.get()?.let { updatesCountCache = it }
-                    fetchedW1.get()?.let { wave1 = it }
-
-                    var rotatedDuringPtr = false
-                    val editorialResult = fetchedEditorial.get()
-                    if (editorialResult != null) {
-                        val (fetchedFeed, freshMatched) = editorialResult
-                        appleFeed = fetchedFeed
-                        if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
-                            val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
-                            matchedApplePool = mergedPool
-                            val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                                pool = mergedPool,
-                                daySeed = daySeed,
-                                forceRotateUnshown = true,
-                                previousShownHeroPkgs = shownHeroPkgs,
-                                previousShownEventPkgs = shownEventPkgs
-                            )
-                            activeAppleEditorial = rotated.rotatedEditorial
-                            shownHeroPkgs = rotated.nextShownHeroPkgs
-                            shownEventPkgs = rotated.nextShownEventPkgs
-                            lastDiskDaySeed = daySeed
-                            rotatedDuringPtr = true
-                        }
-                    } else if (matchedApplePool.heroes.isNotEmpty() || matchedApplePool.events.isNotEmpty()) {
-                        val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                            pool = matchedApplePool,
-                            daySeed = daySeed,
-                            forceRotateUnshown = true,
-                            previousShownHeroPkgs = shownHeroPkgs,
-                            previousShownEventPkgs = shownEventPkgs
-                        )
-                        activeAppleEditorial = rotated.rotatedEditorial
-                        shownHeroPkgs = rotated.nextShownHeroPkgs
-                        shownEventPkgs = rotated.nextShownEventPkgs
-                        lastDiskDaySeed = daySeed
-                        rotatedDuringPtr = true
-                    }
-
-                    val hasLiveUpdate = fetchedW1.get() != null || rotatedDuringPtr
-                    val finalUi = if (hasLiveUpdate || !hasFullVisibleCache) {
-                        emitCuratedSnapshot(isRefreshing = false, persist = true)
-                    } else {
-                        _uiState.value.copy(
-                            updatesCount = updatesCountCache,
-                            isRefreshing = false
-                        ).also { _uiState.value = it }
-                    }
-                    hydratedFromMemory = true
-                    warmVisibleIcons(finalUi)
-                    launchPaletteWarmup(finalUi)
-
-                    Log.d(
-                        TAG,
-                        "GamesViewModel PTR ready (<=3.8s): matched=${finalUi.heroEditorialCards.size} heroes, " +
-                            "${finalUi.eventsYouMightLike.size} events, topFree=${finalUi.topFreeGames.size}"
-                    )
-
-                    // Wave 2 + any slow Wave 1/Editorial + Palette warmup in background AFTER isRefreshing = false
-                    enrichJob = viewModelScope.launch {
-                        var changed = false
-                        if (fetchedW1.get() == null) {
-                            val bgW1 = runCatching { w1D.await() }.getOrNull()
-                            ensureActive()
-                            if (bgW1 != null && bgW1 != GamesWave1Pools()) {
-                                wave1 = bgW1
-                                changed = true
-                            }
-                        }
-                        if (fetchedEditorial.get() == null) {
-                            val bgEd = runCatching { editorialD.await() }.getOrNull()
-                            ensureActive()
-                            if (bgEd != null) {
-                                val (bgFeed, bgMatched) = bgEd
-                                appleFeed = bgFeed
-                                if (bgMatched.heroes.isNotEmpty() || bgMatched.events.isNotEmpty()) {
-                                    val mergedPool = GamesFeedCurator.mergeMatchedPools(bgMatched, matchedApplePool)
-                                    matchedApplePool = mergedPool
-                                    val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                                        pool = mergedPool,
-                                        daySeed = daySeed,
-                                        forceRotateUnshown = !rotatedDuringPtr,
-                                        previousShownHeroPkgs = shownHeroPkgs,
-                                        previousShownEventPkgs = shownEventPkgs
-                                    )
-                                    activeAppleEditorial = rotated.rotatedEditorial
-                                    shownHeroPkgs = rotated.nextShownHeroPkgs
-                                    shownEventPkgs = rotated.nextShownEventPkgs
-                                    lastDiskDaySeed = daySeed
-                                    changed = true
-                                }
-                            }
-                        }
-                        val w2Result = runCatching { gamesFeedRepository.fetchWave2() }.getOrNull()
-                        ensureActive()
-                        if (w2Result != null && w2Result != GamesWave2Pools()) {
-                            wave2 = w2Result
-                            changed = true
-                        }
-                        val bgUpdates = runCatching { updatesD.await() }.getOrNull()
-                        ensureActive()
-                        if (bgUpdates != null && fetchedUpdates.get() == null) {
-                            updatesCountCache = bgUpdates
-                            changed = true
-                        }
-                        if (changed) {
-                            val updatedUi = emitCuratedSnapshot(isRefreshing = false, persist = true)
-                            warmVisibleIcons(updatedUi)
-                            launchPaletteWarmup(updatedUi)
-                        }
-                    }
-                    return@launch
-                }
-
-                val existingVisibleState = _uiState.value
-                val hasVisibleGamesContent = existingVisibleState.whatWerePlaying.isNotEmpty() &&
-                    existingVisibleState.heroEditorialCards.isNotEmpty()
-                val cacheAgeMs = if (lastDiskSavedAtMs > 0L) {
-                    (System.currentTimeMillis() - lastDiskSavedAtMs).coerceAtLeast(0L)
-                } else {
-                    Long.MAX_VALUE
-                }
-
-                // Fresh cache (< 30 min) or in-memory hit: keep visible feed 100% calm (zero rug-pull).
-                if (hasVisibleGamesContent && (hydratedFromMemory || cacheAgeMs < FEED_CACHE_TTL_MS)) {
-                    refreshUpdatesCountOnly()
-                    warmVisibleIcons(existingVisibleState)
-                    return@launch
-                }
-
-                val updatesJob = async { gamesFeedRepository.fetchAvailableUpdatesCount() }
-
-                if (!hasVisibleGamesContent) {
-                    // Cold launch with empty shimmer: single-flight parallel Wave 1 + Apple editorial
-                    // bounded by 4.5s so Games renders cleanly in a single pass.
-                    val fetchSupervisor = SupervisorJob(viewModelScope.coroutineContext[Job])
-                    activeFetchJob = fetchSupervisor
-                    val fetchScope = CoroutineScope(viewModelScope.coroutineContext + fetchSupervisor)
-
-                    val fetchedW1 = AtomicReference<GamesWave1Pools?>(null)
-                    val fetchedEditorial = AtomicReference<Pair<AppleEditorialFeed, MatchedAppleEditorial>?>(null)
-
-                    val w1D = fetchScope.async(Dispatchers.IO) {
-                        runCatching { gamesFeedRepository.fetchWave1() }
-                            .getOrDefault(GamesWave1Pools())
-                            .also { if (it != GamesWave1Pools()) fetchedW1.set(it) }
-                    }
-                    val fastD = fetchScope.async(Dispatchers.IO) {
-                        runCatching { gamesFeedRepository.fetchPrimaryFastPools() }
-                            .getOrDefault(GamesWave1Pools())
-                    }
-                    val editorialD = fetchScope.async(Dispatchers.IO) {
-                        withTimeoutOrNull(900L) { fastD.await() }
-                        val poolSeed = (fetchedW1.get() ?: runCatching { fastD.getCompleted() }.getOrNull() ?: wave1)
-                        val poolSnapshot = (poolSeed.whatWerePlaying + poolSeed.greatGames + poolSeed.topFreeGames +
-                            poolSeed.trendingGames + poolSeed.basedOnRecentDownloads + localCatalog)
-                            .filter { isGameOnly(it) }
-                            .distinctBy { it.packageName }
-                        runCatching {
-                            gamesFeedRepository.fetchAndCrossMatchEditorial(
-                                forceRefresh = false,
-                                existingPool = poolSnapshot
-                            )
-                        }.getOrNull()?.also { fetchedEditorial.set(it) }
-                    }
-
-                    withTimeoutOrNull(COLD_LOAD_BUDGET_MS) {
-                        coroutineScope {
-                            launch { w1D.await() }
-                            launch { editorialD.await() }
-                        }
-                    }
-
-                    val bestW1 = fetchedW1.get()
-                        ?: withTimeoutOrNull(1_000L) { fastD.await() }?.takeIf { it != GamesWave1Pools() }
-                    if (bestW1 != null && bestW1 != GamesWave1Pools()) {
-                        wave1 = bestW1
-                    }
-                    fetchedEditorial.get()?.let { (fetchedFeed, freshMatched) ->
-                        appleFeed = fetchedFeed
-                        if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
-                            val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
-                            matchedApplePool = mergedPool
-                            val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                                pool = mergedPool,
-                                daySeed = daySeed,
-                                forceRotateUnshown = lastDiskDaySeed != daySeed,
-                                previousShownHeroPkgs = shownHeroPkgs,
-                                previousShownEventPkgs = shownEventPkgs
-                            )
-                            activeAppleEditorial = rotated.rotatedEditorial
-                            shownHeroPkgs = rotated.nextShownHeroPkgs
-                            shownEventPkgs = rotated.nextShownEventPkgs
-                            lastDiskDaySeed = daySeed
-                        }
-                    }
-
-                    updatesCountCache = withTimeoutOrNull(600L) { updatesJob.await() } ?: updatesCountCache
-
-                    val initialUi = emitCuratedSnapshot(isRefreshing = false, persist = true)
-                    hydratedFromMemory = true
-                    warmVisibleIcons(initialUi)
-                    launchPaletteWarmup(initialUi)
-
-                    // Quietly finish Wave 2 / any slow fetches to disk cache (only filling empty Wave 2
-                    // lower shelves; never overwriting visible Hero or What We're Playing).
-                    enrichJob = viewModelScope.launch {
-                        val bgW1 = if (fetchedW1.get() == null) runCatching { w1D.await() }.getOrNull() else null
-                        ensureActive()
-                        if (bgW1 != null && bgW1 != GamesWave1Pools()) {
-                            wave1 = bgW1
-                        }
-                        if (fetchedEditorial.get() == null) {
-                            val bgEd = runCatching { editorialD.await() }.getOrNull()
-                            ensureActive()
-                            if (bgEd != null) {
-                                val (bgFeed, bgMatched) = bgEd
-                                appleFeed = bgFeed
-                                if (bgMatched.heroes.isNotEmpty() || bgMatched.events.isNotEmpty()) {
-                                    val mergedPool = GamesFeedCurator.mergeMatchedPools(bgMatched, matchedApplePool)
-                                    matchedApplePool = mergedPool
-                                    activeAppleEditorial = mergedPool
-                                }
-                            }
-                        }
-                        val w2Result = runCatching { gamesFeedRepository.fetchWave2() }.getOrNull()
-                        ensureActive()
-                        if (w2Result != null && w2Result != GamesWave2Pools()) {
-                            wave2 = w2Result
-                        }
-                        emitCuratedSnapshot(isRefreshing = false, persist = true, emitToUi = false)
-                    }
-                    return@launch
-                } else {
-                    // Stale visible cache (>= 30 min): keep visible cards untouched and refresh
-                    // quietly into disk cache for next launch or explicit pull-to-refresh.
-                    refreshUpdatesCountOnly()
-                    enrichJob = viewModelScope.launch {
-                        val editorialJob = async(Dispatchers.IO) {
-                            val poolSnapshot = (wave1.whatWerePlaying + wave1.greatGames + wave1.topFreeGames +
-                                wave1.trendingGames + wave1.basedOnRecentDownloads +
-                                wave2.arcadePicksForYou + wave2.moreGamesYouMightLike +
-                                wave2.blastsFromThePast + wave2.bestOfWhatsHot +
-                                wave2.bestGamesWithNewUpdates + wave2.newGamesWeLove +
-                                wave2.indieGamesWeLove + localCatalog)
-                                .filter { isGameOnly(it) }
-                                .distinctBy { it.packageName }
-                            runCatching {
-                                gamesFeedRepository.fetchAndCrossMatchEditorial(
-                                    forceRefresh = false,
-                                    existingPool = poolSnapshot
-                                )
-                            }.getOrNull()
-                        }
-                        val w1Result = runCatching { gamesFeedRepository.fetchWave1() }.getOrDefault(GamesWave1Pools())
-                        ensureActive()
-                        if (w1Result != GamesWave1Pools()) {
-                            wave1 = w1Result
-                        }
-                        val edRes = editorialJob.await()
-                        ensureActive()
-                        if (edRes != null) {
-                            val (fetchedFeed, freshMatched) = edRes
-                            appleFeed = fetchedFeed
-                            if (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty()) {
-                                val mergedPool = GamesFeedCurator.mergeMatchedPools(freshMatched, matchedApplePool)
-                                matchedApplePool = mergedPool
-                                val rotated = GamesFeedCurator.rotateAppleEditorialPool(
-                                    pool = mergedPool,
-                                    daySeed = daySeed,
-                                    forceRotateUnshown = lastDiskDaySeed != daySeed,
-                                    previousShownHeroPkgs = shownHeroPkgs,
-                                    previousShownEventPkgs = shownEventPkgs
-                                )
-                                activeAppleEditorial = rotated.rotatedEditorial
-                                shownHeroPkgs = rotated.nextShownHeroPkgs
-                                shownEventPkgs = rotated.nextShownEventPkgs
-                                lastDiskDaySeed = daySeed
-                            }
-                        }
-                        val w2Result = runCatching { gamesFeedRepository.fetchWave2() }.getOrDefault(GamesWave2Pools())
-                        ensureActive()
-                        if (w2Result != GamesWave2Pools()) {
-                            wave2 = w2Result
-                        }
-                        emitCuratedSnapshot(isRefreshing = false, persist = true, emitToUi = false)
-                    }
-                    return@launch
-                }
-            } finally {
-                if (loadId == activeLoadId) {
-                    _uiState.update { state ->
-                        if (state.isRefreshing) state.copy(isRefreshing = false) else state
-                    }
-                }
-            }
-        }
-    }
-
-    private suspend fun emitCuratedSnapshot(
-        isRefreshing: Boolean,
-        persist: Boolean,
-        emitToUi: Boolean = true
-    ): GamesUiState {
-        val prevState = _uiState.value
-        val snapshot = withContext(Dispatchers.Default) {
-            GamesFeedCurator.curateSnapshot(
-                w1 = wave1,
-                w2 = wave2,
-                localCatalog = localCatalog,
-                activeEditorial = activeAppleEditorial,
-                matchedPool = matchedApplePool,
-                shownHeroPkgs = shownHeroPkgs,
-                shownEventPkgs = shownEventPkgs,
-                updatesCount = updatesCountCache,
-                daySeed = daySeed
-            )
-        }
-        val candidateUi = snapshot.toUiState(isRefreshing = isRefreshing)
-        val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
-
-        val mergedUi = candidateUi.copy(
-            heroEditorialCards = candidateUi.heroEditorialCards.ifEmpty { prevState.heroEditorialCards },
-            whatWerePlaying = candidateUi.whatWerePlaying.ifEmpty { prevState.whatWerePlaying },
-            greatGames = candidateUi.greatGames.ifEmpty { prevState.greatGames },
-            basedOnRecentDownloads = candidateUi.basedOnRecentDownloads.ifEmpty { prevState.basedOnRecentDownloads },
-            trendingGames = candidateUi.trendingGames.ifEmpty { prevState.trendingGames },
-            arcadePicksForYou = candidateUi.arcadePicksForYou.ifEmpty { prevState.arcadePicksForYou },
-            moreGamesYouMightLike = candidateUi.moreGamesYouMightLike.ifEmpty { prevState.moreGamesYouMightLike },
-            topFreeGames = candidateUi.topFreeGames.ifEmpty { prevState.topFreeGames },
-            blastsFromThePast = candidateUi.blastsFromThePast.ifEmpty { prevState.blastsFromThePast },
-            eventsYouMightLike = candidateUi.eventsYouMightLike.ifEmpty { prevState.eventsYouMightLike },
-            bestOfWhatsHot = candidateUi.bestOfWhatsHot.ifEmpty { prevState.bestOfWhatsHot },
-            bestGamesWithNewUpdates = candidateUi.bestGamesWithNewUpdates.ifEmpty { prevState.bestGamesWithNewUpdates },
-            newGamesWeLove = candidateUi.newGamesWeLove.ifEmpty { prevState.newGamesWeLove },
-            indieGamesWeLove = candidateUi.indieGamesWeLove.ifEmpty { prevState.indieGamesWeLove }
-        ).let { ui ->
-            if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
-        }
-
-        if (emitToUi) {
-            _uiState.value = mergedUi
-            if (!isRefreshing && mergedUi.whatWerePlaying.isNotEmpty()) {
-                (repository as? PlayAppRepository)?.cacheGamesState(mergedUi)
-            }
-        }
-        if (persist && snapshot.hasPopulatedContent()) {
-            val nowMs = System.currentTimeMillis()
-            lastDiskSavedAtMs = nowMs
-            gamesFeedRepository.saveDiskSnapshot(
-                snapshot.copy(
-                    savedAtMs = nowMs,
-                    heroEditorialCards = mergedUi.heroEditorialCards.map { it.toRecord() },
-                    eventsYouMightLike = mergedUi.eventsYouMightLike.map { it.toRecord() },
-                    whatWerePlaying = mergedUi.whatWerePlaying.toList(),
-                    greatGames = mergedUi.greatGames.toList(),
-                    basedOnRecentDownloads = mergedUi.basedOnRecentDownloads.toList(),
-                    trendingGames = mergedUi.trendingGames.toList(),
-                    arcadePicksForYou = mergedUi.arcadePicksForYou.toList(),
-                    moreGamesYouMightLike = mergedUi.moreGamesYouMightLike.toList(),
-                    topFreeGames = mergedUi.topFreeGames.toList(),
-                    blastsFromThePast = mergedUi.blastsFromThePast.toList(),
-                    bestOfWhatsHot = mergedUi.bestOfWhatsHot.toList(),
-                    bestGamesWithNewUpdates = mergedUi.bestGamesWithNewUpdates.toList(),
-                    newGamesWeLove = mergedUi.newGamesWeLove.toList(),
-                    indieGamesWeLove = mergedUi.indieGamesWeLove.toList()
-                )
-            )
-        }
-        return mergedUi
+    private fun GamesUiState.withCurrentInstallSnapshot(): GamesUiState {
+        val versions = InstalledPackageMonitor.currentInstalledVersions()
+        return if (versions != null) withInstallSnapshot(versions) else this
     }
 
     private fun GamesUiState.withInstallSnapshot(versions: Map<String, Long>): GamesUiState {
-        fun mapApps(list: ImmutableList<AppInfo>): ImmutableList<AppInfo> =
-            list.map { SearchRepository.resolveAppInstallState(it, versions) }.toImmutableList()
-
+        fun AppInfo.applyInstalled(): AppInfo {
+            val nowInstalled = versions.containsKey(packageName)
+            return if (isInstalled == nowInstalled) this else copy(isInstalled = nowInstalled)
+        }
         return copy(
-            heroEditorialCards = heroEditorialCards.map { it.copy(app = SearchRepository.resolveAppInstallState(it.app, versions)) }.toImmutableList(),
-            eventsYouMightLike = eventsYouMightLike.map { it.copy(app = SearchRepository.resolveAppInstallState(it.app, versions)) }.toImmutableList(),
-            whatWerePlaying = mapApps(whatWerePlaying),
-            greatGames = mapApps(greatGames),
-            basedOnRecentDownloads = mapApps(basedOnRecentDownloads),
-            trendingGames = mapApps(trendingGames),
-            arcadePicksForYou = mapApps(arcadePicksForYou),
-            moreGamesYouMightLike = mapApps(moreGamesYouMightLike),
-            topFreeGames = mapApps(topFreeGames),
-            blastsFromThePast = mapApps(blastsFromThePast),
-            bestOfWhatsHot = mapApps(bestOfWhatsHot),
-            bestGamesWithNewUpdates = mapApps(bestGamesWithNewUpdates),
-            newGamesWeLove = mapApps(newGamesWeLove),
-            indieGamesWeLove = mapApps(indieGamesWeLove)
+            heroEditorialCards = heroEditorialCards.map { it.copy(app = it.app.applyInstalled()) }.toImmutableList(),
+            shelves = shelves.map { s ->
+                s.copy(
+                    apps = s.apps.map { it.applyInstalled() }.toImmutableList(),
+                    events = s.events.map { it.copy(app = it.app.applyInstalled()) }.toImmutableList()
+                )
+            }.toImmutableList(),
+            eventsYouMightLike = eventsYouMightLike.map { it.copy(app = it.app.applyInstalled()) }.toImmutableList()
         )
     }
 
-    private fun warmVisibleIcons(state: GamesUiState) {
-        val urls = (
-            state.whatWerePlaying.take(6) +
-                state.greatGames.take(6) +
-                state.basedOnRecentDownloads.take(4) +
-                state.topFreeGames.take(6)
-            )
-            .mapNotNull { it.iconUrl?.let { u -> upgradePlayImageUrl(u, 256) } }
-            .distinct()
-        val loader = appContext.imageLoader
-        urls.forEach { url ->
-            loader.enqueue(
-                ImageRequest.Builder(appContext)
-                    .data(url)
-                    .size(icon60Px, icon60Px)
-                    .precision(Precision.INEXACT)
-                    .scale(Scale.FILL)
-                    .memoryCacheKey("$url|${icon60Px}x${icon60Px}")
-                    .build()
-            )
-        }
-    }
+    private fun extractAllEvents(shelves: List<GamesShelfUiModel>): ImmutableList<GamesEventCard> =
+        shelves.flatMap { it.events }.distinctBy { it.app.packageName }.toImmutableList()
 
-    private fun launchPaletteWarmup(state: GamesUiState) {
-        paletteJob?.cancel()
-        paletteJob = viewModelScope.launch {
-            val studioUrls = ArrayList<String>(24)
-            val bottomUrls = ArrayList<String>(20)
-
-            fun collectCard(iconUrl: String?, artworkUrl: String?) {
-                iconUrl?.takeIf { it.isNotBlank() }?.let { raw ->
-                    studioUrls += raw
-                }
-                artworkUrl.takeIf { !it.isNullOrBlank() }?.let { url ->
-                    studioUrls += url
-                    bottomUrls += url
-                }
-            }
-
-            state.heroEditorialCards.forEach { collectCard(it.app.iconUrl, it.artworkUrl) }
-            state.eventsYouMightLike.forEach { collectCard(it.app.iconUrl, it.artworkUrl) }
-
-            ArtworkPalette.warmColors(
-                context = appContext,
-                studioUrls = studioUrls,
-                bottomEdgeUrls = bottomUrls
-            )
-        }
-    }
-
-    private fun GamesTabSnapshot.toUiState(isRefreshing: Boolean): GamesUiState = GamesUiState(
-        categoryPills = GAMES_CATEGORY_PILLS,
-        heroEditorialCards = heroEditorialCards.map { it.toHeroUi() }.toImmutableList(),
-        whatWerePlaying = whatWerePlaying.toImmutableList(),
-        greatGames = greatGames.toImmutableList(),
-        basedOnRecentDownloads = basedOnRecentDownloads.toImmutableList(),
-        trendingGames = trendingGames.toImmutableList(),
-        arcadePicksForYou = arcadePicksForYou.toImmutableList(),
-        moreGamesYouMightLike = moreGamesYouMightLike.toImmutableList(),
-        topFreeGames = topFreeGames.toImmutableList(),
-        blastsFromThePast = blastsFromThePast.toImmutableList(),
-        eventsYouMightLike = eventsYouMightLike.map { it.toEventUi() }.toImmutableList(),
-        bestOfWhatsHot = bestOfWhatsHot.toImmutableList(),
-        bestGamesWithNewUpdates = bestGamesWithNewUpdates.toImmutableList(),
-        newGamesWeLove = newGamesWeLove.toImmutableList(),
-        indieGamesWeLove = indieGamesWeLove.toImmutableList(),
-        updatesCount = updatesCount,
-        isRefreshing = isRefreshing
+    private fun GamesRibbonPillItem.toUiModel(): GamesRibbonPillUiModel = GamesRibbonPillUiModel(
+        id = id,
+        title = title,
+        iconUrl = iconUrl,
+        pageUrl = pageUrl,
+        feedKey = mapCategoryToPlayFeedKey(categoryId = categoryId, pageUrl = pageUrl, rawTitle = title)
     )
 
-    private fun GamesHeroRecord.toHeroUi(): GamesEditorialHero = GamesEditorialHero(
-        app = app,
-        eyebrow = eyebrow,
-        headline = headline,
+    private fun GamesEditorialBrickItem.toUiModel(): GamesEditorialBrickUiModel = GamesEditorialBrickUiModel(
+        id = id,
+        title = title,
         subtitle = subtitle,
         artworkUrl = artworkUrl,
-        artworkBgColorArgb = artworkBgColorArgb,
-        isAppleEditorial = isAppleEditorial
+        bgColorArgb = bgColorArgb,
+        pageUrl = pageUrl
     )
 
-    private fun GamesEditorialHero.toRecord(): GamesHeroRecord = GamesHeroRecord(
-        app = app,
+    private fun GamesBreakoutItem.toUiModel(): GamesBreakoutUiModel = GamesBreakoutUiModel(
+        id = id,
         eyebrow = eyebrow,
-        headline = headline,
+        title = title,
         subtitle = subtitle,
         artworkUrl = artworkUrl,
-        artworkBgColorArgb = artworkBgColorArgb,
-        isAppleEditorial = isAppleEditorial
+        videoUrl = videoUrl,
+        bgColorArgb = bgColorArgb,
+        pageUrl = pageUrl
     )
 
-    private fun GamesEventRecord.toEventUi(): GamesEventCard = GamesEventCard(
-        app = app,
-        statusLabel = statusLabel,
-        eventKind = eventKind,
-        eventTitle = eventTitle,
-        eventSubtitle = eventSubtitle,
+    private fun GamesCategoryTileItem.toUiModel(): GamesCategoryTileUiModel = GamesCategoryTileUiModel(
+        id = id,
+        title = title,
         artworkUrl = artworkUrl,
-        artworkBgColorArgb = artworkBgColorArgb,
-        isAppleEditorial = isAppleEditorial
+        bgColorArgb = bgColorArgb,
+        pageUrl = pageUrl,
+        feedKey = mapCategoryToPlayFeedKey(categoryId = categoryId, pageUrl = pageUrl, rawTitle = title)
     )
 
-    private fun GamesEventCard.toRecord(): GamesEventRecord = GamesEventRecord(
+    private fun GamesMatchedHeroRecord.toHeroUi(): GamesEditorialHero = GamesEditorialHero(
+        id = id,
         app = app,
-        statusLabel = statusLabel,
-        eventKind = eventKind,
-        eventTitle = eventTitle,
-        eventSubtitle = eventSubtitle,
+        eyebrow = caption,
+        headline = title,
+        subtitle = subtitle,
         artworkUrl = artworkUrl,
-        artworkBgColorArgb = artworkBgColorArgb,
-        isAppleEditorial = isAppleEditorial
+        artworkBgColorArgb = bgColorArgb,
+        artworkTextColorArgb = textColorArgb,
+        badgeText = badgeText,
+        pageUrl = pageUrl
+    )
+
+    private fun GamesMatchedEventRecord.toEventUi(): GamesEventCard = GamesEventCard(
+        id = id,
+        app = app,
+        badge = badge,
+        formattedDate = formattedDate,
+        title = title,
+        subtitle = subtitle,
+        artworkUrl = artworkUrl,
+        artworkBgColorArgb = bgColorArgb,
+        pageUrl = pageUrl
+    )
+
+    private data class Wave0Fetch(
+        val applePage: com.ios27.appstore.data.remote.apple.GamesApplePageData,
+        val topFree: List<AppInfo>,
+        val topPaid: List<AppInfo>,
+        val updatesCount: Int
     )
 
     companion object {
         private const val TAG = "GamesViewModel"
-        private const val REFRESH_BUDGET_MS = 3_800L
-        private const val COLD_LOAD_BUDGET_MS = 4_500L
-        private const val FEED_CACHE_TTL_MS = 30L * 60L * 1000L
+        private const val WAVE0_HERO_COUNT = 8
+        private const val FAST_BATCH_SIZE = 9
+        private const val MIN_SHELF_GAMES = 3
+        private const val MAX_SHELF_GAMES = 15
+        private const val MAX_CONCURRENT_SHELVES = 2
+        private const val LOOKAHEAD_SHELVES = 4
 
-        fun factory(
-            application: Application,
-            repository: AppRepository
-        ): ViewModelProvider.Factory = object : ViewModelProvider.Factory {
-            @Suppress("UNCHECKED_CAST")
-            override fun <T : ViewModel> create(modelClass: Class<T>): T {
-                return GamesViewModel(application, repository) as T
+        // Stable Apple genre / grouping IDs mapped directly to Google Play game categories
+        private val APPLE_CATEGORY_ID_TO_PLAY: Map<String, String> = mapOf(
+            "7001" to "GAME_ACTION",
+            "7002" to "GAME_ADVENTURE",
+            "7003" to "GAME_ARCADE",
+            "7004" to "GAME_BOARD",
+            "7005" to "GAME_CARD",
+            "7006" to "GAME_CASINO",
+            "7009" to "FAMILY",
+            "7011" to "GAME_MUSIC",
+            "7012" to "GAME_PUZZLE",
+            "7013" to "GAME_RACING",
+            "7014" to "GAME_ROLE_PLAYING",
+            "7015" to "GAME_SIMULATION",
+            "7016" to "GAME_SPORTS",
+            "7017" to "GAME_STRATEGY",
+            "7018" to "GAME_TRIVIA",
+            "7019" to "GAME_WORD"
+        )
+
+        private val PAGE_URL_GENRE_ID_REGEX = Regex("""(?:genre|grouping|id)/?(\d{4,6})""")
+
+        private fun normalizeArabicForCategory(raw: String): String =
+            GamesCopySanitizer.stripArabicDiacritics(raw)
+                .lowercase()
+                .replace('إ', 'ا')
+                .replace('أ', 'ا')
+                .replace('آ', 'ا')
+                .replace('ى', 'ي')
+                .replace('ة', 'ه')
+                .trim()
+
+        private fun mapCategoryToPlayFeedKey(
+            categoryId: String,
+            pageUrl: String,
+            rawTitle: String
+        ): String {
+            // 1. Check Apple's stable numeric genre/category ID first (locale-independent)
+            val cleanId = categoryId.trim()
+            APPLE_CATEGORY_ID_TO_PLAY[cleanId]?.let { return "category:GAME:$it" }
+            PAGE_URL_GENRE_ID_REGEX.find(pageUrl)?.groupValues?.getOrNull(1)?.let { urlId ->
+                APPLE_CATEGORY_ID_TO_PLAY[urlId]?.let { return "category:GAME:$it" }
             }
+
+            // 2. Normalized multi-language text fallback (handles Arabic hamza/diacritics & all locales)
+            val lower = normalizeArabicForCategory(rawTitle)
+            val mapped = when {
+                lower.contains("role") || lower.contains("rpg") || lower.contains("ادوار") -> "GAME_ROLE_PLAYING"
+                lower.contains("strategy") || lower.contains("استراتيج") || lower.contains("ستراتيج") -> "GAME_STRATEGY"
+                lower.contains("card") || lower.contains("بطاق") || lower.contains("ورق") || lower.contains("كروت") -> "GAME_CARD"
+                lower.contains("action") || lower.contains("اكشن") || lower.contains("حركه") -> "GAME_ACTION"
+                lower.contains("adventure") || lower.contains("مغامر") -> "GAME_ADVENTURE"
+                lower.contains("arcade") || lower.contains("اركيد") -> "GAME_ARCADE"
+                lower.contains("board") || lower.contains("لوح") || lower.contains("طاوله") -> "GAME_BOARD"
+                lower.contains("casino") || lower.contains("كازينو") -> "GAME_CASINO"
+                lower.contains("casual") || lower.contains("خفيف") || lower.contains("تسال") -> "GAME_CASUAL"
+                lower.contains("educat") || lower.contains("تعليم") -> "GAME_EDUCATIONAL"
+                lower.contains("family") || lower.contains("عائل") -> "FAMILY"
+                lower.contains("music") || lower.contains("موسيق") -> "GAME_MUSIC"
+                lower.contains("puzzle") || lower.contains("الغاز") -> "GAME_PUZZLE"
+                lower.contains("racing") || lower.contains("سباق") -> "GAME_RACING"
+                lower.contains("simulation") || lower.contains("محاك") -> "GAME_SIMULATION"
+                lower.contains("sport") || lower.contains("رياض") -> "GAME_SPORTS"
+                lower.contains("trivia") || lower.contains("معلومات") || lower.contains("تريفيا") -> "GAME_TRIVIA"
+                lower.contains("word") || lower.contains("كلمات") -> "GAME_WORD"
+                else -> "GAME_ACTION"
+            }
+            return "category:GAME:$mapped"
         }
+
+        fun factory(application: Application, repository: AppRepository): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                    return GamesViewModel(application, repository) as T
+                }
+            }
     }
 }

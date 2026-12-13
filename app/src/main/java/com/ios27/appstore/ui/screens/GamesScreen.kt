@@ -4,11 +4,9 @@ import android.app.Activity
 import android.app.Application
 import android.content.Context
 import android.content.ContextWrapper
-import androidx.compose.animation.core.Spring
-import androidx.annotation.StringRes
+import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -31,58 +30,46 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PageSize
-import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.Extension
-import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.SportsBasketball
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SportsEsports
-import androidx.compose.material.icons.rounded.Style
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerEventType
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -91,8 +78,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -107,63 +94,65 @@ import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.ImmutableList
 import com.ios27.appstore.data.model.cleanDisplayName
-import com.ios27.appstore.data.model.formatAppCategoryLabel
-import com.ios27.appstore.data.model.formatAppRowSubtitle
-import com.ios27.appstore.data.model.formatGameGenreLabel
 import com.ios27.appstore.data.model.toImmutableList
-import com.ios27.appstore.data.model.upgradePlayImageUrl
 import com.ios27.appstore.data.network.NetworkMonitor
+import com.ios27.appstore.data.remote.apple.AppleGamesTabSource
+import com.ios27.appstore.data.remote.apple.GamesChartType
+import com.ios27.appstore.data.remote.apple.GamesCopySanitizer
+import com.ios27.appstore.data.remote.apple.GamesShelfKind
 import com.ios27.appstore.data.repository.AppRepository
+import com.ios27.appstore.data.repository.GamesResolvedShelfCache
+import com.ios27.appstore.data.repository.GamesShelfLoadState
 import com.ios27.appstore.data.settings.AppVisibilityManager
-import com.ios27.appstore.data.settings.AppVisibilityState
-import com.ios27.appstore.data.settings.CategoryLocalizer
-import com.ios27.appstore.data.settings.StoreCopyLocalizer
 import com.ios27.appstore.ui.components.AppsSectionDivider
-import com.ios27.appstore.ui.components.AppsSectionHeader
 import com.ios27.appstore.ui.components.CrossfadeAsyncImage
-import com.ios27.appstore.ui.components.AppOriginWarningText
 import com.ios27.appstore.ui.components.GetButton
-import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
-import com.ios27.appstore.ui.components.rememberAppOriginWarning
+import com.ios27.appstore.ui.components.IosActionButtonVariant
+import com.ios27.appstore.ui.components.IosAppActionButton
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
 import com.ios27.appstore.ui.components.IosPullToRefreshBox
 import com.ios27.appstore.ui.components.IosShimmerBox
 import com.ios27.appstore.ui.components.IosShimmerGroup
-import com.ios27.appstore.ui.components.LocalTabActive
+import com.ios27.appstore.ui.components.LocalActiveDownloadsDockState
 import com.ios27.appstore.ui.components.OfflineStateView
 import com.ios27.appstore.ui.components.SquircleAppIcon
-import com.ios27.appstore.ui.components.TopCategoryPillItem
-import com.ios27.appstore.ui.components.TopCategoryPillRow
 import com.ios27.appstore.ui.components.appContextClickable
 import com.ios27.appstore.ui.components.iosCardShadow
-import com.ios27.appstore.ui.components.rememberBottomEdgeColor
-import com.ios27.appstore.ui.components.rememberStudioColor
-import com.ios27.appstore.ui.shaders.LocalHazeState
-import com.ios27.appstore.ui.shaders.frostedGlass
-import com.ios27.appstore.ui.theme.IosFontFamily
 import com.ios27.appstore.ui.theme.AppTypography
 import com.ios27.appstore.ui.theme.LocalAppColors
 import com.ios27.appstore.ui.theme.LocalAppWindowLayout
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.ios27.appstore.ui.theme.TabletCenteredContainer
-import com.ios27.appstore.ui.theme.computeTabletShelfColumnWidth
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
-import java.util.Locale
-import kotlin.math.sqrt
 
-private val GAMES_HERO_CARD_SHAPE = RoundedCornerShape(18.dp)
-private val GAMES_EVENT_CARD_SHAPE = RoundedCornerShape(20.dp)
-private val GAMES_ROW_ICON_SHAPE = RoundedCornerShape(14.dp)
-private val GAMES_SKELETON_SMALL_SHAPE = RoundedCornerShape(4.dp)
-private val GAMES_SKELETON_MED_SHAPE = RoundedCornerShape(6.dp)
-private val GAMES_HERO_LOWER_SCRIM_BRUSH = Brush.verticalGradient(
+private val GAMES_HERO_CARD_SHAPE = RoundedCornerShape(22.dp)
+private val GAMES_EVENT_CARD_SHAPE = RoundedCornerShape(16.dp)
+private val GAMES_CHART_CARD_SHAPE = RoundedCornerShape(22.dp)
+private val GAMES_BRICK_CARD_SHAPE = RoundedCornerShape(18.dp)
+private val GAMES_BREAKOUT_CARD_SHAPE = RoundedCornerShape(22.dp)
+private val GAMES_CATEGORY_TILE_SHAPE = RoundedCornerShape(18.dp)
+private val GAMES_RIBBON_CHIP_SHAPE = RoundedCornerShape(10.dp)
+private val GAMES_SKELETON_SHAPE = RoundedCornerShape(6.dp)
+
+private val HERO_BLUR_ALPHA_MASK = Brush.verticalGradient(
     colorStops = arrayOf(
         0.00f to Color.Transparent,
-        0.64f to Color.Transparent,
-        0.84f to Color.Black.copy(alpha = 0.30f),
-        1.00f to Color.Black.copy(alpha = 0.62f)
+        0.44f to Color.Transparent,
+        0.66f to Color.Black,
+        1.00f to Color.Black
     )
+)
+
+private val CATEGORY_FALLBACK_PALETTE = listOf(
+    Color(0xFFE04B4B),
+    Color(0xFF3E7BFA),
+    Color(0xFF8B5CF6),
+    Color(0xFF0FA968),
+    Color(0xFFF59E0B),
+    Color(0xFFEC4899),
+    Color(0xFF06B6D4),
+    Color(0xFF6366F1)
 )
 
 @Composable
@@ -173,6 +162,7 @@ internal fun GamesScreenContent(
     onOpenApp: (AppInfo) -> Unit,
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit,
+    onOpenGamesEditorial: (GamesEditorialDetailSeed) -> Unit = {},
     isTabActive: Boolean = true
 ) {
     val context = LocalContext.current
@@ -180,7 +170,7 @@ internal fun GamesScreenContent(
     val owner = (context.findGamesActivity() as? ViewModelStoreOwner)
         ?: LocalViewModelStoreOwner.current
         ?: error("No ViewModelStoreOwner available for GamesViewModel")
-    val viewModelKey = remember(repository) { "games-${System.identityHashCode(repository)}" }
+    val viewModelKey = remember(repository) { "games-v4-${System.identityHashCode(repository)}" }
     val viewModel: GamesViewModel = viewModel(
         viewModelStoreOwner = owner,
         key = viewModelKey,
@@ -224,7 +214,7 @@ internal fun GamesScreenContent(
             .fillMaxSize()
             .background(canvasBackground)
     ) {
-        if (!isOnline) {
+        if (!isOnline && !uiState.hasContent) {
             val offlineTopClearance = if (layout.isTablet) {
                 statusBarTop + layout.activeTopNavBarClearance + 48.dp
             } else {
@@ -243,7 +233,6 @@ internal fun GamesScreenContent(
             if (!layout.isTablet) {
                 GamesLargeHeader(
                     updatesCount = uiState.updatesCount,
-                    canvasBackground = canvasBackground,
                     onOpenAccount = onOpenAccount,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -251,315 +240,383 @@ internal fun GamesScreenContent(
                 )
             }
         } else {
-        val visibleHeroes = remember(uiState.heroEditorialCards, visibility) {
-            visibility.filterDiscoveryBy(uiState.heroEditorialCards) { it.app }.toImmutableList()
-        }
-        val visibleWhatWerePlaying = remember(uiState.whatWerePlaying, visibility) {
-            visibility.filterDiscovery(uiState.whatWerePlaying).toImmutableList()
-        }
-        val visibleGreatGames = remember(uiState.greatGames, visibility) {
-            visibility.filterDiscovery(uiState.greatGames).toImmutableList()
-        }
-        val visibleRecentDownloads = remember(uiState.basedOnRecentDownloads, visibility) {
-            visibility.filterDiscovery(uiState.basedOnRecentDownloads).toImmutableList()
-        }
-        val visibleTrendingGames = remember(uiState.trendingGames, visibility) {
-            visibility.filterDiscovery(uiState.trendingGames).toImmutableList()
-        }
-        val visibleArcadePicks = remember(uiState.arcadePicksForYou, visibility) {
-            visibility.filterDiscovery(uiState.arcadePicksForYou).toImmutableList()
-        }
-        val visibleMoreLike = remember(uiState.moreGamesYouMightLike, visibility) {
-            visibility.filterDiscovery(uiState.moreGamesYouMightLike).toImmutableList()
-        }
-        val visibleTopFree = remember(uiState.topFreeGames, visibility) {
-            visibility.filterDiscovery(uiState.topFreeGames).toImmutableList()
-        }
-        val visibleBlastsPast = remember(uiState.blastsFromThePast, visibility) {
-            visibility.filterDiscovery(uiState.blastsFromThePast).toImmutableList()
-        }
-        val visibleGameEvents = remember(uiState.eventsYouMightLike, visibility) {
-            visibility.filterDiscoveryBy(uiState.eventsYouMightLike) { it.app }
-                .filter { it.artworkUrl.isNotBlank() }
-                .toImmutableList()
-        }
-        val visibleBestHot = remember(uiState.bestOfWhatsHot, visibility) {
-            visibility.filterDiscovery(uiState.bestOfWhatsHot).toImmutableList()
-        }
-        val visibleNewUpdates = remember(uiState.bestGamesWithNewUpdates, visibility) {
-            visibility.filterDiscovery(uiState.bestGamesWithNewUpdates).toImmutableList()
-        }
-        val visibleNewWeLove = remember(uiState.newGamesWeLove, visibility) {
-            visibility.filterDiscovery(uiState.newGamesWeLove).toImmutableList()
-        }
-        val visibleIndieWeLove = remember(uiState.indieGamesWeLove, visibility) {
-            visibility.filterDiscovery(uiState.indieGamesWeLove).toImmutableList()
-        }
-        val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
-        val dockScrollThresholdPx = with(density) { 84.dp.toPx() }
-        val isHeaderScrolledOut by remember(listState, dockScrollThresholdPx) {
-            derivedStateOf {
-                listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > dockScrollThresholdPx
+            val visibleHeroes = remember(uiState.heroEditorialCards, visibility) {
+                visibility.filterDiscoveryBy(uiState.heroEditorialCards) { it.app }.toImmutableList()
             }
-        }
-        LaunchedEffect(dockState, isHeaderScrolledOut) {
-            dockState?.updateTabScrolled(1, isHeaderScrolledOut)
-        }
-        IosPullToRefreshBox(
-            isRefreshing = uiState.isRefreshing,
-            onRefresh = { viewModel.refresh() },
-            modifier = Modifier.fillMaxSize()
-        ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(
-                        if (isTabActive && LocalLiquidGlassConfig.current.cardsAndToolbarsBlurEnabled) {
-                            Modifier.hazeSource(screenHaze)
+            val dockState = LocalActiveDownloadsDockState.current
+            val dockScrollThresholdPx = with(density) { 84.dp.toPx() }
+            val isHeaderScrolledOut by remember(listState, dockScrollThresholdPx) {
+                derivedStateOf {
+                    listState.firstVisibleItemIndex > 0 ||
+                        listState.firstVisibleItemScrollOffset > dockScrollThresholdPx
+                }
+            }
+            LaunchedEffect(dockState, isHeaderScrolledOut) {
+                dockState?.updateTabScrolled(1, isHeaderScrolledOut)
+            }
+
+            IosPullToRefreshBox(
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = { viewModel.refresh() },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(
+                            if (isTabActive && LocalLiquidGlassConfig.current.cardsAndToolbarsBlurEnabled) {
+                                Modifier.hazeSource(screenHaze)
+                            } else {
+                                Modifier
+                            }
+                        )
+                        .background(canvasBackground),
+                    contentPadding = PaddingValues(
+                        top = if (layout.isTablet) {
+                            statusBarTop + layout.activeTopNavBarClearance
                         } else {
-                            Modifier
+                            layout.activeTopNavBarClearance
+                        },
+                        bottom = if (!layout.isTablet && !layout.useTopFloatingNavBar) {
+                            136.dp
+                        } else {
+                            navBarBottom + layout.activeBottomNavBarClearance
                         }
                     )
-                    .background(canvasBackground),
-                contentPadding = PaddingValues(
-                    top = if (layout.isTablet) {
-                        statusBarTop + layout.activeTopNavBarClearance
-                    } else {
-                        layout.activeTopNavBarClearance
-                    },
-                    bottom = if (!layout.isTablet && !layout.useTopFloatingNavBar) {
-                        136.dp
-                    } else {
-                        navBarBottom + layout.activeBottomNavBarClearance
-                    }
-                )
-            ) {
-                // Top Header (Phone only) + 8 Strict 2.5D Category Pills
-                item(key = "games-header-and-pills", contentType = "games-header-pills") {
-                    TabletCenteredContainer {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            if (!layout.isTablet) {
-                                GamesLargeHeader(
-                                    updatesCount = uiState.updatesCount,
-                                    canvasBackground = canvasBackground,
-                                    onOpenAccount = onOpenAccount
-                                )
-                                Spacer(Modifier.height(6.dp))
-                            } else {
-                                Spacer(Modifier.height(if (layout.useTopFloatingNavBar) 4.dp else 12.dp))
-                            }
-                            GamesCategoryPillsRow(
-                                pills = uiState.categoryPills,
-                                onPillClick = { pill -> onOpenShelf(pill.feedKey) }
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(12.dp))
-                }
-
-                // 1. Hero Editorial Carousel
-                if (visibleHeroes.isNotEmpty()) {
-                    item(key = "games-sec1-hero-carousel", contentType = "games-hero-carousel") {
-                        TabletCenteredContainer {
-                            GamesHeroEditorialCarousel(
-                                heroes = visibleHeroes,
-                                onAppClick = onOpenApp
-                            )
-                        }
-                        Spacer(Modifier.height(4.dp))
-                    }
-                }
-
-                // 2. What We're Playing >
-                gamesShelfSection(
-                    key = "games-sec2-what-were-playing",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_what_were_playing,
-                    apps = visibleWhatWerePlaying,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:what_were_playing") },
-                    onAppClick = onOpenApp
-                )
-
-                // 3. Great Games (NO chevron)
-                gamesShelfSection(
-                    key = "games-sec3-great-games",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_great_games,
-                    apps = visibleGreatGames,
-                    showChevron = false,
-                    onHeaderClick = null,
-                    onAppClick = onOpenApp
-                )
-
-                // 4. Based on Your Recent Downloads >
-                gamesShelfSection(
-                    key = "games-sec4-recent-downloads",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_recent_downloads,
-                    apps = visibleRecentDownloads,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:recent_downloads") },
-                    onAppClick = onOpenApp
-                )
-
-                // 5. Trending Games (NO chevron)
-                gamesShelfSection(
-                    key = "games-sec5-trending-games",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_trending_games,
-                    apps = visibleTrendingGames,
-                    showChevron = false,
-                    onHeaderClick = null,
-                    onAppClick = onOpenApp
-                )
-
-                // 6. Arcade Picks for You (NO chevron, "Arcade" eyebrow above each game title)
-                gamesShelfSection(
-                    key = "games-sec6-arcade-picks",
-                    contentType = "games-shelf-eyebrow",
-                    titleRes = R.string.games_arcade_picks,
-                    apps = visibleArcadePicks,
-                    showChevron = false,
-                    showArcadeEyebrow = true,
-                    onHeaderClick = null,
-                    onAppClick = onOpenApp
-                )
-
-                // 7. More Games You Might Like >
-                gamesShelfSection(
-                    key = "games-sec7-more-like",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_more_like,
-                    apps = visibleMoreLike,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:more_you_might_like") },
-                    onAppClick = onOpenApp
-                )
-
-                // 8. Top Free Games > (Ranked 1..15, rank aligned to top baseline of title)
-                gamesShelfSection(
-                    key = "games-sec8-top-free",
-                    contentType = "games-shelf-ranked",
-                    titleRes = R.string.games_top_free,
-                    apps = visibleTopFree,
-                    showChevron = true,
-                    ranked = true,
-                    onHeaderClick = { onOpenShelf("top_free_games") },
-                    onAppClick = onOpenApp
-                )
-
-                // 9. Blasts From the Past >
-                gamesShelfSection(
-                    key = "games-sec9-blasts-past",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_blasts_past,
-                    apps = visibleBlastsPast,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:blasts_from_the_past") },
-                    onAppClick = onOpenApp
-                )
-
-                // 10. Events You Might Like (NO chevron, palette-tinted scrim <= 42%)
-                if (visibleGameEvents.isNotEmpty()) {
-                    item(key = "games-sec10-events", contentType = "games-events-carousel") {
+                ) {
+                    // 1. Large Header + Apple Compact Borderless Rounded-Rect Ribbon Chips
+                    item(key = "games-header-pills", contentType = "games-header-pills") {
                         TabletCenteredContainer {
                             Column(modifier = Modifier.fillMaxWidth()) {
-                                AppsSectionDivider()
-                                Spacer(Modifier.height(18.dp))
-                                AppsSectionHeader(title = stringResource(R.string.today_editorial_events_you_might_like))
-                                Spacer(Modifier.height(0.dp))
-                                GamesEventCarousel(
-                                    events = visibleGameEvents,
-                                    onAppClick = onOpenApp
-                                )
+                                if (!layout.isTablet) {
+                                    GamesLargeHeader(
+                                        updatesCount = uiState.updatesCount,
+                                        onOpenAccount = onOpenAccount
+                                    )
+                                    Spacer(Modifier.height(6.dp))
+                                } else {
+                                    Spacer(Modifier.height(if (layout.useTopFloatingNavBar) 4.dp else 12.dp))
+                                }
+
+                                if (uiState.ribbonPills.isNotEmpty()) {
+                                    GamesRibbonPillsRow(
+                                        pills = uiState.ribbonPills,
+                                        horizontalPadding = layout.horizontalPadding,
+                                        onPillClick = { pill -> onOpenShelf(pill.feedKey) }
+                                    )
+                                    Spacer(Modifier.height(14.dp))
+                                }
                             }
                         }
-                        Spacer(Modifier.height(4.dp))
+                    }
+
+                    // 2. Full-Feed Initial Loading Skeleton
+                    if (uiState.isLoading && !uiState.hasContent) {
+                        item(key = "games-initial-skeleton", contentType = "games-skeleton") {
+                            TabletCenteredContainer {
+                                GamesInitialLoadingSkeleton(horizontalPadding = layout.horizontalPadding)
+                            }
+                        }
+                    }
+
+                    // 3. Error / Retry Card
+                    if (!uiState.isLoading && uiState.hasError && !uiState.hasContent) {
+                        item(key = "games-error-retry", contentType = "games-error") {
+                            TabletCenteredContainer {
+                                GamesErrorRetryCard(onRetry = { viewModel.retry() })
+                            }
+                        }
+                    }
+
+                    // 4. Apple Tall Portrait Hero Carousel with Seamless Progressive Blur
+                    if (visibleHeroes.isNotEmpty()) {
+                        item(key = "games-hero-carousel", contentType = "games-hero") {
+                            TabletCenteredContainer {
+                                GamesHeroCarousel(
+                                    heroes = visibleHeroes,
+                                    onOpenApp = onOpenApp
+                                )
+                                Spacer(Modifier.height(20.dp))
+                            }
+                        }
+                    }
+
+                    // 5. Ordered Live Apple Shelves
+                    items(
+                        items = uiState.shelves,
+                        key = { "games-shelf-${it.id}" },
+                        contentType = { shelf ->
+                            when {
+                                shelf.kind == GamesShelfKind.EDITORIAL_BRICKS -> "games-bricks"
+                                shelf.kind == GamesShelfKind.HERO_BREAKOUT -> "games-breakout"
+                                shelf.kind == GamesShelfKind.CATEGORY_BRICKS -> "games-categories"
+                                shelf.chartType != GamesChartType.NONE -> "games-vertical-chart"
+                                shelf.kind == GamesShelfKind.APP_EVENTS -> "games-event-shelf"
+                                shelf.loadState != GamesShelfLoadState.RESOLVED -> "games-pending-shelf"
+                                else -> "games-lockup-shelf"
+                            }
+                        }
+                    ) { shelf ->
+                        LaunchedEffect(shelf.id) {
+                            viewModel.onShelfApproachingViewport(shelf.id)
+                        }
+
+                        TabletCenteredContainer {
+                            when {
+                                shelf.kind == GamesShelfKind.EDITORIAL_BRICKS && shelf.bricks.isNotEmpty() -> {
+                                    GamesEditorialBricksSection(
+                                        title = shelf.title,
+                                        subtitle = shelf.subtitle,
+                                        bricks = shelf.bricks,
+                                        horizontalPadding = layout.horizontalPadding,
+                                        onBrickClick = { brick ->
+                                            onOpenGamesEditorial(
+                                                GamesEditorialDetailSeed(
+                                                    id = brick.id,
+                                                    eyebrow = shelf.title,
+                                                    title = brick.title,
+                                                    subtitle = brick.subtitle,
+                                                    artworkUrl = brick.artworkUrl,
+                                                    bgColorArgb = brick.bgColorArgb,
+                                                    pageUrl = brick.pageUrl
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+
+                                shelf.kind == GamesShelfKind.HERO_BREAKOUT && shelf.breakout != null -> {
+                                    GamesHeroBreakoutSection(
+                                        breakout = shelf.breakout,
+                                        isTabActive = isTabActive,
+                                        horizontalPadding = layout.horizontalPadding,
+                                        onClick = {
+                                            onOpenGamesEditorial(
+                                                GamesEditorialDetailSeed(
+                                                    id = shelf.breakout.id,
+                                                    eyebrow = shelf.breakout.eyebrow,
+                                                    title = shelf.breakout.title,
+                                                    subtitle = shelf.breakout.subtitle,
+                                                    artworkUrl = shelf.breakout.artworkUrl,
+                                                    videoUrl = shelf.breakout.videoUrl,
+                                                    bgColorArgb = shelf.breakout.bgColorArgb,
+                                                    pageUrl = shelf.breakout.pageUrl
+                                                )
+                                            )
+                                        }
+                                    )
+                                }
+
+                                shelf.kind == GamesShelfKind.CATEGORY_BRICKS && shelf.categoryTiles.isNotEmpty() -> {
+                                    GamesBrowseCategoriesSection(
+                                        title = shelf.title,
+                                        subtitle = shelf.subtitle,
+                                        tiles = shelf.categoryTiles,
+                                        horizontalPadding = layout.horizontalPadding,
+                                        onTileClick = { tile -> onOpenShelf(tile.feedKey) }
+                                    )
+                                }
+
+                                shelf.chartType == GamesChartType.TOP_FREE -> {
+                                    val visibleApps = remember(shelf.apps, visibility) {
+                                        visibility.filterDiscovery(shelf.apps).toImmutableList()
+                                    }
+                                    if (visibleApps.isNotEmpty()) {
+                                        val chartTitle = shelf.title.ifBlank {
+                                            stringResource(R.string.games_top_free)
+                                        }
+                                        GamesVerticalNumberedChartSection(
+                                            title = chartTitle,
+                                            subtitle = shelf.subtitle,
+                                            apps = visibleApps,
+                                            horizontalPadding = layout.horizontalPadding,
+                                            onHeaderClick = { onOpenShelf("top_free_games") },
+                                            onAppClick = onOpenApp
+                                        )
+                                    }
+                                }
+
+                                shelf.chartType == GamesChartType.TOP_PAID -> {
+                                    val visibleApps = remember(shelf.apps, visibility) {
+                                        visibility.filterDiscovery(shelf.apps).toImmutableList()
+                                    }
+                                    if (visibleApps.isNotEmpty()) {
+                                        val chartTitle = shelf.title.ifBlank {
+                                            stringResource(R.string.shelf_top_paid_games)
+                                        }
+                                        GamesVerticalNumberedChartSection(
+                                            title = chartTitle,
+                                            subtitle = shelf.subtitle,
+                                            apps = visibleApps,
+                                            horizontalPadding = layout.horizontalPadding,
+                                            onHeaderClick = { onOpenShelf("top_paid_games") },
+                                            onAppClick = onOpenApp
+                                        )
+                                    }
+                                }
+
+                                shelf.chartType == GamesChartType.TOP_PLAYED -> {
+                                    if (shelf.loadState != GamesShelfLoadState.RESOLVED) {
+                                        GamesVerticalChartSkeletonSection(
+                                            title = shelf.title,
+                                            subtitle = shelf.subtitle,
+                                            horizontalPadding = layout.horizontalPadding
+                                        )
+                                    } else {
+                                        val visibleApps = remember(shelf.apps, visibility) {
+                                            visibility.filterDiscovery(shelf.apps).toImmutableList()
+                                        }
+                                        if (visibleApps.isNotEmpty()) {
+                                            GamesVerticalNumberedChartSection(
+                                                title = shelf.title,
+                                                subtitle = shelf.subtitle,
+                                                apps = visibleApps,
+                                                horizontalPadding = layout.horizontalPadding,
+                                                onHeaderClick = {
+                                                    onOpenShelf(GamesResolvedShelfCache.feedKeyFor(shelf.id))
+                                                },
+                                                onAppClick = onOpenApp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                shelf.kind == GamesShelfKind.APP_EVENTS -> {
+                                    if (shelf.loadState != GamesShelfLoadState.RESOLVED) {
+                                        GamesShelfSkeletonSection(
+                                            title = shelf.title,
+                                            subtitle = shelf.subtitle,
+                                            horizontalPadding = layout.horizontalPadding
+                                        )
+                                    } else {
+                                        val visibleEvents = remember(shelf.events, visibility) {
+                                            visibility.filterDiscoveryBy(shelf.events) { it.app }.toImmutableList()
+                                        }
+                                        if (visibleEvents.isNotEmpty()) {
+                                            GamesEventsShelfSection(
+                                                title = shelf.title,
+                                                subtitle = shelf.subtitle,
+                                                events = visibleEvents,
+                                                horizontalPadding = layout.horizontalPadding,
+                                                onAppClick = onOpenApp
+                                            )
+                                        }
+                                    }
+                                }
+
+                                shelf.loadState != GamesShelfLoadState.RESOLVED -> {
+                                    GamesShelfSkeletonSection(
+                                        title = shelf.title,
+                                        subtitle = shelf.subtitle,
+                                        horizontalPadding = layout.horizontalPadding
+                                    )
+                                }
+
+                                else -> {
+                                    val visibleApps = remember(shelf.apps, visibility) {
+                                        visibility.filterDiscovery(shelf.apps).toImmutableList()
+                                    }
+                                    if (visibleApps.isNotEmpty()) {
+                                        GamesThreeRowShelfSection(
+                                            title = shelf.title,
+                                            subtitle = shelf.subtitle,
+                                            apps = visibleApps,
+                                            horizontalPadding = layout.horizontalPadding,
+                                            onHeaderClick = {
+                                                onOpenShelf(GamesResolvedShelfCache.feedKeyFor(shelf.id))
+                                            },
+                                            onAppClick = onOpenApp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 6. Subtle End-of-Feed Footer
+                    if (uiState.allShelvesSettled && uiState.hasContent) {
+                        item(key = "games-end-footer", contentType = "games-footer") {
+                            TabletCenteredContainer {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 12.dp, bottom = 28.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.games_end_of_feed),
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            letterSpacing = 0.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
+            }
 
-                // 11. The Best of What's Hot >
-                gamesShelfSection(
-                    key = "games-sec11-best-hot",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_best_hot,
-                    apps = visibleBestHot,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:best_of_whats_hot") },
-                    onAppClick = onOpenApp
-                )
-
-                // 12. The Best Games With New Updates >
-                gamesShelfSection(
-                    key = "games-sec12-new-updates",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_new_updates,
-                    apps = visibleNewUpdates,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:new_updates") },
-                    onAppClick = onOpenApp
-                )
-
-                // 13. New Games We Love > (real Play prices via GetButton)
-                gamesShelfSection(
-                    key = "games-sec13-new-games",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_new_we_love,
-                    apps = visibleNewWeLove,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:new_games_we_love") },
-                    onAppClick = onOpenApp
-                )
-
-                // 14. Indie Games We Love > ("Unmatched fun from indie developers")
-                gamesShelfSection(
-                    key = "games-sec14-indie-games",
-                    contentType = "games-shelf-plain",
-                    titleRes = R.string.games_indie_we_love,
-                    subtitleRes = R.string.games_indie_subtitle,
-                    apps = visibleIndieWeLove,
-                    showChevron = true,
-                    onHeaderClick = { onOpenShelf("games_shelf:indie_games_we_love") },
-                    onAppClick = onOpenApp
+            if (isTabActive && showStatusBlur) {
+                IosProgressiveStatusBarBlur(
+                    hazeState = screenHaze,
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    extraHeightBelowStatusBar = if (layout.useTopFloatingNavBar) {
+                        layout.activeTopNavBarClearance + 10.dp
+                    } else {
+                        48.dp
+                    }
                 )
             }
-        }
-
-        if (isTabActive && showStatusBlur) {
-            IosProgressiveStatusBarBlur(
-                hazeState = screenHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
-                extraHeightBelowStatusBar = if (layout.useTopFloatingNavBar) {
-                    layout.activeTopNavBarClearance + 10.dp
-                } else {
-                    48.dp
-                }
-            )
-        }
         }
     }
 }
 
 /* -------------------------------------------------------------------------- *
- * Top Large Header + 2.5D Category Pills
+ * Bidi First-Strong Isolate + Guaranteed Non-Blank Localized Subtitle + Price
+ * -------------------------------------------------------------------------- */
+
+private fun bidiSafeGameTitle(raw: String): String =
+    cleanDisplayName(raw)
+
+@Composable
+private fun rememberLocalizedGameSubtitle(app: AppInfo): String {
+    val langCode = remember { AppleGamesTabSource.activeLanguageCode() }
+    return remember(app.packageName, app.summary, app.category, langCode) {
+        GamesCopySanitizer.resolveDisplaySubtitle(
+            appleSubtitle = null,
+            playSubtitle = app.summary,
+            playCategory = app.category,
+            appLang = langCode
+        )
+    }
+}
+
+@Composable
+private fun rememberCleanPriceApp(app: AppInfo): AppInfo = app
+
+/* -------------------------------------------------------------------------- *
+ * Top Header + Apple Compact Borderless Rounded-Rect Ribbon Chips
  * -------------------------------------------------------------------------- */
 
 @Composable
 private fun GamesLargeHeader(
     @Suppress("UNUSED_PARAMETER") updatesCount: Int,
-    @Suppress("UNUSED_PARAMETER") canvasBackground: Color,
     @Suppress("UNUSED_PARAMETER") onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dockState = com.ios27.appstore.ui.components.LocalActiveDownloadsDockState.current
+    val dockState = LocalActiveDownloadsDockState.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Row(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .padding(horizontal = 20.dp)
-            .padding(top = 12.dp, bottom = 8.dp),
+            .padding(top = 12.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -567,11 +624,7 @@ private fun GamesLargeHeader(
             style = AppTypography.largeTitle.copy(
                 fontSize = 34.sp,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = if (LocalLayoutDirection.current == LayoutDirection.Rtl) {
-                    0.sp
-                } else {
-                    (-0.5).sp
-                }
+                letterSpacing = if (isRtl) 0.sp else (-0.5).sp
             ),
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
@@ -591,118 +644,92 @@ private fun GamesLargeHeader(
 }
 
 @Composable
-private fun GamesCategoryPillsRow(
-    pills: ImmutableList<GamesCategoryPillSpec>,
-    onPillClick: (GamesCategoryPillSpec) -> Unit,
-    modifier: Modifier = Modifier
+private fun GamesRibbonPillsRow(
+    pills: ImmutableList<GamesRibbonPillUiModel>,
+    horizontalPadding: Dp,
+    onPillClick: (GamesRibbonPillUiModel) -> Unit
 ) {
-    val monochromePills = remember(pills) {
-        pills.map { spec ->
-            TopCategoryPillItem(
-                label = spec.label,
-                icon = gamesGenreIcon(spec.label),
-                feedKey = spec.feedKey
-            )
-        }.toImmutableList()
-    }
-    val layout = LocalAppWindowLayout.current
-    TopCategoryPillRow(
-        categories = monochromePills,
-        selectedCategory = null,
-        onSelect = { item ->
-            val matched = pills.firstOrNull { it.label == item.label }
-                ?: GamesCategoryPillSpec(item.label, 0, item.feedKey)
-            onPillClick(matched)
-        },
-        modifier = modifier,
-        horizontalContentPadding = layout.horizontalPadding
-    )
-}
+    val colors = LocalAppColors.current
+    val chipBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
 
-private fun gamesGenreIcon(label: String): ImageVector = when (label.trim().lowercase(Locale.US)) {
-    "action" -> Icons.Rounded.Bolt
-    "adventure" -> Icons.Rounded.Explore
-    "card" -> Icons.Rounded.Style
-    "casual" -> Icons.Rounded.AutoAwesome
-    "family" -> Icons.Rounded.Groups
-    "puzzle" -> Icons.Rounded.Extension
-    "sports" -> Icons.Rounded.SportsBasketball
-    "strategy" -> Icons.Rounded.Psychology
-    else -> Icons.Rounded.SportsEsports
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = horizontalPadding),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        items(items = pills, key = { "pill-${it.id}-${it.title}" }) { pill ->
+            Row(
+                modifier = Modifier
+                    .wrapContentWidth(unbounded = false)
+                    .clip(GAMES_RIBBON_CHIP_SHAPE)
+                    .background(chipBg)
+                    .clickable { onPillClick(pill) }
+                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (pill.iconUrl.isNotBlank()) {
+                    CrossfadeAsyncImage(
+                        url = pill.iconUrl,
+                        contentDescription = pill.title,
+                        modifier = Modifier.size(20.dp),
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.Medium
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.SportsEsports,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Text(
+                    text = pill.title,
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Visible
+                )
+            }
+        }
+    }
 }
 
 /* -------------------------------------------------------------------------- *
- * 1. Hero Editorial Carousel
+ * Apple Tall Hero Carousel — Seamless Color-Matched Progressive Blur
  * -------------------------------------------------------------------------- */
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GamesHeroEditorialCarousel(
+private fun GamesHeroCarousel(
     heroes: ImmutableList<GamesEditorialHero>,
-    onAppClick: (AppInfo) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenApp: (AppInfo) -> Unit
 ) {
-    // Only show shimmer skeleton when completely empty on first launch; never render empty gradient boxes.
-    if (heroes.isEmpty()) {
-        GamesHeroShimmerSkeleton(modifier = modifier)
-        return
-    }
-    val validHeroes = remember(heroes) {
-        heroes.filter { it.artworkUrl.isNotBlank() }.distinctBy { it.app.packageName }
-    }
-    if (validHeroes.isEmpty()) return
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val cardWidth = (maxWidth - 36.dp).coerceIn(280.dp, 400.dp)
+        // Compact near-square Apple mobile Hero proportion (~0.92f, 380..410dp) so What We're Playing peeks below!
+        val cardHeight = (cardWidth / 0.92f).coerceIn(380.dp, 410.dp)
+        val rowState = rememberLazyListState()
+        val snapBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
 
-    val layout = LocalAppWindowLayout.current
-    if (layout.isTablet) {
-        val listState = rememberLazyListState()
-        val cardWidth = layout.heroCardWidth
-        val artHeight = (cardWidth * 10f / 16f).coerceIn(228.dp, 286.dp)
         LazyRow(
-            state = listState,
-            flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
-            contentPadding = PaddingValues(
-                start = layout.horizontalPadding,
-                end = layout.horizontalPadding,
-                top = 10.dp,
-                bottom = 24.dp
-            ),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = modifier.fillMaxWidth()
+            state = rowState,
+            flingBehavior = snapBehavior,
+            contentPadding = PaddingValues(horizontal = 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            items(
-                items = validHeroes,
-                key = { it.app.packageName },
-                contentType = { "games-hero-card" }
-            ) { hero ->
-                GamesHeroCardItem(
+            items(items = heroes, key = { "hero-${it.id}-${it.app.packageName}" }) { hero ->
+                GamesHeroCard(
                     hero = hero,
                     cardWidth = cardWidth,
-                    cardHeight = artHeight,
-                    onAppClick = onAppClick,
-                    modifier = Modifier.width(cardWidth)
-                )
-            }
-        }
-    } else {
-        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-            val currentHeroes by rememberUpdatedState(validHeroes)
-            val pagerState = rememberPagerState(pageCount = { currentHeroes.size })
-            val pageWidth = (maxWidth - 40.dp) * 0.94f
-            HorizontalPager(
-                state = pagerState,
-                pageSize = PageSize.Fixed(pageWidth),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
-                pageSpacing = 12.dp,
-                key = { idx -> currentHeroes.getOrNull(idx)?.app?.packageName ?: "hero-fallback-$idx" },
-                modifier = Modifier.fillMaxWidth()
-            ) { pageIndex ->
-                val hero = currentHeroes.getOrNull(pageIndex) ?: return@HorizontalPager
-                GamesHeroCardItem(
-                    hero = hero,
-                    cardWidth = pageWidth,
-                    cardHeight = 228.dp,
-                    onAppClick = onAppClick,
-                    modifier = Modifier.fillMaxWidth()
+                    cardHeight = cardHeight,
+                    onOpenApp = onOpenApp
                 )
             }
         }
@@ -710,482 +737,992 @@ private fun GamesHeroEditorialCarousel(
 }
 
 @Composable
-private fun GamesHeroCardItem(
+private fun GamesHeroCard(
     hero: GamesEditorialHero,
     cardWidth: Dp,
     cardHeight: Dp,
-    onAppClick: (AppInfo) -> Unit,
-    modifier: Modifier = Modifier
+    onOpenApp: (AppInfo) -> Unit
 ) {
     val colors = LocalAppColors.current
-    val isTabActive = LocalTabActive.current
-    val cardBorder = if (colors.isDark) {
-        Color.White.copy(alpha = 0.14f)
-    } else {
-        Color.Black.copy(alpha = 0.08f)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val baseColor = remember(hero.artworkBgColorArgb) {
+        hero.artworkBgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF141821)
     }
-    val artworkAccent = remember(hero.artworkBgColorArgb) {
-        hero.artworkBgColorArgb?.let { Color(it.toInt()) }
-    }
-    val iconStudioTone = rememberStudioColor(
-        url = hero.app.iconUrl,
-        fallback = artworkAccent ?: Color(0xFF141824)
-    )
-    val bottomTone = rememberBottomEdgeColor(
-        url = hero.artworkUrl,
-        fallback = artworkAccent ?: iconStudioTone
-    )
-    val stripTop = remember(bottomTone) { lerp(bottomTone, Color(0xFF0A0D16), 0.42f) }
-    val stripBottom = remember(bottomTone) { lerp(bottomTone, Color(0xFF05070C), 0.74f) }
-    val cardHaze = rememberHazeState()
-    val cleanName = remember(hero.app.name) { cleanDisplayName(hero.app.name) }
-    val genreSubtitle = localizedGameShelfSubtitle(hero.app)
-
-    Column(
-        modifier = modifier
-            .gamesPressScale(0.985f)
-            .appContextClickable(app = hero.app) { onAppClick(hero.app) }
-    ) {
-        Text(
-            text = StoreCopyLocalizer.localizedEditorialBadge(hero.eyebrow)
-                .uppercase(Locale.getDefault()),
-            color = colors.blue,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.6.sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+    val colorMeltBrush = remember(baseColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.42f to Color.Transparent,
+                0.60f to baseColor.copy(alpha = 0.52f),
+                0.78f to baseColor.copy(alpha = 0.88f),
+                1.00f to baseColor.copy(alpha = 0.96f)
+            )
         )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            text = hero.headline,
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 22.sp,
-            lineHeight = 26.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.4).sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = hero.subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 17.sp,
-            lineHeight = 21.sp,
-            fontWeight = FontWeight.Normal,
-            letterSpacing = (-0.2).sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(10.dp))
-
-        CompositionLocalProvider(LocalHazeState provides cardHaze) {
-            val blurEnabled = LocalLiquidGlassConfig.current.cardsAndToolbarsBlurEnabled
-            val dockOverlayBrush = remember(stripTop, stripBottom, isTabActive, blurEnabled) {
-                Brush.verticalGradient(
-                    listOf(
-                        stripTop.copy(alpha = if (isTabActive && blurEnabled) 0.34f else 0.72f),
-                        stripBottom.copy(alpha = if (isTabActive && blurEnabled) 0.68f else 0.90f)
-                    )
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(cardHeight)
-                    .iosCardShadow(
-                        cornerRadius = 18.dp,
-                        isDark = colors.isDark,
-                        blurRadius = 22.dp,
-                        offsetY = 9.dp,
-                        spread = 0.dp,
-                        alpha = 0.16f
-                    )
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(GAMES_HERO_CARD_SHAPE)
-                        .border(0.5.dp, cardBorder, GAMES_HERO_CARD_SHAPE)
-                ) {
-                CrossfadeAsyncImage(
-                    url = hero.artworkUrl,
-                    contentDescription = cleanName,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Low,
-                    showShimmer = true,
-                    targetWidth = cardWidth,
-                    targetHeight = cardHeight,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(if (isTabActive && blurEnabled) Modifier.hazeSource(cardHaze) else Modifier)
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(GAMES_HERO_LOWER_SCRIM_BRUSH)
-                )
-
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(64.dp)
-                        .then(
-                            if (isTabActive) {
-                                Modifier.frostedGlass(
-                                    cornerRadius = 0.dp,
-                                    tint = stripTop.copy(alpha = 0.46f),
-                                    blurRadius = 20.dp,
-                                    rimIntensity = 0f,
-                                    hazeStateOverride = cardHaze
-                                )
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .background(dockOverlayBrush)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    SquircleAppIcon(
-                        url = hero.app.iconUrl,
-                        name = cleanName,
-                        size = 44.dp
-                    )
-                    Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = cleanName,
-                            color = Color.White,
-                            fontSize = 15.sp,
-                            lineHeight = 19.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = genreSubtitle,
-                            color = Color.White.copy(alpha = 0.84f),
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(Modifier.width(10.dp))
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        GetButton(app = hero.app, hero = true, heroTranslucent = true)
-                        if (hero.app.offersIap == true) {
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = stringResource(R.string.detail_in_app_purchases),
-                                color = Color.White.copy(alpha = 0.78f),
-                                fontSize = 8.5.sp,
-                                lineHeight = 10.sp,
-                                maxLines = 1
-                            )
-                        }
-                    }
-                }
-                }
-            }
-        }
     }
-}
+    val appSubtitle = rememberLocalizedGameSubtitle(hero.app)
+    val actionApp = rememberCleanPriceApp(hero.app)
 
-@Composable
-private fun GamesHeroShimmerSkeleton(modifier: Modifier = Modifier) {
-    val layout = LocalAppWindowLayout.current
-    IosShimmerGroup {
-        Column(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(horizontal = layout.horizontalPadding)
-        ) {
-            IosShimmerBox(
-                modifier = Modifier.size(width = 96.dp, height = 12.dp),
-                shape = GAMES_SKELETON_SMALL_SHAPE
-            )
-            Spacer(Modifier.height(6.dp))
-            IosShimmerBox(
-                modifier = Modifier.size(width = 230.dp, height = 22.dp),
-                shape = GAMES_SKELETON_MED_SHAPE
-            )
-            Spacer(Modifier.height(6.dp))
-            IosShimmerBox(
-                modifier = Modifier.size(width = 160.dp, height = 18.dp),
-                shape = GAMES_SKELETON_MED_SHAPE
-            )
-            Spacer(Modifier.height(10.dp))
-            IosShimmerBox(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(228.dp),
-                shape = GAMES_HERO_CARD_SHAPE
-            )
-        }
-    }
-}
-
-/* -------------------------------------------------------------------------- *
- * 2..9 & 11..14. 3-Row Snapping Shelves (Standard, Arcade Eyebrow & Ranked)
- * -------------------------------------------------------------------------- */
-
-private fun LazyListScope.gamesShelfSection(
-    key: String,
-    contentType: String,
-    @StringRes titleRes: Int,
-    apps: ImmutableList<AppInfo>,
-    onAppClick: (AppInfo) -> Unit,
-    @StringRes subtitleRes: Int? = null,
-    showChevron: Boolean = false,
-    ranked: Boolean = false,
-    showArcadeEyebrow: Boolean = false,
-    onHeaderClick: (() -> Unit)? = null
-) {
-    if (apps.isEmpty()) return
-    item(key = key, contentType = contentType) {
-        TabletCenteredContainer {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                AppsSectionDivider()
-                Spacer(Modifier.height(18.dp))
-                AppsSectionHeader(
-                    title = stringResource(titleRes),
-                    subtitle = subtitleRes?.let { stringResource(it) },
-                    showChevron = showChevron,
-                    onClick = onHeaderClick
-                )
-                Spacer(Modifier.height(8.dp))
-                GamesShelfPagerGrid(
-                    apps = apps,
-                    ranked = ranked,
-                    showArcadeEyebrow = showArcadeEyebrow,
-                    onAppClick = onAppClick
-                )
-            }
-        }
-        Spacer(Modifier.height(28.dp))
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun GamesShelfPagerGrid(
-    apps: ImmutableList<AppInfo>,
-    ranked: Boolean = false,
-    showArcadeEyebrow: Boolean = false,
-    onAppClick: (AppInfo) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val layout = LocalAppWindowLayout.current
-    val columns = remember(apps) {
-        apps.distinctBy { it.packageName }.take(15).chunked(3)
-    }
-    if (columns.isEmpty()) return
-    val pageKeys = remember(columns) {
-        columns.mapIndexed { pageIndex, col ->
-            col.joinToString("|") { it.packageName }.ifEmpty { "games-page-$pageIndex" }
-        }
-    }
-
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        if (layout.isTablet) {
-            val spacing = 18.dp
-            val colWidth = computeTabletShelfColumnWidth(
-                availableWidth = maxWidth,
-                horizontalPadding = layout.horizontalPadding,
-                spacing = spacing,
-                visibleColumns = layout.appListVisibleColumns,
-                totalColumns = columns.size
-            )
-            val rowState = rememberLazyListState()
-            LazyRow(
-                state = rowState,
-                flingBehavior = rememberSnapFlingBehavior(lazyListState = rowState),
-                contentPadding = PaddingValues(horizontal = layout.horizontalPadding),
-                horizontalArrangement = Arrangement.spacedBy(spacing),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                itemsIndexed(
-                    items = columns,
-                    key = { pageIndex, _ -> pageKeys.getOrNull(pageIndex) ?: "games-page-$pageIndex" },
-                    contentType = { _, _ -> "games-tablet-shelf-col" }
-                ) { pageIndex, columnApps ->
-                    Column(modifier = Modifier.width(colWidth)) {
-                        columnApps.forEachIndexed { rowIndex, app ->
-                            GamesShelfRow(
-                                app = app,
-                                rank = if (ranked) pageIndex * 3 + rowIndex + 1 else null,
-                                showArcadeEyebrow = showArcadeEyebrow,
-                                showDivider = rowIndex < columnApps.lastIndex,
-                                onClick = { onAppClick(app) }
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            val currentColumns by rememberUpdatedState(columns)
-            val currentPageKeys by rememberUpdatedState(pageKeys)
-            val pagerState = rememberPagerState(pageCount = { currentColumns.size })
-            val pageWidth = maxWidth * 0.89f
-            HorizontalPager(
-                state = pagerState,
-                pageSize = PageSize.Fixed(pageWidth),
-                contentPadding = PaddingValues(horizontal = 20.dp),
-                pageSpacing = 12.dp,
-                key = { pageIndex -> currentPageKeys.getOrNull(pageIndex) ?: "games-page-fallback-$pageIndex" },
-                modifier = Modifier.fillMaxWidth()
-            ) { pageIndex ->
-                val columnApps = currentColumns.getOrNull(pageIndex) ?: return@HorizontalPager
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    columnApps.forEachIndexed { rowIndex, app ->
-                        GamesShelfRow(
-                            app = app,
-                            rank = if (ranked) pageIndex * 3 + rowIndex + 1 else null,
-                            showArcadeEyebrow = showArcadeEyebrow,
-                            showDivider = rowIndex < columnApps.lastIndex,
-                            onClick = { onAppClick(app) }
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GamesShelfRow(
-    app: AppInfo,
-    rank: Int?,
-    showArcadeEyebrow: Boolean,
-    showDivider: Boolean,
-    onClick: () -> Unit
-) {
-    val iconSize = if (LocalAppWindowLayout.current.isTablet) 56.dp else 60.dp
-    val isDark = LocalAppColors.current.isDark
-    val dividerColor = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
-    val iconBorderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-    val highResUrl = remember(app.iconUrl) { app.iconUrl?.let { upgradePlayImageUrl(it, 256) } }
-    val subtitle = localizedGameShelfSubtitle(app)
-
-    Row(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .appContextClickable(app = app, onClick = onClick)
-            .padding(vertical = 8.dp)
-            .drawBehind {
-                if (showDivider) {
-                    val startX = (if (rank != null) (iconSize + 40.dp) else (iconSize + 12.dp)).toPx()
-                    drawLine(
-                        color = dividerColor,
-                        start = Offset(startX, size.height + 8.dp.toPx()),
-                        end = Offset(size.width, size.height + 8.dp.toPx()),
-                        strokeWidth = 0.5.dp.toPx()
+            .width(cardWidth)
+            .height(cardHeight)
+            .iosCardShadow(cornerRadius = 22.dp, isDark = colors.isDark)
+            .clip(GAMES_HERO_CARD_SHAPE)
+            .background(baseColor)
+            .appContextClickable(app = hero.app, onClick = { onOpenApp(hero.app) })
+    ) {
+        // Layer 1: Full-bleed sharp hero artwork
+        if (hero.artworkUrl.isNotBlank()) {
+            CrossfadeAsyncImage(
+                url = hero.artworkUrl,
+                contentDescription = hero.headline,
+                modifier = Modifier.fillMaxSize(),
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
+                filterQuality = FilterQuality.Medium
+            )
+
+            // Layer 2: Genuine progressive blurred lower half (API 31+) masked with DstIn alpha ramp
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            drawRect(brush = HERO_BLUR_ALPHA_MASK, blendMode = BlendMode.DstIn)
+                        }
+                ) {
+                    CrossfadeAsyncImage(
+                        url = hero.artworkUrl,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .blur(26.dp, BlurredEdgeTreatment.Unbounded),
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.TopCenter,
+                        filterQuality = FilterQuality.Low
                     )
                 }
-            },
-        verticalAlignment = Alignment.CenterVertically
-    ) {
+            }
+        }
+
+        // Layer 3: Continuous seamless bgColor color melt (ZERO box, ZERO divider line!)
         Box(
             modifier = Modifier
-                .size(iconSize)
-                .clip(GAMES_ROW_ICON_SHAPE)
-                .border(0.5.dp, iconBorderColor, GAMES_ROW_ICON_SHAPE),
-            contentAlignment = Alignment.Center
-        ) {
-            CrossfadeAsyncImage(
-                url = highResUrl,
-                contentDescription = app.name,
-                contentScale = ContentScale.Crop,
-                filterQuality = FilterQuality.Low,
-                showShimmer = true,
-                targetWidth = iconSize,
-                targetHeight = iconSize,
-                modifier = Modifier.matchParentSize()
-            )
-        }
-        Spacer(Modifier.width(12.dp))
+                .fillMaxSize()
+                .background(colorMeltBrush)
+        )
 
-        // Rank aligns strictly to the TOP baseline of the game title, never vertically centered.
-        Row(
-            modifier = Modifier.weight(1f),
-            verticalAlignment = Alignment.Top
+        // Unified editorial text + borderless app lockup sitting directly on the seamless blurred bgColor
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 18.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (rank != null) {
+            if (hero.eyebrow.isNotBlank()) {
                 Text(
-                    text = rank.toString(),
-                    style = AppTypography.headline.copy(
-                        fontSize = 17.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
+                    text = hero.eyebrow.uppercase(),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = if (isRtl) 0.sp else 0.5.sp,
+                        textDirection = TextDirection.Content
                     ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier
-                        .width(24.dp)
-                        .padding(top = 0.5.dp),
-                    maxLines = 1
+                    color = Color.White.copy(alpha = 0.80f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(4.dp))
+                Spacer(Modifier.height(4.dp))
+            }
+            Text(
+                text = hero.headline,
+                style = MaterialTheme.typography.headlineSmall.copy(
+                    fontSize = 24.sp,
+                    lineHeight = 28.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp,
+                    textDirection = TextDirection.Content
+                ),
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (hero.subtitle.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = hero.subtitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        letterSpacing = 0.sp,
+                        textDirection = TextDirection.Content
+                    ),
+                    color = Color.White.copy(alpha = 0.86f),
+                    textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-            Column(modifier = Modifier.weight(1f)) {
-                if (showArcadeEyebrow) {
+            Spacer(Modifier.height(18.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SquircleAppIcon(
+                    url = hero.app.iconUrl,
+                    name = cleanDisplayName(hero.app.name),
+                    size = 46.dp
+                )
+                Spacer(Modifier.width(11.dp))
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = stringResource(R.string.tab_arcade),
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = bidiSafeGameTitle(hero.app.name),
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 0.sp,
+                            textDirection = TextDirection.ContentOrLtr
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = appSubtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            letterSpacing = 0.sp,
+                            textDirection = TextDirection.Content
+                        ),
+                        color = Color.White.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.width(10.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    key(actionApp.packageName, actionApp.isFree, actionApp.formattedPrice) {
+                        IosAppActionButton(
+                            app = actionApp,
+                            variant = IosActionButtonVariant.HERO_TRANSLUCENT_BORDERLESS
+                        )
+                    }
+                    if (hero.app.offersIap == true) {
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = stringResource(R.string.detail_in_app_purchases),
+                            color = Color.White.copy(alpha = 0.76f),
+                            fontSize = 8.5.sp,
+                            lineHeight = 10.sp,
+                            letterSpacing = 0.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Editorial Bricks (Uncropped 16:9), Breakout, Full-Bleed Browse Categories
+ * -------------------------------------------------------------------------- */
+
+@Composable
+private fun GamesEditorialBricksSection(
+    title: String,
+    subtitle: String,
+    bricks: ImmutableList<GamesEditorialBrickUiModel>,
+    horizontalPadding: Dp,
+    onBrickClick: (GamesEditorialBrickUiModel) -> Unit
+) {
+    val rowState = rememberLazyListState()
+    val snapBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = false,
+            horizontalPadding = horizontalPadding,
+            onClick = null
+        )
+        Spacer(Modifier.height(8.dp))
+
+        LazyRow(
+            state = rowState,
+            flingBehavior = snapBehavior,
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(items = bricks, key = { "brick-${it.id}-${it.title}" }) { brick ->
+                val bg = remember(brick.bgColorArgb) {
+                    brick.bgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF1C1C1E)
+                }
+                Column(
+                    modifier = Modifier
+                        .width(316.dp)
+                        .clickable { onBrickClick(brick) }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1.78f)
+                            .clip(GAMES_BRICK_CARD_SHAPE)
+                            .background(bg)
+                    ) {
+                        IosShimmerBox(
+                            modifier = Modifier.fillMaxSize(),
+                            shape = GAMES_BRICK_CARD_SHAPE
+                        )
+                        CrossfadeAsyncImage(
+                            url = brick.artworkUrl,
+                            contentDescription = brick.title,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
+                    Text(
+                        text = brick.title,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Normal,
+                            letterSpacing = 0.sp,
+                            textDirection = TextDirection.Content
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = 8.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+private fun GamesHeroBreakoutSection(
+    breakout: GamesBreakoutUiModel,
+    isTabActive: Boolean,
+    horizontalPadding: Dp,
+    onClick: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    val baseColor = remember(breakout.bgColorArgb) {
+        breakout.bgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF0E1624)
+    }
+    val scrim = remember(baseColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.48f to Color.Transparent,
+                0.76f to baseColor.copy(alpha = 0.78f),
+                1.00f to baseColor.copy(alpha = 0.96f)
+            )
+        )
+    }
+    var firstFrameRendered by remember(breakout.videoUrl) { mutableStateOf(false) }
+    val posterAlpha by animateFloatAsState(
+        targetValue = if (breakout.videoUrl.isNotBlank() && firstFrameRendered) 0f else 1f,
+        animationSpec = tween(180),
+        label = "breakoutPosterAlpha"
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding, vertical = 8.dp)
+                .height(420.dp)
+                .iosCardShadow(cornerRadius = 22.dp, isDark = colors.isDark)
+                .clip(GAMES_BREAKOUT_CARD_SHAPE)
+                .background(baseColor)
+                .clickable(onClick = onClick)
+        ) {
+            if (breakout.artworkUrl.isNotBlank() && posterAlpha > 0f) {
+                CrossfadeAsyncImage(
+                    url = breakout.artworkUrl,
+                    contentDescription = breakout.title,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .alpha(posterAlpha),
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+            if (breakout.videoUrl.isNotBlank()) {
+                GamesAutoPlayVideoOverlay(
+                    videoUrl = breakout.videoUrl,
+                    isActive = isTabActive,
+                    onFirstFrameRendered = { firstFrameRendered = true },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(scrim)
+            )
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 20.dp)
+            ) {
+                if (breakout.eyebrow.isNotBlank()) {
+                    Text(
+                        text = breakout.eyebrow.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(
-                    text = app.name,
-                    style = AppTypography.subheadline.copy(
-                        fontSize = 16.sp,
-                        lineHeight = 20.sp,
-                        fontWeight = FontWeight.Medium,
+                    text = breakout.title,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = 24.sp,
+                        lineHeight = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 0.sp,
+                        textDirection = TextDirection.Content
+                    ),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (breakout.subtitle.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = breakout.subtitle,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.sp,
+                            lineHeight = 19.sp,
+                            letterSpacing = 0.sp,
+                            textDirection = TextDirection.Content
+                        ),
+                        color = Color.White.copy(alpha = 0.82f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+    }
+}
+
+@Composable
+private fun GamesBrowseCategoriesSection(
+    title: String,
+    subtitle: String,
+    tiles: ImmutableList<GamesCategoryTileUiModel>,
+    horizontalPadding: Dp,
+    onTileClick: (GamesCategoryTileUiModel) -> Unit
+) {
+    val rowState = rememberLazyListState()
+    val snapBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = false,
+            horizontalPadding = horizontalPadding,
+            onClick = null
+        )
+        Spacer(Modifier.height(8.dp))
+
+        LazyRow(
+            state = rowState,
+            flingBehavior = snapBehavior,
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(
+                items = tiles,
+                key = { idx, tile -> "cat-tile-$idx-${tile.id}" }
+            ) { idx, tile ->
+                val baseBg = remember(tile.bgColorArgb, idx) {
+                    tile.bgColorArgb?.let { Color(it.toInt()) }
+                        ?: CATEGORY_FALLBACK_PALETTE[idx % CATEGORY_FALLBACK_PALETTE.size]
+                }
+                Box(
+                    modifier = Modifier
+                        .width(184.dp)
+                        .height(106.dp)
+                        .clip(GAMES_CATEGORY_TILE_SHAPE)
+                        .background(baseBg)
+                        .clickable { onTileClick(tile) }
+                ) {
+                    // Full-bleed edge-to-edge Apple illustrated landscape artwork
+                    if (tile.artworkUrl.isNotBlank()) {
+                        CrossfadeAsyncImage(
+                            url = tile.artworkUrl,
+                            contentDescription = tile.title,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.Medium
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.55f to Color.Transparent,
+                                        1.00f to Color.Black.copy(alpha = 0.36f)
+                                    )
+                                )
+                            )
+                    )
+                    Text(
+                        text = tile.title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Apple Vertical Numbered Chart Cards (Top Free / Top Paid / Top Played)
+ * -------------------------------------------------------------------------- */
+
+@Composable
+private fun GamesVerticalNumberedChartSection(
+    title: String,
+    subtitle: String,
+    apps: ImmutableList<AppInfo>,
+    horizontalPadding: Dp,
+    onHeaderClick: () -> Unit,
+    onAppClick: (AppInfo) -> Unit
+) {
+    val rowState = rememberLazyListState()
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = true,
+            horizontalPadding = horizontalPadding,
+            onClick = onHeaderClick
+        )
+        Spacer(Modifier.height(10.dp))
+
+        LazyRow(
+            state = rowState,
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            itemsIndexed(
+                items = apps,
+                key = { idx, app -> "chart-$idx-${app.packageName}" }
+            ) { index, app ->
+                GamesVerticalChartCard(
+                    rank = index + 1,
+                    app = app,
+                    onClick = { onAppClick(app) }
+                )
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+private fun GamesVerticalChartCard(
+    rank: Int,
+    app: AppInfo,
+    onClick: () -> Unit
+) {
+    val colors = LocalAppColors.current
+    val cardBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    val cardBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val subtitle = rememberLocalizedGameSubtitle(app)
+    val actionApp = rememberCleanPriceApp(app)
+
+    Box(
+        modifier = Modifier
+            .width(166.dp)
+            .height(228.dp)
+            .clip(GAMES_CHART_CARD_SHAPE)
+            .background(cardBg)
+            .border(1.dp, cardBorder, GAMES_CHART_CARD_SHAPE)
+            .appContextClickable(app = app, onClick = onClick)
+    ) {
+        Text(
+            text = rank.toString(),
+            style = MaterialTheme.typography.titleSmall.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 0.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 14.dp, top = 12.dp)
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Spacer(Modifier.height(8.dp))
+            SquircleAppIcon(
+                url = app.iconUrl,
+                name = cleanDisplayName(app.name),
+                size = 68.dp
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = bidiSafeGameTitle(app.name),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp,
+                    textDirection = TextDirection.ContentOrLtr
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    letterSpacing = 0.sp,
+                    textDirection = TextDirection.Content
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(12.dp))
+            key(actionApp.packageName, actionApp.isFree, actionApp.formattedPrice) {
+                GetButton(app = actionApp, compact = true)
+            }
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Real Events You Might Like Horizontal Shelf (appEvent)
+ * -------------------------------------------------------------------------- */
+
+@Composable
+private fun GamesEventsShelfSection(
+    title: String,
+    subtitle: String,
+    events: ImmutableList<GamesEventCard>,
+    horizontalPadding: Dp,
+    onAppClick: (AppInfo) -> Unit
+) {
+    val rowState = rememberLazyListState()
+    val snapBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = false,
+            horizontalPadding = horizontalPadding,
+            onClick = null
+        )
+        Spacer(Modifier.height(10.dp))
+
+        LazyRow(
+            state = rowState,
+            flingBehavior = snapBehavior,
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            items(items = events, key = { "event-${it.id}-${it.app.packageName}" }) { ev ->
+                GamesEventHorizontalCard(event = ev, onOpenApp = onAppClick)
+            }
+        }
+        Spacer(Modifier.height(18.dp))
+    }
+}
+
+@Composable
+private fun GamesEventHorizontalCard(
+    event: GamesEventCard,
+    onOpenApp: (AppInfo) -> Unit
+) {
+    val colors = LocalAppColors.current
+    val surfaceColor = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF5F5F7)
+    val baseColor = remember(event.artworkBgColorArgb) {
+        event.artworkBgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF1A1F2C)
+    }
+    val fallbackSubtitle = rememberLocalizedGameSubtitle(event.app)
+    val actionApp = rememberCleanPriceApp(event.app)
+
+    Column(
+        modifier = Modifier
+            .width(300.dp)
+            .clip(GAMES_EVENT_CARD_SHAPE)
+            .background(surfaceColor)
+            .appContextClickable(app = event.app, onClick = { onOpenApp(event.app) })
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(baseColor)
+        ) {
+            if (event.artworkUrl.isNotBlank()) {
+                CrossfadeAsyncImage(
+                    url = event.artworkUrl,
+                    contentDescription = event.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to Color.Transparent,
+                                0.55f to Color.Transparent,
+                                1.0f to Color.Black.copy(alpha = 0.72f)
+                            )
+                        )
+                    )
+            )
+            val pillLabel = listOf(event.badge, event.formattedDate)
+                .filter { it.isNotBlank() }
+                .joinToString(" · ")
+            if (pillLabel.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.48f))
+                        .padding(horizontal = 9.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = pillLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.sp
+                        ),
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+            }
+            Text(
+                text = event.title,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp,
+                    textDirection = TextDirection.Content
+                ),
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SquircleAppIcon(
+                url = event.app.iconUrl,
+                name = cleanDisplayName(event.app.name),
+                size = 40.dp
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = bidiSafeGameTitle(event.app.name),
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.sp,
                         textDirection = TextDirection.ContentOrLtr
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (showArcadeEyebrow) 1 else 2,
+                    maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = subtitle,
-                    style = AppTypography.footnote.copy(
-                        fontSize = 13.sp,
-                        lineHeight = 17.sp,
-                        textDirection = TextDirection.ContentOrLtr
+                    text = event.subtitle.ifBlank { fallbackSubtitle },
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontSize = 12.sp,
+                        letterSpacing = 0.sp,
+                        textDirection = TextDirection.Content
                     ),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val hasPendingUpdate = rememberAppHasPendingUpdate(app)
-                val originWarning = rememberAppOriginWarning(
-                    packageName = app.packageName,
-                    isUpdateAvailable = hasPendingUpdate
-                )
-                AppOriginWarningText(
-                    warning = originWarning,
-                    maxLines = 2,
-                    fontSize = 11.sp,
-                    lineHeight = 14.sp,
-                    modifier = Modifier.padding(top = 2.dp)
+            }
+            Spacer(Modifier.width(8.dp))
+            key(actionApp.packageName, actionApp.isFree, actionApp.formattedPrice) {
+                GetButton(app = actionApp, compact = true)
+            }
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------- *
+ * Apple 3-Row Paged Horizontal Game Shelves + Clean RTL/LTR Shelf Header
+ * -------------------------------------------------------------------------- */
+
+@Composable
+private fun GamesThreeRowShelfSection(
+    title: String,
+    subtitle: String,
+    apps: ImmutableList<AppInfo>,
+    horizontalPadding: Dp,
+    onHeaderClick: () -> Unit,
+    onAppClick: (AppInfo) -> Unit
+) {
+    val columns = remember(apps) { apps.chunked(3) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = true,
+            horizontalPadding = horizontalPadding,
+            onClick = onHeaderClick
+        )
+        Spacer(Modifier.height(6.dp))
+
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val columnWidth = (maxWidth - horizontalPadding * 2 - 8.dp).coerceIn(270.dp, 356.dp)
+            val rowState = rememberLazyListState()
+            val snapBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
+
+            LazyRow(
+                state = rowState,
+                flingBehavior = snapBehavior,
+                contentPadding = PaddingValues(horizontal = horizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                itemsIndexed(
+                    items = columns,
+                    key = { colIdx, colApps ->
+                        "col-$colIdx-${colApps.firstOrNull()?.packageName.orEmpty()}"
+                    }
+                ) { _, colApps ->
+                    Column(modifier = Modifier.width(columnWidth)) {
+                        colApps.forEachIndexed { rowIdx, app ->
+                            key(app.packageName) {
+                                GamesCompactLockupRow(
+                                    app = app,
+                                    onClick = { onAppClick(app) }
+                                )
+                            }
+                            if (rowIdx < colApps.lastIndex) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(start = 70.dp)
+                                        .height(0.5.dp)
+                                        .background(
+                                            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                        )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun GamesShelfHeader(
+    title: String,
+    subtitle: String,
+    showChevron: Boolean,
+    horizontalPadding: Dp,
+    onClick: (() -> Unit)?
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = horizontalPadding, vertical = 6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f, fill = false),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 21.sp,
+                    lineHeight = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (showChevron) {
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
+        if (subtitle.isNotBlank()) {
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    letterSpacing = 0.sp
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun GamesCompactLockupRow(
+    app: AppInfo,
+    onClick: () -> Unit
+) {
+    val subtitle = rememberLocalizedGameSubtitle(app)
+    val actionApp = rememberCleanPriceApp(app)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .appContextClickable(app = app, onClick = onClick)
+            .padding(vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SquircleAppIcon(
+            url = app.iconUrl,
+            name = cleanDisplayName(app.name),
+            size = 58.dp
+        )
+
+        Spacer(Modifier.width(12.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = bidiSafeGameTitle(app.name),
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 15.5.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 0.sp,
+                    textDirection = TextDirection.ContentOrLtr
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    letterSpacing = 0.sp,
+                    textDirection = TextDirection.Content
+                ),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
         Spacer(Modifier.width(10.dp))
+
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            GetButton(app = app, compact = true)
+            key(actionApp.packageName, actionApp.isFree, actionApp.formattedPrice) {
+                GetButton(app = actionApp, compact = true)
+            }
             if (app.offersIap == true) {
                 Spacer(Modifier.height(2.dp))
                 Text(
@@ -1193,6 +1730,7 @@ private fun GamesShelfRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 8.5.sp,
                     lineHeight = 10.sp,
+                    letterSpacing = 0.sp,
                     maxLines = 1
                 )
             }
@@ -1201,373 +1739,207 @@ private fun GamesShelfRow(
 }
 
 /* -------------------------------------------------------------------------- *
- * 10. Events You Might Like (iOS 27 In-App Event Cards + Palette Scrim)
+ * Skeletons & Error Retry Card
  * -------------------------------------------------------------------------- */
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun GamesEventCarousel(
-    events: ImmutableList<GamesEventCard>,
-    onAppClick: (AppInfo) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val validEvents = remember(events) {
-        events
-            .filter { it.artworkUrl.isNotBlank() }
-            .distinctBy { "${it.app.packageName}:${it.eventTitle}" }
-    }
-    if (validEvents.isEmpty()) return
-
-    val layout = LocalAppWindowLayout.current
-    if (layout.isTablet) {
-        val listState = rememberLazyListState()
-        val cardWidth = (layout.heroCardWidth * 0.88f).coerceIn(340.dp, 420.dp)
-        LazyRow(
-            state = listState,
-            flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
-            contentPadding = PaddingValues(
-                start = layout.horizontalPadding,
-                end = layout.horizontalPadding,
-                top = 10.dp,
-                bottom = 24.dp
-            ),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = modifier.fillMaxWidth()
+private fun GamesInitialLoadingSkeleton(horizontalPadding: Dp) {
+    IosShimmerGroup {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding)
         ) {
-            items(
-                items = validEvents,
-                key = { "${it.app.packageName}:${it.eventTitle}" },
-                contentType = { "games-event-card" }
-            ) { event ->
-                GamesEventCardItem(
-                    event = event,
-                    cardWidth = cardWidth,
-                    onAppClick = onAppClick,
-                    modifier = Modifier.width(cardWidth)
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                repeat(4) {
+                    IosShimmerBox(
+                        modifier = Modifier
+                            .width(92.dp)
+                            .height(34.dp),
+                        shape = GAMES_RIBBON_CHIP_SHAPE
+                    )
+                }
             }
-        }
-    } else {
-        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-            val currentEvents by rememberUpdatedState(validEvents)
-            val pagerState = rememberPagerState(pageCount = { currentEvents.size })
-            val pageWidth = (maxWidth - 40.dp) * 0.91f
-            HorizontalPager(
-                state = pagerState,
-                pageSize = PageSize.Fixed(pageWidth),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
-                pageSpacing = 12.dp,
-                key = { idx ->
-                    currentEvents.getOrNull(idx)?.let { "${it.app.packageName}:${it.eventTitle}" }
-                        ?: "event-fallback-$idx"
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) { pageIndex ->
-                val event = currentEvents.getOrNull(pageIndex) ?: return@HorizontalPager
-                GamesEventCardItem(
-                    event = event,
-                    cardWidth = pageWidth,
-                    onAppClick = onAppClick,
-                    modifier = Modifier.fillMaxWidth()
-                )
+            Spacer(Modifier.height(14.dp))
+            IosShimmerBox(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(396.dp),
+                shape = GAMES_HERO_CARD_SHAPE
+            )
+            Spacer(Modifier.height(20.dp))
+            IosShimmerBox(
+                modifier = Modifier
+                    .width(180.dp)
+                    .height(22.dp),
+                shape = GAMES_SKELETON_SHAPE
+            )
+            Spacer(Modifier.height(12.dp))
+            repeat(3) {
+                GamesSkeletonLockupRow()
+                Spacer(Modifier.height(10.dp))
             }
         }
     }
 }
 
 @Composable
-private fun GamesEventCardItem(
-    event: GamesEventCard,
-    cardWidth: Dp,
-    onAppClick: (AppInfo) -> Unit,
-    modifier: Modifier = Modifier
+private fun GamesVerticalChartSkeletonSection(
+    title: String,
+    subtitle: String,
+    horizontalPadding: Dp
 ) {
-    val colors = LocalAppColors.current
-    val dockBg = if (colors.isDark) Color(0xFF1C1C1E) else Color.White
-    val borderColor = if (colors.isDark) {
-        Color.White.copy(alpha = 0.12f)
-    } else {
-        Color.Black.copy(alpha = 0.04f)
-    }
-    val cleanName = remember(event.app.name) { cleanDisplayName(event.app.name) }
-    val genreSubtitle = localizedGameShelfSubtitle(event.app)
-
-    // Palette-extracted color-matched scrim (amber, ice-blue, teal, purple, emerald)
-    val artworkAccent = remember(event.artworkBgColorArgb) {
-        event.artworkBgColorArgb?.let { Color(it.toInt()) }
-    }
-    val iconStudioTone = rememberStudioColor(
-        url = event.app.iconUrl,
-        fallback = artworkAccent ?: Color(0xFF1B3A6B)
-    )
-    val studioColor = rememberStudioColor(
-        url = event.artworkUrl,
-        fallback = artworkAccent ?: iconStudioTone
-    )
-    val bottomEdgeTone = rememberBottomEdgeColor(
-        url = event.artworkUrl,
-        fallback = studioColor
-    )
-    val tintedScrim = remember(bottomEdgeTone, studioColor, artworkAccent) {
-        val base = lerp(bottomEdgeTone, studioColor, 0.38f)
-        val merged = artworkAccent?.let { lerp(base, it, 0.25f) } ?: base
-        ensureEventScrimContrast(merged)
-    }
-    val eventScrimBrush = remember(tintedScrim) {
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.00f to Color.Transparent,
-                0.58f to Color.Transparent,
-                0.74f to tintedScrim.copy(alpha = 0.58f),
-                0.88f to tintedScrim.copy(alpha = 0.86f),
-                1.00f to tintedScrim.copy(alpha = 0.96f)
-            )
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = false,
+            horizontalPadding = horizontalPadding,
+            onClick = null
         )
-    }
-
-    Column(modifier = modifier) {
-        val statusText = if (event.statusLabel.isBlank()) {
-            stringResource(R.string.today_editorial_happening_now)
-        } else {
-            StoreCopyLocalizer.localizedEditorialBadge(event.statusLabel)
-        }
-        Text(
-            text = statusText,
-            color = colors.blue,
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Spacer(Modifier.height(6.dp))
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .gamesPressScale(0.98f)
-                .iosCardShadow(
-                    cornerRadius = 20.dp,
-                    isDark = colors.isDark,
-                    blurRadius = 22.dp,
-                    offsetY = 9.dp,
-                    spread = 0.dp,
-                    alpha = 0.16f
-                )
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(GAMES_EVENT_CARD_SHAPE)
-                    .border(0.5.dp, borderColor, GAMES_EVENT_CARD_SHAPE)
-                    .background(dockBg)
-                    .appContextClickable(app = event.app) { onAppClick(event.app) }
-            ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(208.dp)
-            ) {
-                CrossfadeAsyncImage(
-                    url = event.artworkUrl,
-                    contentDescription = cleanName,
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Low,
-                    showShimmer = true,
-                    targetWidth = cardWidth,
-                    targetHeight = 208.dp,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // Smooth feathered bottom scrim (<= 42% height) tinted with artwork's palette color
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(eventScrimBrush)
-                )
-
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    if (event.eventKind.isNotBlank()) {
-                        Text(
-                            text = StoreCopyLocalizer.localizedEditorialBadge(event.eventKind)
-                                .uppercase(Locale.getDefault()),
-                            color = Color.White.copy(alpha = 0.82f),
-                            fontSize = 10.sp,
-                            lineHeight = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 0.6.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Text(
-                        text = event.eventTitle,
-                        style = TextStyle(
-                            fontFamily = IosFontFamily,
-                            color = Color.White,
-                            fontSize = 18.sp,
-                            lineHeight = 22.sp,
-                            fontWeight = FontWeight.Bold,
-                            letterSpacing = (-0.2).sp,
-                            shadow = Shadow(
-                                color = Color.Black.copy(alpha = 0.28f),
-                                offset = Offset(0f, 1f),
-                                blurRadius = 4f
-                            )
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (event.eventSubtitle.isNotBlank()) {
-                        Text(
-                            text = event.eventSubtitle,
-                            style = TextStyle(
-                                fontFamily = IosFontFamily,
-                                color = Color.White.copy(alpha = 0.90f),
-                                fontSize = 13.sp,
-                                lineHeight = 17.sp,
-                                shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.22f),
-                                    offset = Offset(0f, 1f),
-                                    blurRadius = 3f
-                                )
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-            }
-
-            // Seamless 68.dp flush bottom docked app bar
+        Spacer(Modifier.height(10.dp))
+        IosShimmerGroup {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(68.dp)
-                    .background(dockBg)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .padding(horizontal = horizontalPadding),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                SquircleAppIcon(
-                    url = event.app.iconUrl,
-                    name = cleanName,
-                    size = 44.dp
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = cleanName,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = genreSubtitle,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                repeat(3) {
+                    IosShimmerBox(
+                        modifier = Modifier
+                            .width(166.dp)
+                            .height(228.dp),
+                        shape = GAMES_CHART_CARD_SHAPE
                     )
                 }
-                Spacer(Modifier.width(10.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    GetButton(app = event.app, compact = true)
-                    if (event.app.offersIap == true) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.detail_in_app_purchases),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 8.5.sp,
-                            lineHeight = 10.sp,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
             }
         }
-    }
-}
-
-/* -------------------------------------------------------------------------- *
- * Helpers
- * -------------------------------------------------------------------------- */
-
-private fun formatGameShelfSubtitle(app: AppInfo): String {
-    val base = formatAppRowSubtitle(app)
-    return if (base == formatAppCategoryLabel(app.category)) {
-        formatGameGenreLabel(app.category)
-    } else {
-        base
+        Spacer(Modifier.height(18.dp))
     }
 }
 
 @Composable
-private fun localizedGameShelfSubtitle(app: AppInfo): String {
-    val raw = remember(app.packageName, app.summary, app.category) {
-        formatGameShelfSubtitle(app)
+private fun GamesShelfSkeletonSection(
+    title: String,
+    subtitle: String,
+    horizontalPadding: Dp
+) {
+    Column(modifier = Modifier.fillMaxWidth()) {
+        AppsSectionDivider()
+        Spacer(Modifier.height(10.dp))
+        GamesShelfHeader(
+            title = title,
+            subtitle = subtitle,
+            showChevron = false,
+            horizontalPadding = horizontalPadding,
+            onClick = null
+        )
+        Spacer(Modifier.height(6.dp))
+        IosShimmerGroup {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = horizontalPadding)
+            ) {
+                repeat(3) {
+                    GamesSkeletonLockupRow()
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
     }
-    val fallbackGenre = remember(app.category) { formatGameGenreLabel(app.category) }
-    return StoreCopyLocalizer.localizedRowSubtitle(raw = raw, fallbackCategory = fallbackGenre)
 }
 
-private fun ensureEventScrimContrast(color: Color): Color {
-    val lum = color.luminance()
-    return if (lum <= 0.16f) {
-        color.copy(alpha = 1f)
-    } else {
-        val factor = sqrt(0.16f / lum).coerceIn(0.42f, 0.92f)
-        Color(
-            red = (color.red * factor).coerceIn(0f, 1f),
-            green = (color.green * factor).coerceIn(0f, 1f),
-            blue = (color.blue * factor).coerceIn(0f, 1f),
-            alpha = 1f
+@Composable
+private fun GamesSkeletonLockupRow() {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IosShimmerBox(
+            modifier = Modifier.size(58.dp),
+            shape = RoundedCornerShape(13.dp)
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            IosShimmerBox(
+                modifier = Modifier
+                    .fillMaxWidth(0.62f)
+                    .height(15.dp),
+                shape = GAMES_SKELETON_SHAPE
+            )
+            Spacer(Modifier.height(6.dp))
+            IosShimmerBox(
+                modifier = Modifier
+                    .fillMaxWidth(0.42f)
+                    .height(12.dp),
+                shape = GAMES_SKELETON_SHAPE
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        IosShimmerBox(
+            modifier = Modifier
+                .width(68.dp)
+                .height(28.dp),
+            shape = CircleShape
         )
     }
 }
 
 @Composable
-private fun Modifier.gamesPressScale(target: Float = 0.94f): Modifier {
-    var pressed by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) target else 1f,
-        animationSpec = spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMedium
-        ),
-        label = "gamesPressScale"
-    )
-    return this
-        .pointerInput(Unit) {
-            try {
-                awaitPointerEventScope {
-                    while (true) {
-                        val event = awaitPointerEvent(PointerEventPass.Final)
-                        pressed = when (event.type) {
-                            PointerEventType.Release,
-                            PointerEventType.Exit -> false
-                            else -> event.changes.any { it.pressed && !it.isConsumed }
-                        }
-                    }
-                }
-            } finally {
-                pressed = false
-            }
+private fun GamesErrorRetryCard(onRetry: () -> Unit) {
+    val colors = LocalAppColors.current
+    val cardBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 24.dp, vertical = 48.dp)
+            .clip(RoundedCornerShape(20.dp))
+            .background(cardBg)
+            .padding(horizontal = 24.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.SportsEsports,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(40.dp)
+        )
+        Spacer(Modifier.height(12.dp))
+        Text(
+            text = stringResource(R.string.games_load_error),
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp
+            ),
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(16.dp))
+        Button(
+            onClick = onRetry,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color(0xFF0A84FF),
+                contentColor = Color.White
+            )
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+            Text(text = stringResource(R.string.common_retry))
         }
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+    }
 }
 
 private tailrec fun Context.findGamesActivity(): Activity? = when (this) {

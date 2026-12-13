@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">Chargement d\'autres articles…</string>
     <string name="today_end_of_feed">Vous êtes à jour pour aujourd\'hui</string>
+
+    <string name="games_end_of_feed">Vous avez atteint la fin des Jeux</string>
+    <string name="games_loading_more">Chargement de plus de jeux…</string>
+    <string name="games_load_error">Impossible de charger les jeux pour le moment</string>
 </resources>

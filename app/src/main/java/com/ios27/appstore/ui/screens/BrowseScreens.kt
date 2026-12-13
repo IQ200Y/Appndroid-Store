@@ -52,6 +52,8 @@ fun GamesScreen(
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit = {},
     @Suppress("UNUSED_PARAMETER") onOpenStory: (EditorialStory) -> Unit = {},
+    @Suppress("UNUSED_PARAMETER") onOpenTodayStory: (TodayShelfCardUiModel) -> Unit = {},
+    onOpenGamesEditorial: (GamesEditorialDetailSeed) -> Unit = {},
     isTabActive: Boolean = true
 ) = GamesScreenContent(
     repository = repository,
@@ -59,6 +61,7 @@ fun GamesScreen(
     onOpenApp = onOpenApp,
     onOpenAccount = onOpenAccount,
     onOpenShelf = onOpenShelf,
+    onOpenGamesEditorial = onOpenGamesEditorial,
     isTabActive = isTabActive
 )
 

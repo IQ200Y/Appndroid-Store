@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">Загрузка других историй…</string>
     <string name="today_end_of_feed">На сегодня это все истории</string>
+
+    <string name="games_end_of_feed">Вы просмотрели все игры</string>
+    <string name="games_loading_more">Загрузка других игр…</string>
+    <string name="games_load_error">Не удалось загрузить игры</string>
 </resources>

@@ -1149,4 +1149,8 @@
 
     <string name="today_loading_more">Carregando mais histórias…</string>
     <string name="today_end_of_feed">Você está em dia por hoje</string>
+
+    <string name="games_end_of_feed">Você chegou ao fim de Jogos</string>
+    <string name="games_loading_more">Carregando mais jogos…</string>
+    <string name="games_load_error">Não foi possível carregar os jogos agora</string>
 </resources>

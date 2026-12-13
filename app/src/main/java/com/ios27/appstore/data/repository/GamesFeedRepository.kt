@@ -3,1299 +3,653 @@ package com.ios27.appstore.data.repository
 import android.content.Context
 import android.util.Log
 import com.google.gson.JsonArray
-import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.ios27.appstore.data.model.AppInfo
-import com.ios27.appstore.data.model.InstallState
-import com.ios27.appstore.data.model.canonicalFranchiseKey
-import com.ios27.appstore.data.model.cleanDisplayName
-import com.ios27.appstore.data.model.deduplicateFranchiseVariants
-import com.ios27.appstore.data.model.formatGameGenreLabel
-import com.ios27.appstore.data.model.hasFeatureGraphic
 import com.ios27.appstore.data.model.isGameOnly
-import com.ios27.appstore.data.model.isGeneralArcadeEligible
-import com.ios27.appstore.data.model.samePlayAsset
-import com.ios27.appstore.data.model.showcasePopularityScore
-import com.ios27.appstore.data.model.upgradePlayImageUrl
-import com.ios27.appstore.data.remote.NetworkModule
-import com.ios27.appstore.data.remote.apple.AppleEditorialEventItem
-import com.ios27.appstore.data.remote.apple.AppleEditorialFeed
-import com.ios27.appstore.data.remote.apple.AppleEditorialHeroItem
-import com.ios27.appstore.data.remote.apple.AppleGamesEditorialSource
-import com.ios27.appstore.data.remote.apple.GameCrossMatchResolver
-import com.ios27.appstore.data.remote.apple.MatchedAppleEditorial
-import com.ios27.appstore.data.remote.apple.MatchedAppleEvent
-import com.ios27.appstore.data.remote.apple.MatchedAppleHero
-import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
-import com.ios27.appstore.data.settings.AppLanguageManager
-import com.ios27.appstore.data.settings.RegionManager
+import com.ios27.appstore.data.remote.apple.AppleGamesTabSource
+import com.ios27.appstore.data.remote.apple.GamesAppEventItem
+import com.ios27.appstore.data.remote.apple.GamesAppleLockup
+import com.ios27.appstore.data.remote.apple.GamesApplePageData
+import com.ios27.appstore.data.remote.apple.GamesBreakoutItem
+import com.ios27.appstore.data.remote.apple.GamesCategoryTileItem
+import com.ios27.appstore.data.remote.apple.GamesChartType
+import com.ios27.appstore.data.remote.apple.GamesCopySanitizer
+import com.ios27.appstore.data.remote.apple.GamesEditorialBrickItem
+import com.ios27.appstore.data.remote.apple.GamesHeroEditorialItem
+import com.ios27.appstore.data.remote.apple.GamesRawShelf
+import com.ios27.appstore.data.remote.apple.GamesRibbonPillItem
+import com.ios27.appstore.data.remote.apple.GamesShelfKind
+import com.ios27.appstore.data.remote.apple.GamesTabCrossMatchResolver
+import com.ios27.appstore.data.remote.apple.PlayAppSummary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
-
-internal data class GamesHeroRecord(
-    val app: AppInfo,
-    val eyebrow: String,
-    val headline: String,
-    val subtitle: String,
-    val artworkUrl: String,
-    val artworkBgColorArgb: Long? = null,
-    val isAppleEditorial: Boolean = true
-)
-
-internal data class GamesEventRecord(
-    val app: AppInfo,
-    val statusLabel: String,
-    val eventKind: String,
-    val eventTitle: String,
-    val eventSubtitle: String,
-    val artworkUrl: String,
-    val artworkBgColorArgb: Long? = null,
-    val isAppleEditorial: Boolean = true
-)
-
-internal data class GamesWave1Pools(
-    val whatWerePlaying: List<AppInfo> = emptyList(),
-    val greatGames: List<AppInfo> = emptyList(),
-    val basedOnRecentDownloads: List<AppInfo> = emptyList(),
-    val trendingGames: List<AppInfo> = emptyList(),
-    val topFreeGames: List<AppInfo> = emptyList()
-)
-
-internal data class GamesWave2Pools(
-    val arcadePicksForYou: List<AppInfo> = emptyList(),
-    val moreGamesYouMightLike: List<AppInfo> = emptyList(),
-    val blastsFromThePast: List<AppInfo> = emptyList(),
-    val bestOfWhatsHot: List<AppInfo> = emptyList(),
-    val bestGamesWithNewUpdates: List<AppInfo> = emptyList(),
-    val newGamesWeLove: List<AppInfo> = emptyList(),
-    val indieGamesWeLove: List<AppInfo> = emptyList()
-)
-
-internal data class GamesTabSnapshot(
-    val savedAtMs: Long = 0L,
-    val lastDaySeed: Long = 0L,
-    val shownHeroPkgs: List<String> = emptyList(),
-    val shownEventPkgs: List<String> = emptyList(),
-    val matchedEditorial: MatchedAppleEditorial = MatchedAppleEditorial(),
-    val heroEditorialCards: List<GamesHeroRecord> = emptyList(),
-    val whatWerePlaying: List<AppInfo> = emptyList(),
-    val greatGames: List<AppInfo> = emptyList(),
-    val basedOnRecentDownloads: List<AppInfo> = emptyList(),
-    val trendingGames: List<AppInfo> = emptyList(),
-    val arcadePicksForYou: List<AppInfo> = emptyList(),
-    val moreGamesYouMightLike: List<AppInfo> = emptyList(),
-    val topFreeGames: List<AppInfo> = emptyList(),
-    val blastsFromThePast: List<AppInfo> = emptyList(),
-    val eventsYouMightLike: List<GamesEventRecord> = emptyList(),
-    val bestOfWhatsHot: List<AppInfo> = emptyList(),
-    val bestGamesWithNewUpdates: List<AppInfo> = emptyList(),
-    val newGamesWeLove: List<AppInfo> = emptyList(),
-    val indieGamesWeLove: List<AppInfo> = emptyList(),
-    val updatesCount: Int = 0
-) {
-    fun hasPopulatedContent(): Boolean =
-        whatWerePlaying.isNotEmpty() || topFreeGames.isNotEmpty()
-}
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Coordinates live Apple Games editorial scraping/cross-matching, throttled Google Play
- * game shelf fetching (`Semaphore(3)`), strict cross-shelf deduplication, and atomic full-tab
- * disk caching (`games_tab_snapshot_v1.json`) for instant 0ms cold launch.
+ * In-memory lookup for dynamically resolved Apple Games editorial shelves so tapping
+ * a shelf header chevron (`>`) opens `ShelfScreen` with that exact shelf's resolved
+ * Android games without re-fetching.
+ */
+object GamesResolvedShelfCache {
+    const val FEED_PREFIX = "games_live:"
+
+    data class Entry(
+        val title: String,
+        val apps: List<AppInfo>
+    )
+
+    private val entries = ConcurrentHashMap<String, Entry>()
+
+    fun feedKeyFor(shelfId: String): String = "$FEED_PREFIX$shelfId"
+
+    fun put(shelfId: String, title: String, apps: List<AppInfo>) {
+        if (shelfId.isBlank() || apps.isEmpty()) return
+        entries[shelfId] = Entry(title = title, apps = apps)
+    }
+
+    fun getByFeedKey(feedKey: String): Entry? {
+        if (!feedKey.startsWith(FEED_PREFIX)) return null
+        val shelfId = feedKey.removePrefix(FEED_PREFIX)
+        return entries[shelfId]
+    }
+
+    fun clear() {
+        entries.clear()
+    }
+}
+
+enum class GamesShelfLoadState {
+    PENDING,
+    LOADING,
+    RESOLVED
+}
+
+data class GamesMatchedHeroRecord(
+    val id: String,
+    val caption: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String,
+    val bgColorArgb: Long?,
+    val textColorArgb: Long?,
+    val badgeText: String,
+    val pageUrl: String,
+    val app: AppInfo
+)
+
+data class GamesMatchedEventRecord(
+    val id: String,
+    val badge: String,
+    val formattedDate: String,
+    val title: String,
+    val subtitle: String,
+    val artworkUrl: String,
+    val bgColorArgb: Long?,
+    val pageUrl: String,
+    val app: AppInfo
+)
+
+data class GamesResolvedShelfRecord(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val contentType: String,
+    val kind: GamesShelfKind = GamesShelfKind.LOCKUPS,
+    val chartType: GamesChartType = GamesChartType.NONE,
+    val state: GamesShelfLoadState = GamesShelfLoadState.PENDING,
+    val apps: List<AppInfo> = emptyList(),
+    val events: List<GamesMatchedEventRecord> = emptyList(),
+    val bricks: List<GamesEditorialBrickItem> = emptyList(),
+    val breakout: GamesBreakoutItem? = null,
+    val categoryTiles: List<GamesCategoryTileItem> = emptyList()
+)
+
+data class GamesTabDiskSnapshot(
+    val storefront: String,
+    val langCode: String,
+    val ribbonPills: List<GamesRibbonPillItem> = emptyList(),
+    val heroes: List<GamesMatchedHeroRecord> = emptyList(),
+    val shelves: List<GamesResolvedShelfRecord> = emptyList(),
+    val savedAtMs: Long = System.currentTimeMillis()
+)
+
+/**
+ * Clean standalone repository for the rebuilt `Games` tab.
+ *
+ * Combines live Apple `Games` editorial structure ([AppleGamesTabSource]), dedicated
+ * Google Play cross-matching ([GamesTabCrossMatchResolver] -> `apple_games_crossmatch_v2.json`),
+ * real Google Play `top_free_games` / `top_paid_games` charts, and per-locale disk caching
+ * (`apple_games_tab_v2_${storefront}_${lang}.json`).
  */
 internal class GamesFeedRepository(
     context: Context,
     private val repository: AppRepository
 ) {
     private val appContext = context.applicationContext
-    private val appleSource = AppleGamesEditorialSource(appContext)
-    private val crossMatcher = GameCrossMatchResolver(appContext)
-    private val diskStore = GamesTabDiskStore(appContext.filesDir)
+    private val appleSource = AppleGamesTabSource()
+    private val crossMatcher = GamesTabCrossMatchResolver(appContext)
+    private val diskStore = GamesTabSnapshotStore(appContext.cacheDir)
 
-    fun loadDiskSnapshot(): GamesTabSnapshot? = diskStore.load()
+    fun loadDiskSnapshot(storefront: String, langCode: String): GamesTabDiskSnapshot? =
+        diskStore.load(storefront, langCode)
 
-    fun invalidateDiskSnapshot() {
-        diskStore.clear()
-    }
-
-    fun invalidateAllCaches() {
-        diskStore.clear()
-        crossMatcher.invalidateCache()
-        appleSource.invalidateCache()
-    }
-
-    suspend fun saveDiskSnapshot(snapshot: GamesTabSnapshot) {
+    suspend fun saveDiskSnapshot(snapshot: GamesTabDiskSnapshot) {
         withContext(Dispatchers.IO) {
             diskStore.save(snapshot)
         }
     }
 
-    suspend fun fetchRawAppleEditorial(forceRefresh: Boolean): AppleEditorialFeed =
-        withContext(Dispatchers.IO) {
-            try {
-                appleSource.fetchFeed(forceRefresh)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                AppleEditorialFeed()
-            }
-        }
+    fun invalidateAllCaches() {
+        diskStore.clearAll()
+        crossMatcher.invalidateCache()
+        GamesResolvedShelfCache.clear()
+    }
 
-    suspend fun crossMatchEditorial(
-        fetchedFeed: AppleEditorialFeed,
-        existingPool: List<AppInfo>
-    ): MatchedAppleEditorial = withContext(Dispatchers.IO) {
-        if (fetchedFeed.heroes.isEmpty() && fetchedFeed.events.isEmpty()) {
-            return@withContext MatchedAppleEditorial()
+    suspend fun fetchLiveApplePage(
+        storefront: String,
+        langCode: String
+    ): GamesApplePageData = withContext(Dispatchers.IO) {
+        try {
+            appleSource.fetchLiveGamesPage(storefront, langCode)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Log.w(TAG, "fetchLiveApplePage failed: ${t.message}")
+            GamesApplePageData(storefront = storefront, langCode = langCode)
         }
-        val playRepo = repository as? PlayAppRepository
-        val gamePool = existingPool
-            .asSequence()
-            .filter { isGameOnly(it) }
+    }
+
+    suspend fun fetchTopFreeGames(langCode: String): List<AppInfo> = withContext(Dispatchers.IO) {
+        val raw = try {
+            repository.browseFeed("top_free_games").apps
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+        raw.asSequence()
+            .filter { isGameOnly(it) && it.isFree && !it.iconUrl.isNullOrBlank() }
             .distinctBy { it.packageName }
+            .take(15)
+            .mapIndexed { idx, app ->
+                enrichDisplayFields(app.copy(chartRank = idx + 1), appleSubtitle = null, langCode = langCode)
+            }
             .toList()
-        crossMatcher.resolveAll(
-            feed = fetchedFeed,
-            existingPool = gamePool,
-            searchPlay = { query -> playRepo?.searchPlayGamesForCrossMatch(query).orEmpty() },
-            lookupPackage = { pkg -> playRepo?.getPlayGameForCrossMatch(pkg) }
-        )
     }
 
-    suspend fun fetchAndCrossMatchEditorial(
-        forceRefresh: Boolean,
-        existingPool: List<AppInfo>
-    ): Pair<AppleEditorialFeed, MatchedAppleEditorial> = withContext(Dispatchers.IO) {
-        val fetchedFeed = fetchRawAppleEditorial(forceRefresh)
-        val matched = crossMatchEditorial(fetchedFeed, existingPool)
-        fetchedFeed to matched
-    }
-
-    /**
-     * Fetches the 3 fast single-RPC Play game charts first so cold launches paint real
-     * shelves and fallback hero cards in ~1-2s without queueing behind 12-item hydration.
-     */
-    suspend fun fetchPrimaryFastPools(): GamesWave1Pools = withContext(Dispatchers.IO) {
-        coroutineScope {
-            val topFreeD = async { safeGameFeed("top_free_games") }
-            val greatD = async { safeGameFeed("top_grossing_games") }
-            val trendingD = async { safeGameFeed("movers_shakers_games") }
-
-            GamesWave1Pools(
-                greatGames = greatD.await(),
-                trendingGames = trendingD.await(),
-                topFreeGames = topFreeD.await()
-            )
+    suspend fun fetchTopPaidGames(langCode: String): List<AppInfo> = withContext(Dispatchers.IO) {
+        val raw = try {
+            repository.browseFeed("top_paid_games").apps
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
         }
-    }
-
-    /**
-     * Fetches the curated composite Wave 1 shelves (`what_were_playing`, `recent_downloads`)
-     * and merges them over [fastPools].
-     */
-    suspend fun fetchSecondaryWave1Pools(fastPools: GamesWave1Pools): GamesWave1Pools =
-        withContext(Dispatchers.IO) {
-            val gate = Semaphore(2)
-            coroutineScope {
-                val whatD = async { gate.withPermit { safeGameFeed("games_shelf:what_were_playing") } }
-                val recentD = async { gate.withPermit { safeGameFeed("games_shelf:recent_downloads") } }
-
-                fastPools.copy(
-                    whatWerePlaying = whatD.await().ifEmpty { fastPools.whatWerePlaying },
-                    basedOnRecentDownloads = recentD.await().ifEmpty { fastPools.basedOnRecentDownloads }
-                )
+        raw.asSequence()
+            .filter { isGameOnly(it) && !it.iconUrl.isNullOrBlank() }
+            .distinctBy { it.packageName }
+            .take(15)
+            .mapIndexed { idx, app ->
+                enrichDisplayFields(app.copy(chartRank = idx + 1), appleSubtitle = null, langCode = langCode)
             }
-        }
-
-    /**
-     * Fetches Wave 1 top-of-screen game shelves throttled to at most 3 concurrent
-     * `gplayapi` requests.
-     */
-    suspend fun fetchWave1(): GamesWave1Pools = withContext(Dispatchers.IO) {
-        val gate = Semaphore(MAX_CONCURRENT_PLAY_SHELVES)
-        coroutineScope {
-            val whatD = async { gate.withPermit { safeGameFeed("games_shelf:what_were_playing") } }
-            val topFreeD = async { gate.withPermit { safeGameFeed("top_free_games") } }
-            val greatD = async { gate.withPermit { safeGameFeed("top_grossing_games") } }
-            val recentD = async { gate.withPermit { safeGameFeed("games_shelf:recent_downloads") } }
-            val trendingD = async { gate.withPermit { safeGameFeed("movers_shakers_games") } }
-
-            GamesWave1Pools(
-                whatWerePlaying = whatD.await(),
-                greatGames = greatD.await(),
-                basedOnRecentDownloads = recentD.await(),
-                trendingGames = trendingD.await(),
-                topFreeGames = topFreeD.await()
-            )
-        }
-    }
-
-    /**
-     * Fetches Wave 2 lower-scroll game shelves throttled to at most 3 concurrent
-     * `gplayapi` requests.
-     */
-    suspend fun fetchWave2(): GamesWave2Pools = withContext(Dispatchers.IO) {
-        val gate = Semaphore(MAX_CONCURRENT_PLAY_SHELVES)
-        val playRepo = repository as? PlayAppRepository
-        coroutineScope {
-            val arcadeStreamD = async { gate.withPermit { safeGameFeed("arcade") } }
-            val arcadeCuratedD = async {
-                if (playRepo != null) {
-                    gate.withPermit {
-                        runCatching { playRepo.fetchMetadataBatch(ARCADE_STYLE_PACKAGES).values.toList() }
-                            .getOrDefault(emptyList())
-                            .filter { isGeneralArcadeEligible(it) && !it.iconUrl.isNullOrBlank() }
-                    }
-                } else {
-                    emptyList()
-                }
-            }
-            val moreD = async { gate.withPermit { safeGameFeed("games_shelf:more_you_might_like") } }
-            val blastsD = async { gate.withPermit { safeGameFeed("games_shelf:blasts_from_the_past") } }
-            val hotD = async { gate.withPermit { safeGameFeed("games_shelf:best_of_whats_hot") } }
-            val updatesD = async { gate.withPermit { safeGameFeed("games_shelf:new_updates") } }
-            val newLoveD = async { gate.withPermit { safeGameFeed("games_shelf:new_games_we_love") } }
-            val indieD = async { gate.withPermit { safeGameFeed("games_shelf:indie_games_we_love") } }
-
-            val curatedArcade = arcadeCuratedD.await()
-            val streamArcade = arcadeStreamD.await()
-            val indieList = indieD.await()
-            val combinedArcade = deduplicateFranchiseVariants(
-                (curatedArcade + indieList.take(4) + streamArcade).distinctBy { it.packageName }
-            )
-
-            GamesWave2Pools(
-                arcadePicksForYou = combinedArcade,
-                moreGamesYouMightLike = moreD.await(),
-                blastsFromThePast = blastsD.await(),
-                bestOfWhatsHot = hotD.await(),
-                bestGamesWithNewUpdates = updatesD.await(),
-                newGamesWeLove = newLoveD.await(),
-                indieGamesWeLove = indieList
-            )
-        }
+            .toList()
     }
 
     suspend fun fetchAvailableUpdatesCount(): Int = withContext(Dispatchers.IO) {
         runCatching { repository.getAvailableUpdates().size }.getOrDefault(0)
     }
 
-    private suspend fun safeGameFeed(feedKey: String): List<AppInfo> {
-        val raw = runCatching { repository.browseFeed(feedKey).apps }.getOrDefault(emptyList())
-        return withContext(Dispatchers.Default) {
-            deduplicateFranchiseVariants(
-                raw.filter { isGeneralArcadeEligible(it) && !it.iconUrl.isNullOrBlank() }
-                    .distinctBy { it.packageName }
-            )
+    /**
+     * Resolves Hero Carousel items allowing non-game apps (e.g. `TikTok` for `The Game Awards 2026`)
+     * via `searchPlayAnyForCrossMatch` / `getPlayAnyForCrossMatch`, preserving Apple's exact order
+     * and editorial title/subtitle.
+     */
+    suspend fun resolveHeroBatch(
+        rawHeroes: List<GamesHeroEditorialItem>,
+        existingPool: List<AppInfo>,
+        langCode: String
+    ): List<GamesMatchedHeroRecord> = withContext(Dispatchers.IO) {
+        if (rawHeroes.isEmpty()) return@withContext emptyList()
+        val playRepo = repository as? PlayAppRepository
+        val resolved = coroutineScope {
+            rawHeroes.map { hero ->
+                async {
+                    val lockup = hero.lockup ?: GamesAppleLockup(
+                        adamId = hero.adamId,
+                        bundleId = "",
+                        title = hero.title,
+                        subtitle = hero.subtitle,
+                        developerName = "",
+                        rating = 0f,
+                        iconUrl = ""
+                    )
+                    val matchedApp = crossMatcher.resolveSingle(
+                        lockup = lockup,
+                        existingPool = existingPool,
+                        searchPlay = { q -> playRepo?.searchPlayAnyForCrossMatch(q).orEmpty() },
+                        lookupPackage = { pkg -> playRepo?.getPlayAnyForCrossMatch(pkg) },
+                        allowNonGame = true
+                    ) ?: return@async null
+
+                    val enrichedApp = enrichDisplayFields(
+                        app = matchedApp,
+                        appleSubtitle = hero.lockup?.subtitle,
+                        langCode = langCode
+                    )
+
+                    GamesMatchedHeroRecord(
+                        id = hero.id,
+                        caption = hero.caption,
+                        title = hero.title,
+                        subtitle = hero.subtitle,
+                        artworkUrl = hero.artworkUrl,
+                        bgColorArgb = hero.bgColorArgb,
+                        textColorArgb = hero.textColorArgb,
+                        badgeText = hero.badgeText,
+                        pageUrl = hero.pageUrl,
+                        app = enrichedApp
+                    )
+                }
+            }.awaitAll()
         }
+        resolved.filterNotNull().distinctBy { it.app.packageName }
+    }
+
+    suspend fun resolveLockupBatch(
+        lockups: List<GamesAppleLockup>,
+        existingPool: List<AppInfo>,
+        langCode: String,
+        maxItems: Int = 15
+    ): List<AppInfo> = withContext(Dispatchers.IO) {
+        if (lockups.isEmpty()) return@withContext emptyList()
+        val playRepo = repository as? PlayAppRepository
+        val resolvedPairs = coroutineScope {
+            lockups.take(maxItems + 4).map { lockup ->
+                async {
+                    val matched = crossMatcher.resolveSingle(
+                        lockup = lockup,
+                        existingPool = existingPool,
+                        searchPlay = { q -> playRepo?.searchPlayGamesForCrossMatch(q).orEmpty() },
+                        lookupPackage = { pkg ->
+                            playRepo?.getPlayGameForCrossMatch(pkg) ?: playRepo?.getPlayAnyForCrossMatch(pkg)
+                        },
+                        allowNonGame = false
+                    ) ?: return@async null
+                    enrichDisplayFields(matched, appleSubtitle = lockup.subtitle, langCode = langCode)
+                }
+            }.awaitAll()
+        }
+        resolvedPairs
+            .asSequence()
+            .filterNotNull()
+            .distinctBy { it.packageName }
+            .take(maxItems)
+            .toList()
+    }
+
+    suspend fun resolveEventShelf(
+        rawEvents: List<GamesAppEventItem>,
+        existingPool: List<AppInfo>,
+        langCode: String
+    ): List<GamesMatchedEventRecord> = withContext(Dispatchers.IO) {
+        if (rawEvents.isEmpty()) return@withContext emptyList()
+        val playRepo = repository as? PlayAppRepository
+        val resolved = coroutineScope {
+            rawEvents.take(12).map { ev ->
+                async {
+                    val matchedApp = crossMatcher.resolveSingle(
+                        lockup = ev.lockup,
+                        existingPool = existingPool,
+                        searchPlay = { q -> playRepo?.searchPlayGamesForCrossMatch(q).orEmpty() },
+                        lookupPackage = { pkg -> playRepo?.getPlayGameForCrossMatch(pkg) },
+                        allowNonGame = false
+                    ) ?: return@async null
+
+                    GamesMatchedEventRecord(
+                        id = ev.id,
+                        badge = ev.badge,
+                        formattedDate = ev.formattedDate,
+                        title = ev.title,
+                        subtitle = ev.subtitle,
+                        artworkUrl = ev.artworkUrl,
+                        bgColorArgb = ev.bgColorArgb,
+                        pageUrl = ev.pageUrl,
+                        app = enrichDisplayFields(matchedApp, appleSubtitle = ev.lockup.subtitle, langCode = langCode)
+                    )
+                }
+            }.awaitAll()
+        }
+        resolved.filterNotNull().distinctBy { it.app.packageName }
+    }
+
+    private fun enrichDisplayFields(
+        app: AppInfo,
+        appleSubtitle: String?,
+        langCode: String
+    ): AppInfo {
+        val cleanSubtitle = GamesCopySanitizer.resolveDisplaySubtitle(
+            appleSubtitle = appleSubtitle,
+            playSubtitle = app.summary,
+            playCategory = app.category,
+            appLang = langCode
+        )
+        // Preserve dual/sale formattedPrice completely untouched
+        return app.copy(summary = cleanSubtitle)
     }
 
     companion object {
-        private const val MAX_CONCURRENT_PLAY_SHELVES = 3
-
-        private val ARCADE_STYLE_PACKAGES = listOf(
-            "com.poncle.vampiresurvivors",
-            "com.noodlecake.altosodyssey",
-            "com.Playdigious.DeadCells.Mobile",
-            "com.chucklefish.stardewvalley",
-            "com.ustwo.monumentvalley2",
-            "nz.co.codepoint.minimetro",
-            "com.playstack.balatro.android",
-            "com.Ironhidegames.android.kingdomrush",
-            "com.devolverdigital.reigns",
-            "com.bscotch.crashlands",
-            "com.playdead.limbo.full",
-            "com.frogmind.badland",
-            "midjiwan.ao.aok",
-            "com.tgc.sky.android"
-        )
+        private const val TAG = "GamesFeedRepository"
     }
 }
 
 /**
- * Pure off-main curator enforcing Hero Pool Guarantee (4-6 crisp cards), 6-10+ Event cards,
- * daily + pull-to-refresh rotation, strict adjacent & global cross-shelf deduplication,
- * franchise deduplication, paid+free interleaving, and 15+ ranked Top Free Games.
+ * Atomic per-locale disk snapshot store (`apple_games_tab_v2_${storefront}_${lang}.json`)
+ * persisting ribbon pills, heroes, resolved lockup/chart/event shelves, and all 5 visual
+ * editorial/category shelves (`Awards`, `Indies`, `Breakout`, `Franchises`, `Browse Categories`).
  */
-internal object GamesFeedCurator {
+private class GamesTabSnapshotStore(private val cacheDir: File) {
+    private val ioMutex = Mutex()
 
-    internal data class EditorialRotationResult(
-        val rotatedEditorial: MatchedAppleEditorial,
-        val nextShownHeroPkgs: List<String>,
-        val nextShownEventPkgs: List<String>
-    )
-
-    fun mergeMatchedPools(
-        fresh: MatchedAppleEditorial,
-        existing: MatchedAppleEditorial
-    ): MatchedAppleEditorial {
-        val mergedHeroes = (fresh.heroes + existing.heroes)
-            .filter { it.apple.artworkUrl.isNotBlank() && isGameOnly(it.playApp) }
-            .distinctBy { it.playApp.packageName }
-
-        val mergedEvents = ArrayList<MatchedAppleEvent>()
-        val eventIndexByPkg = HashMap<String, Int>()
-        for (item in (fresh.events + existing.events)) {
-            if (item.apple.artworkUrl.isBlank() || !isGameOnly(item.playApp)) continue
-            val pkg = item.playApp.packageName
-            val prevIdx = eventIndexByPkg[pkg]
-            if (prevIdx == null) {
-                eventIndexByPkg[pkg] = mergedEvents.size
-                mergedEvents += item
-            } else {
-                val prevHappening = mergedEvents[prevIdx].apple.statusEyebrow.contains("HAPPENING", ignoreCase = true)
-                val nextHappening = item.apple.statusEyebrow.contains("HAPPENING", ignoreCase = true)
-                if (!prevHappening && nextHappening) {
-                    mergedEvents[prevIdx] = item
-                }
-            }
-        }
-        return MatchedAppleEditorial(heroes = mergedHeroes, events = mergedEvents)
+    private fun fileFor(storefront: String, langCode: String): File {
+        val sf = storefront.lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "")
+        val lg = langCode.lowercase(Locale.US).replace(Regex("[^a-z0-9_-]"), "")
+        return File(cacheDir, "apple_games_tab_v6_${sf}_${lg}.json")
     }
 
-    fun rotateAppleEditorialPool(
-        pool: MatchedAppleEditorial,
-        daySeed: Long,
-        forceRotateUnshown: Boolean,
-        previousShownHeroPkgs: List<String>,
-        previousShownEventPkgs: List<String>
-    ): EditorialRotationResult {
-        val dailyHeroes = pool.heroes
-            .filter { it.apple.artworkUrl.isNotBlank() && isGameOnly(it.playApp) }
-            .distinctBy { it.playApp.packageName }
-            .rotateByDay(daySeed)
-        val dailyEvents = pool.events
-            .filter { it.apple.artworkUrl.isNotBlank() && isGameOnly(it.playApp) }
-            .distinctBy { it.playApp.packageName }
-            .rotateByDay(daySeed * 3L + 1L)
+    fun load(storefront: String, langCode: String): GamesTabDiskSnapshot? = runCatching {
+        val file = fileFor(storefront, langCode)
+        if (!file.exists()) return null
+        val root = JsonParser.parseString(file.readText()).asJsonObject
+        val savedAt = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        if (System.currentTimeMillis() - savedAt > SNAPSHOT_TTL_MS) return null
 
-        if (dailyHeroes.isEmpty() && dailyEvents.isEmpty()) {
-            return EditorialRotationResult(
-                rotatedEditorial = MatchedAppleEditorial(),
-                nextShownHeroPkgs = emptyList(),
-                nextShownEventPkgs = emptyList()
+        val pills = ArrayList<GamesRibbonPillItem>()
+        root.getAsJsonArray("ribbonPills")?.forEach { el ->
+            val o = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val title = o.str("title")
+            if (title.isBlank()) return@forEach
+            pills += GamesRibbonPillItem(
+                id = o.str("id").ifBlank { title.lowercase(Locale.ROOT) },
+                title = title,
+                iconUrl = o.str("iconUrl"),
+                pageUrl = o.str("pageUrl"),
+                categoryId = o.str("categoryId")
             )
         }
 
-        val heroBatchTarget = 6
-        val (orderedHeroes, nextHeroHistory) = if (forceRotateUnshown && dailyHeroes.size > 1) {
-            val prevSet = previousShownHeroPkgs.toSet()
-            val lastBatch = previousShownHeroPkgs.takeLast(heroBatchTarget).toSet()
-            val unshown = dailyHeroes.filter { it.playApp.packageName !in prevSet }
-            val ordered = if (unshown.size >= minOf(4, dailyHeroes.size)) {
-                unshown + dailyHeroes.filter { it.playApp.packageName in prevSet }
-            } else {
-                val notLastBatch = dailyHeroes.filter { it.playApp.packageName !in lastBatch }
-                (unshown + notLastBatch + dailyHeroes.filter { it.playApp.packageName in lastBatch })
-                    .distinctBy { it.playApp.packageName }
-            }
-            val batchPkgs = ordered.take(heroBatchTarget).map { it.playApp.packageName }
-            val resetHistory = unshown.size < minOf(4, dailyHeroes.size)
-            val updatedHistory = if (resetHistory) {
-                batchPkgs
-            } else {
-                (previousShownHeroPkgs + batchPkgs).distinct().takeLast(24)
-            }
-            ordered to updatedHistory
-        } else {
-            val ordered = if (previousShownHeroPkgs.isNotEmpty()) {
-                val lastBatch = previousShownHeroPkgs.takeLast(heroBatchTarget)
-                val byPkg = dailyHeroes.associateBy { it.playApp.packageName }
-                val pinned = lastBatch.mapNotNull { byPkg[it] }
-                val pinnedSet = pinned.mapTo(HashSet()) { it.playApp.packageName }
-                pinned + dailyHeroes.filterNot { it.playApp.packageName in pinnedSet }
-            } else {
-                dailyHeroes
-            }
-            val initialHistory = previousShownHeroPkgs.ifEmpty {
-                ordered.take(heroBatchTarget).map { it.playApp.packageName }
-            }
-            ordered to initialHistory
-        }
-
-        val leadingHeroPkgs = orderedHeroes.take(heroBatchTarget).mapTo(HashSet()) { it.playApp.packageName }
-        val nonHeroEvents = dailyEvents.filterNot { it.playApp.packageName in leadingHeroPkgs }
-
-        val eventBatchTarget = 10
-        val (orderedEvents, nextEventHistory) = if (forceRotateUnshown && nonHeroEvents.size > 1) {
-            val (happeningPool, otherPool) = nonHeroEvents.partition {
-                it.apple.statusEyebrow.contains("HAPPENING NOW", ignoreCase = true)
-            }
-            val rotatedHappening = prioritizeUnshownBucket(happeningPool, previousShownEventPkgs, 5) { it.playApp.packageName }
-            val rotatedOther = prioritizeUnshownBucket(otherPool, previousShownEventPkgs, 5) { it.playApp.packageName }
-            val combined = (rotatedHappening + rotatedOther).distinctBy { it.playApp.packageName }
-            val batchPkgs = combined.take(eventBatchTarget).map { it.playApp.packageName }
-            val prevSet = previousShownEventPkgs.toSet()
-            val remainingUnshown = nonHeroEvents.count { it.playApp.packageName !in prevSet }
-            val updatedHistory = if (remainingUnshown < minOf(6, nonHeroEvents.size)) {
-                batchPkgs
-            } else {
-                (previousShownEventPkgs + batchPkgs).distinct().takeLast(32)
-            }
-            combined to updatedHistory
-        } else {
-            val (happeningPool, otherPool) = nonHeroEvents.partition {
-                it.apple.statusEyebrow.contains("HAPPENING NOW", ignoreCase = true)
-            }
-            val combined = (happeningPool + otherPool).distinctBy { it.playApp.packageName }
-            val initialHistory = previousShownEventPkgs.ifEmpty {
-                combined.take(eventBatchTarget).map { it.playApp.packageName }
-            }
-            combined to initialHistory
-        }
-
-        return EditorialRotationResult(
-            rotatedEditorial = MatchedAppleEditorial(
-                heroes = orderedHeroes,
-                events = orderedEvents
-            ),
-            nextShownHeroPkgs = nextHeroHistory,
-            nextShownEventPkgs = nextEventHistory
-        )
-    }
-
-    fun curateSnapshot(
-        w1: GamesWave1Pools,
-        w2: GamesWave2Pools,
-        localCatalog: List<AppInfo>,
-        activeEditorial: MatchedAppleEditorial,
-        matchedPool: MatchedAppleEditorial,
-        shownHeroPkgs: List<String>,
-        shownEventPkgs: List<String>,
-        updatesCount: Int,
-        daySeed: Long
-    ): GamesTabSnapshot {
-        val localGames = deduplicateFranchiseVariants(
-            localCatalog.filter { isGeneralArcadeEligible(it) && !it.iconUrl.isNullOrBlank() }
-                .sortedByDescending { showcasePopularityScore(it) }
-        )
-
-        val fallbackPool = deduplicateFranchiseVariants(
-            (w1.whatWerePlaying + w1.greatGames + w1.topFreeGames + w1.trendingGames +
-                w1.basedOnRecentDownloads + w2.moreGamesYouMightLike + w2.bestOfWhatsHot +
-                w2.newGamesWeLove + w2.indieGamesWeLove + w2.arcadePicksForYou +
-                w2.bestGamesWithNewUpdates + w2.blastsFromThePast + localGames)
-                .filter { isGeneralArcadeEligible(it) && !it.iconUrl.isNullOrBlank() }
-                .distinctBy { it.packageName }
-        )
-
-        // 1. Hero Editorial Carousel (target 4-6 crisp full-bleed cards; Hero Pool Guarantee)
-        val heroes = ArrayList<GamesHeroRecord>(6)
-        val heroPkgs = HashSet<String>()
-        val heroFranchises = HashSet<String>()
-
-        for (matched in activeEditorial.heroes) {
-            if (heroes.size >= 6) break
-            val art = matched.apple.artworkUrl.trim()
-            if (art.isBlank() || !isGameOnly(matched.playApp)) continue
-            if (!heroPkgs.add(matched.playApp.packageName)) continue
-            heroFranchises += canonicalFranchiseKey(matched.playApp.name)
-            heroes += GamesHeroRecord(
-                app = matched.playApp,
-                eyebrow = matched.apple.eyebrow.trim().ifBlank { "FEATURED" },
-                headline = matched.apple.headline.trim().ifBlank { cleanDisplayName(matched.playApp.name) },
-                subtitle = matched.apple.subtitle.trim().ifBlank { formatGameGenreLabel(matched.playApp.category) },
-                artworkUrl = art,
-                artworkBgColorArgb = matched.apple.artworkBgColorArgb,
-                isAppleEditorial = true
+        val heroes = ArrayList<GamesMatchedHeroRecord>()
+        root.getAsJsonArray("heroes")?.forEach { el ->
+            val o = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val app = o.getAsJsonObject("app")?.let(PlayAppSummary::fromJson)?.toAppInfo() ?: return@forEach
+            heroes += GamesMatchedHeroRecord(
+                id = o.str("id"),
+                caption = o.str("caption"),
+                title = o.str("title"),
+                subtitle = o.str("subtitle"),
+                artworkUrl = o.str("artworkUrl"),
+                bgColorArgb = o.nullableLong("bgColorArgb"),
+                textColorArgb = o.nullableLong("textColorArgb"),
+                badgeText = o.str("badgeText"),
+                pageUrl = o.str("pageUrl"),
+                app = app
             )
         }
 
-        // Hero Pool Guarantee: if fewer than 4 Android-matched Hero cards remain, promote extra unused
-        // Android-matched Apple Game Event artworks into Hero cards before any Play fallback.
-        if (heroes.size < 4) {
-            val allEventCandidates = (activeEditorial.events + matchedPool.events)
-                .distinctBy { it.playApp.packageName }
-            for (event in allEventCandidates) {
-                if (heroes.size >= 4) break
-                val art = event.apple.artworkUrl.trim()
-                if (art.isBlank() || !isGameOnly(event.playApp)) continue
-                if (!heroPkgs.add(event.playApp.packageName)) continue
-                heroFranchises += canonicalFranchiseKey(event.playApp.name)
-                heroes += GamesHeroRecord(
-                    app = event.playApp,
-                    eyebrow = event.apple.statusEyebrow.trim().ifBlank { event.apple.badge.trim() }.ifBlank { "HAPPENING NOW" },
-                    headline = event.apple.title.trim().ifBlank { cleanDisplayName(event.playApp.name) },
-                    subtitle = event.apple.subtitle.trim().ifBlank { formatGameGenreLabel(event.playApp.category) },
-                    artworkUrl = art,
-                    artworkBgColorArgb = event.apple.artworkBgColorArgb,
-                    isAppleEditorial = true
+        val shelves = ArrayList<GamesResolvedShelfRecord>()
+        root.getAsJsonArray("shelves")?.forEach { el ->
+            val o = el.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+            val id = o.str("id")
+            if (id.isBlank()) return@forEach
+            val kind = runCatching { GamesShelfKind.valueOf(o.str("kind")) }
+                .getOrDefault(GamesShelfKind.LOCKUPS)
+            val chartType = runCatching { GamesChartType.valueOf(o.str("chartType")) }
+                .getOrDefault(GamesChartType.NONE)
+
+            val apps = ArrayList<AppInfo>()
+            o.getAsJsonArray("apps")?.forEach { aEl ->
+                aEl.takeIf { it.isJsonObject }?.asJsonObject
+                    ?.let(PlayAppSummary::fromJson)
+                    ?.toAppInfo()
+                    ?.let { apps += it }
+            }
+
+            val events = ArrayList<GamesMatchedEventRecord>()
+            o.getAsJsonArray("events")?.forEach { eEl ->
+                val eo = eEl.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                val app = eo.getAsJsonObject("app")?.let(PlayAppSummary::fromJson)?.toAppInfo()
+                    ?: return@forEach
+                events += GamesMatchedEventRecord(
+                    id = eo.str("id"),
+                    badge = eo.str("badge"),
+                    formattedDate = eo.str("formattedDate"),
+                    title = eo.str("title"),
+                    subtitle = eo.str("subtitle"),
+                    artworkUrl = eo.str("artworkUrl"),
+                    bgColorArgb = eo.nullableLong("bgColorArgb"),
+                    pageUrl = eo.str("pageUrl"),
+                    app = app
+                )
+            }
+
+            val bricks = ArrayList<GamesEditorialBrickItem>()
+            o.getAsJsonArray("bricks")?.forEach { bEl ->
+                val bo = bEl.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                bricks += GamesEditorialBrickItem(
+                    id = bo.str("id"),
+                    title = bo.str("title"),
+                    subtitle = bo.str("subtitle"),
+                    artworkUrl = bo.str("artworkUrl"),
+                    bgColorArgb = bo.nullableLong("bgColorArgb"),
+                    pageUrl = bo.str("pageUrl")
+                )
+            }
+
+            val breakout = o.getAsJsonObject("breakout")?.let { br ->
+                GamesBreakoutItem(
+                    id = br.str("id"),
+                    eyebrow = br.str("eyebrow"),
+                    title = br.str("title"),
+                    subtitle = br.str("subtitle"),
+                    artworkUrl = br.str("artworkUrl"),
+                    videoUrl = br.str("videoUrl"),
+                    bgColorArgb = br.nullableLong("bgColorArgb"),
+                    pageUrl = br.str("pageUrl")
+                )
+            }
+
+            val categoryTiles = ArrayList<GamesCategoryTileItem>()
+            o.getAsJsonArray("categoryTiles")?.forEach { cEl ->
+                val co = cEl.takeIf { it.isJsonObject }?.asJsonObject ?: return@forEach
+                categoryTiles += GamesCategoryTileItem(
+                    id = co.str("id"),
+                    title = co.str("title"),
+                    artworkUrl = co.str("artworkUrl"),
+                    bgColorArgb = co.nullableLong("bgColorArgb"),
+                    pageUrl = co.str("pageUrl"),
+                    categoryId = co.str("categoryId")
+                )
+            }
+
+            val hasData = apps.isNotEmpty() || events.isNotEmpty() || bricks.isNotEmpty() ||
+                breakout != null || categoryTiles.isNotEmpty()
+            if (hasData) {
+                shelves += GamesResolvedShelfRecord(
+                    id = id,
+                    title = o.str("title"),
+                    subtitle = o.str("subtitle"),
+                    contentType = o.str("contentType"),
+                    kind = kind,
+                    chartType = chartType,
+                    state = GamesShelfLoadState.RESOLVED,
+                    apps = apps,
+                    events = events,
+                    bricks = bricks,
+                    breakout = breakout,
+                    categoryTiles = categoryTiles
                 )
             }
         }
 
-        // Offline/no-Apple fallback: promote only Play games with verified non-icon featureGraphicUrl
-        if (heroes.size < 4) {
-            val playHeroCandidates = fallbackPool
-                .filter { hasFeatureGraphic(it) && it.packageName !in heroPkgs }
-                .sortedByDescending { showcasePopularityScore(it) }
-                .rotateByDay(daySeed % 4L)
-            for (app in playHeroCandidates) {
-                if (heroes.size >= 4) break
-                val art = app.featureGraphicUrl?.trim()?.takeIf { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
-                    ?: continue
-                if (!heroPkgs.add(app.packageName)) continue
-                heroFranchises += canonicalFranchiseKey(app.name)
-                heroes += GamesHeroRecord(
-                    app = app,
-                    eyebrow = if (app.changelog.isNotBlank()) "NEW UPDATE" else "FEATURED GAME",
-                    headline = cleanDisplayName(app.name),
-                    subtitle = app.summary.takeIf { it.length in 8..44 } ?: formatGameGenreLabel(app.category),
-                    artworkUrl = art,
-                    artworkBgColorArgb = null,
-                    isAppleEditorial = false
-                )
-            }
-        }
-
-        // Fast Play screenshot fallback so Phase 1 paints rich hero cards even before Apple/detail graphics land.
-        if (heroes.size < 4) {
-            val screenshotHeroCandidates = fallbackPool
-                .filter { app ->
-                    app.packageName !in heroPkgs &&
-                        app.screenshots.any { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
-                }
-                .sortedByDescending { showcasePopularityScore(it) }
-                .rotateByDay(daySeed % 4L)
-            for (app in screenshotHeroCandidates) {
-                if (heroes.size >= 4) break
-                val rawShot = app.screenshots.firstOrNull { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
-                    ?: continue
-                val art = upgradePlayImageUrl(rawShot, 1080)
-                if (!heroPkgs.add(app.packageName)) continue
-                heroFranchises += canonicalFranchiseKey(app.name)
-                heroes += GamesHeroRecord(
-                    app = app,
-                    eyebrow = if (app.changelog.isNotBlank()) "NEW UPDATE" else "FEATURED GAME",
-                    headline = cleanDisplayName(app.name),
-                    subtitle = app.summary.takeIf { it.length in 8..44 } ?: formatGameGenreLabel(app.category),
-                    artworkUrl = art,
-                    artworkBgColorArgb = null,
-                    isAppleEditorial = false
-                )
-            }
-        }
-
-        // 2. Events You Might Like (target 6-10+, excluding games already shown in Hero carousel)
-        val events = ArrayList<GamesEventRecord>(10)
-        val eventPkgs = HashSet<String>()
-        val eventSources = (activeEditorial.events + matchedPool.events).distinctBy { it.playApp.packageName }
-        for (matched in eventSources) {
-            if (events.size >= 10) break
-            val art = matched.apple.artworkUrl.trim()
-            if (art.isBlank() || !isGameOnly(matched.playApp)) continue
-            if (matched.playApp.packageName in heroPkgs) continue
-            if (!eventPkgs.add(matched.playApp.packageName)) continue
-            val kind = matched.apple.badge.trim().ifBlank { "SPECIAL EVENT" }
-            val rawStatus = matched.apple.statusEyebrow.trim().ifBlank { "HAPPENING NOW" }
-            val status = if (rawStatus.equals(kind, ignoreCase = true)) "HAPPENING NOW" else rawStatus
-            events += GamesEventRecord(
-                app = matched.playApp,
-                statusLabel = status,
-                eventKind = kind,
-                eventTitle = matched.apple.title.trim().ifBlank { cleanDisplayName(matched.playApp.name) },
-                eventSubtitle = matched.apple.subtitle.trim().ifBlank { formatGameGenreLabel(matched.playApp.category) },
-                artworkUrl = art,
-                artworkBgColorArgb = matched.apple.artworkBgColorArgb,
-                isAppleEditorial = true
-            )
-        }
-
-        if (events.size < 6) {
-            val fallbackEventPool = (w2.bestGamesWithNewUpdates + w2.bestOfWhatsHot + fallbackPool)
-                .filter { hasFeatureGraphic(it) && it.packageName !in heroPkgs && it.packageName !in eventPkgs }
-                .distinctBy { it.packageName }
-            for (app in fallbackEventPool) {
-                if (events.size >= 6) break
-                val art = app.featureGraphicUrl?.trim()?.takeIf { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
-                    ?: continue
-                if (!eventPkgs.add(app.packageName)) continue
-                events += GamesEventRecord(
-                    app = app,
-                    statusLabel = if (app.changelog.isNotBlank()) "NOW AVAILABLE" else "HAPPENING NOW",
-                    eventKind = if (app.changelog.isNotBlank()) "MAJOR UPDATE" else "SPECIAL EVENT",
-                    eventTitle = cleanDisplayName(app.name),
-                    eventSubtitle = app.summary.takeIf { it.length in 8..48 } ?: formatGameGenreLabel(app.category),
-                    artworkUrl = art,
-                    artworkBgColorArgb = null,
-                    isAppleEditorial = false
-                )
-            }
-        }
-
-        // Fast Play screenshot fallback so Phase 1 paints rich hero cards even before Apple/detail graphics land.
-        if (heroes.size < 4) {
-            val screenshotHeroCandidates = fallbackPool
-                .filter { app ->
-                    app.packageName !in heroPkgs &&
-                        app.screenshots.any { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
-                }
-                .sortedByDescending { showcasePopularityScore(it) }
-                .rotateByDay(daySeed % 4L)
-            for (app in screenshotHeroCandidates) {
-                if (heroes.size >= 4) break
-                val rawShot = app.screenshots.firstOrNull { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
-                    ?: continue
-                val art = upgradePlayImageUrl(rawShot, 1080)
-                if (!heroPkgs.add(app.packageName)) continue
-                heroFranchises += canonicalFranchiseKey(app.name)
-                heroes += GamesHeroRecord(
-                    app = app,
-                    eyebrow = if (app.changelog.isNotBlank()) "NEW UPDATE" else "FEATURED GAME",
-                    headline = cleanDisplayName(app.name),
-                    subtitle = app.summary.takeIf { it.length in 8..44 } ?: formatGameGenreLabel(app.category),
-                    artworkUrl = art,
-                    artworkBgColorArgb = null,
-                    isAppleEditorial = false
-                )
-            }
-        }
-
-        // 3. Deduplicated 12 Game Shelves (9-12 per shelf, 15+ ranked Top Free Games)
-        val shelfHistory = ArrayDeque<Set<String>>(3)
-        val globalUsedCount = HashMap<String, Int>()
-
-        fun commitShelf(apps: List<AppInfo>): List<AppInfo> {
-            val clean = apps.distinctBy { it.packageName }
-            if (shelfHistory.size >= 2) shelfHistory.removeFirst()
-            shelfHistory.addLast(clean.mapTo(HashSet()) { it.packageName })
-            clean.forEach { app ->
-                globalUsedCount[app.packageName] = (globalUsedCount[app.packageName] ?: 0) + 1
-            }
-            return clean
-        }
-
-        fun pickShelf(
-            primary: List<AppInfo>,
-            secondary: List<AppInfo> = emptyList(),
-            count: Int = 12,
-            minCount: Int = 9,
-            preferCuratedOrder: Boolean = false,
-            allowPaidMix: Boolean = false,
-            excludedPackages: Set<String> = emptySet(),
-            filter: (AppInfo) -> Boolean = { isGeneralArcadeEligible(it) && !it.iconUrl.isNullOrBlank() }
-        ): List<AppInfo> {
-            val adjacentBlocked = HashSet<String>()
-            shelfHistory.forEach { adjacentBlocked.addAll(it) }
-
-            val merged = deduplicateFranchiseVariants(
-                (primary + secondary + fallbackPool)
-                    .filter(filter)
-                    .distinctBy { it.packageName }
-            )
-            val eligible = if (excludedPackages.isEmpty()) merged else merged.filterNot { it.packageName in excludedPackages }
-
-            val tier1 = eligible.filter { it.packageName !in adjacentBlocked && (globalUsedCount[it.packageName] ?: 0) == 0 }
-            val tier2 = eligible.filter { it.packageName !in adjacentBlocked && (globalUsedCount[it.packageName] ?: 0) > 0 }
-            val notAdjacent = eligible.filter { it.packageName !in adjacentBlocked }
-
-            val selected = ArrayList<AppInfo>(count)
-            val pickedPkgs = HashSet<String>()
-            fun addFrom(source: List<AppInfo>, limit: Int = count) {
-                for (app in source) {
-                    if (selected.size >= limit) break
-                    if (pickedPkgs.add(app.packageName)) selected += app
-                }
-            }
-
-            if (preferCuratedOrder) {
-                addFrom(notAdjacent, count)
-            } else {
-                addFrom(tier1, count)
-                if (selected.size < minCount) addFrom(tier2, count)
-            }
-            if (selected.size < minCount) addFrom(eligible, count)
-            if (selected.size < minCount && excludedPackages.isNotEmpty()) {
-                addFrom(merged.filter { it.packageName !in adjacentBlocked }, minCount)
-                if (selected.size < minCount) addFrom(merged, minCount)
-            }
-
-            val ordered = if (allowPaidMix) {
-                val paid = selected.filter { !it.isFree && !it.formattedPrice.isNullOrBlank() }
-                val free = selected.filterNot { !it.isFree && !it.formattedPrice.isNullOrBlank() }
-                val mixed = ArrayList<AppInfo>(selected.size)
-                var pi = 0
-                var fi = 0
-                while (pi < paid.size || fi < free.size) {
-                    if (fi < free.size) mixed += free[fi++]
-                    if (pi < paid.size) mixed += paid[pi++]
-                    if (fi < free.size) mixed += free[fi++]
-                }
-                mixed
-            } else {
-                selected
-            }
-            return commitShelf(ordered)
-        }
-
-        val whatWerePlaying = pickShelf(
-            primary = w1.whatWerePlaying,
-            secondary = w1.greatGames,
-            count = 12,
-            minCount = 9,
-            excludedPackages = heroPkgs
+        if (heroes.isEmpty() && shelves.isEmpty()) return null
+        GamesTabDiskSnapshot(
+            storefront = storefront,
+            langCode = langCode,
+            ribbonPills = pills,
+            heroes = heroes,
+            shelves = shelves,
+            savedAtMs = savedAt
         )
-
-        val greatGames = pickShelf(
-            primary = w1.greatGames.filter { !it.hasRealRatings || it.rating >= 4.1f },
-            secondary = w1.whatWerePlaying,
-            count = 12,
-            minCount = 9,
-            excludedPackages = heroPkgs
-        )
-
-        val basedOnRecentDownloads = pickShelf(
-            primary = w1.basedOnRecentDownloads,
-            secondary = w1.greatGames,
-            count = 12,
-            minCount = 9,
-            preferCuratedOrder = true
-        )
-
-        val trendingGames = pickShelf(
-            primary = w1.trendingGames,
-            secondary = w1.topFreeGames,
-            count = 12,
-            minCount = 9
-        )
-
-        val arcadePicksForYou = pickShelf(
-            primary = w2.arcadePicksForYou,
-            secondary = w2.indieGamesWeLove,
-            count = 12,
-            minCount = 9,
-            preferCuratedOrder = true
-        )
-
-        val moreGamesYouMightLike = pickShelf(
-            primary = w2.moreGamesYouMightLike,
-            secondary = w1.greatGames,
-            count = 12,
-            minCount = 9
-        )
-
-        // Top Free Games: 15+ strictly free games with sequential chartRank = 1..N
-        val freeFilter: (AppInfo) -> Boolean = { app ->
-            isGeneralArcadeEligible(app) &&
-                !app.iconUrl.isNullOrBlank() &&
-                (app.isFree || app.formattedPrice.isNullOrBlank() || app.formattedPrice.equals("Free", ignoreCase = true))
-        }
-        val topFreePicked = pickShelf(
-            primary = w1.topFreeGames,
-            secondary = w1.trendingGames + fallbackPool,
-            count = 18,
-            minCount = 15,
-            preferCuratedOrder = true,
-            filter = freeFilter
-        ).mapIndexed { index, app -> app.copy(chartRank = index + 1) }
-
-        val blastsFromThePast = pickShelf(
-            primary = w2.blastsFromThePast,
-            secondary = w1.greatGames,
-            count = 12,
-            minCount = 9,
-            preferCuratedOrder = true
-        )
-
-        val bestOfWhatsHot = pickShelf(
-            primary = w2.bestOfWhatsHot,
-            secondary = w1.trendingGames,
-            count = 12,
-            minCount = 9
-        )
-
-        val bestGamesWithNewUpdates = pickShelf(
-            primary = w2.bestGamesWithNewUpdates,
-            secondary = w1.whatWerePlaying,
-            count = 12,
-            minCount = 9,
-            excludedPackages = eventPkgs
-        )
-
-        val newGamesWeLove = pickShelf(
-            primary = w2.newGamesWeLove,
-            secondary = w2.indieGamesWeLove,
-            count = 12,
-            minCount = 9,
-            allowPaidMix = true
-        )
-
-        val indieGamesWeLove = pickShelf(
-            primary = w2.indieGamesWeLove,
-            secondary = w2.arcadePicksForYou,
-            count = 12,
-            minCount = 9,
-            preferCuratedOrder = true
-        )
-
-        return GamesTabSnapshot(
-            savedAtMs = System.currentTimeMillis(),
-            lastDaySeed = daySeed,
-            shownHeroPkgs = shownHeroPkgs,
-            shownEventPkgs = shownEventPkgs,
-            matchedEditorial = matchedPool,
-            heroEditorialCards = heroes,
-            whatWerePlaying = whatWerePlaying,
-            greatGames = greatGames,
-            basedOnRecentDownloads = basedOnRecentDownloads,
-            trendingGames = trendingGames,
-            arcadePicksForYou = arcadePicksForYou,
-            moreGamesYouMightLike = moreGamesYouMightLike,
-            topFreeGames = topFreePicked,
-            blastsFromThePast = blastsFromThePast,
-            eventsYouMightLike = events,
-            bestOfWhatsHot = bestOfWhatsHot,
-            bestGamesWithNewUpdates = bestGamesWithNewUpdates,
-            newGamesWeLove = newGamesWeLove,
-            indieGamesWeLove = indieGamesWeLove,
-            updatesCount = updatesCount
-        )
-    }
-
-    private fun <T> prioritizeUnshownBucket(
-        items: List<T>,
-        shownHistory: List<String>,
-        desiredCount: Int,
-        pkgOf: (T) -> String
-    ): List<T> {
-        if (items.size <= 1) return items
-        val prevSet = shownHistory.toSet()
-        val lastBatch = shownHistory.takeLast(desiredCount * 2).toSet()
-        val unshown = items.filter { pkgOf(it) !in prevSet }
-        if (unshown.size >= minOf(desiredCount, items.size)) {
-            return unshown + items.filter { pkgOf(it) in prevSet }
-        }
-        val notLastBatch = items.filter { pkgOf(it) !in lastBatch }
-        return (unshown + notLastBatch + items.filter { pkgOf(it) in lastBatch })
-            .distinctBy(pkgOf)
-    }
-
-    private fun <T> List<T>.rotateByDay(shiftRaw: Long): List<T> {
-        if (size <= 1) return this
-        val shift = ((shiftRaw % size) + size).toInt() % size
-        return if (shift == 0) this else drop(shift) + take(shift)
-    }
-}
-
-/**
- * Atomic on-disk persistence store (`games_tab_snapshot_v1.json`) for the ENTIRE
- * Games tab state (Heroes + Events + all 12 shelves + matched Apple pool + rotation history)
- * so cold-starting `Games` renders immediately in 0ms with ZERO empty boxes.
- */
-internal class GamesTabDiskStore(
-    private val storageDir: File
-) {
-    private val storeFile: File get() = File(storageDir, FILE_NAME)
-
-    fun clear() {
-        runCatching { storeFile.delete() }
-    }
-
-    fun load(): GamesTabSnapshot? = runCatching {
-        val file = storeFile
-        if (!file.exists() || !file.isFile) return null
-        val raw = file.readText(Charsets.UTF_8)
-        if (raw.isBlank()) return null
-        val root = JsonParser.parseString(raw).asJsonObject
-
-        val storedRegion = root.str("effectiveRegion").orEmpty()
-        if (!storedRegion.equals(RegionManager.effectiveCountryCode(), ignoreCase = true)) {
-            return null
-        }
-        val storedLanguage = root.str("effectiveLanguage").orEmpty()
-        if (!storedLanguage.equals(AppLanguageManager.effectiveLanguageKey(), ignoreCase = true)) {
-            return null
-        }
-        val storedAccountId = root.str("accountId").orEmpty()
-        val currentAccount = GooglePlayAuthManager.activeAccountId.value
-        if (currentAccount != null && storedAccountId != currentAccount) {
-            return null
-        }
-        if (currentAccount == null && storedAccountId.isNotEmpty() && GooglePlayAuthManager.accountChangeVersion.value > 0L) {
-            return null
-        }
-
-        val savedAtMs = root.longOrNull("savedAtMs") ?: 0L
-        val lastDaySeed = root.longOrNull("lastDaySeed") ?: 0L
-        val updatesCount = root.intOrNull("updatesCount") ?: 0
-        val shownHeroPkgs = root.stringList("shownHeroPkgs")
-        val shownEventPkgs = root.stringList("shownEventPkgs")
-
-        val matchedHeroes = root.getAsJsonArray("matchedHeroes")?.mapNotNull(::parseMatchedHero).orEmpty()
-        val matchedEvents = root.getAsJsonArray("matchedEvents")?.mapNotNull(::parseMatchedEvent).orEmpty()
-
-        val heroes = root.getAsJsonArray("heroEditorialCards")?.mapNotNull(::parseHeroCard)
-            ?.filter { it.artworkUrl.isNotBlank() && isGameOnly(it.app) }
-            .orEmpty()
-        val events = root.getAsJsonArray("eventsYouMightLike")?.mapNotNull(::parseEventCard)
-            ?.filter { it.artworkUrl.isNotBlank() && isGameOnly(it.app) }
-            .orEmpty()
-
-        val whatWerePlaying = root.appList("whatWerePlaying")
-        val greatGames = root.appList("greatGames")
-        val basedOnRecentDownloads = root.appList("basedOnRecentDownloads")
-        val trendingGames = root.appList("trendingGames")
-        val arcadePicksForYou = root.appList("arcadePicksForYou")
-        val moreGamesYouMightLike = root.appList("moreGamesYouMightLike")
-        val topFreeGames = root.appList("topFreeGames")
-        val blastsFromThePast = root.appList("blastsFromThePast")
-        val bestOfWhatsHot = root.appList("bestOfWhatsHot")
-        val bestGamesWithNewUpdates = root.appList("bestGamesWithNewUpdates")
-        val newGamesWeLove = root.appList("newGamesWeLove")
-        val indieGamesWeLove = root.appList("indieGamesWeLove")
-
-        if (heroes.isEmpty() && whatWerePlaying.isEmpty() && topFreeGames.isEmpty()) {
-            return null
-        }
-
-        GamesTabSnapshot(
-            savedAtMs = savedAtMs,
-            lastDaySeed = lastDaySeed,
-            shownHeroPkgs = shownHeroPkgs,
-            shownEventPkgs = shownEventPkgs,
-            matchedEditorial = MatchedAppleEditorial(heroes = matchedHeroes, events = matchedEvents),
-            heroEditorialCards = heroes,
-            whatWerePlaying = whatWerePlaying,
-            greatGames = greatGames,
-            basedOnRecentDownloads = basedOnRecentDownloads,
-            trendingGames = trendingGames,
-            arcadePicksForYou = arcadePicksForYou,
-            moreGamesYouMightLike = moreGamesYouMightLike,
-            topFreeGames = topFreeGames,
-            blastsFromThePast = blastsFromThePast,
-            eventsYouMightLike = events,
-            bestOfWhatsHot = bestOfWhatsHot,
-            bestGamesWithNewUpdates = bestGamesWithNewUpdates,
-            newGamesWeLove = newGamesWeLove,
-            indieGamesWeLove = indieGamesWeLove,
-            updatesCount = updatesCount
-        )
-    }.onFailure { err ->
-        Log.w(TAG, "Failed loading games disk snapshot: ${err.message}")
     }.getOrNull()
 
-    fun save(snapshot: GamesTabSnapshot) {
-        if (!snapshot.hasPopulatedContent()) return
+    suspend fun save(snapshot: GamesTabDiskSnapshot) {
+        ioMutex.withLock {
+            runCatching {
+                val root = JsonObject().apply {
+                    addProperty("storefront", snapshot.storefront)
+                    addProperty("langCode", snapshot.langCode)
+                    addProperty("savedAtMs", snapshot.savedAtMs)
+
+                    val pillsArr = JsonArray()
+                    snapshot.ribbonPills.forEach { p ->
+                        pillsArr.add(JsonObject().apply {
+                            addProperty("id", p.id)
+                            addProperty("title", p.title)
+                            addProperty("iconUrl", p.iconUrl)
+                            addProperty("pageUrl", p.pageUrl)
+                            addProperty("categoryId", p.categoryId)
+                        })
+                    }
+                    add("ribbonPills", pillsArr)
+
+                    val heroesArr = JsonArray()
+                    snapshot.heroes.forEach { h ->
+                        heroesArr.add(JsonObject().apply {
+                            addProperty("id", h.id)
+                            addProperty("caption", h.caption)
+                            addProperty("title", h.title)
+                            addProperty("subtitle", h.subtitle)
+                            addProperty("artworkUrl", h.artworkUrl)
+                            h.bgColorArgb?.let { addProperty("bgColorArgb", it) }
+                            h.textColorArgb?.let { addProperty("textColorArgb", it) }
+                            addProperty("badgeText", h.badgeText)
+                            addProperty("pageUrl", h.pageUrl)
+                            add("app", PlayAppSummary.fromAppInfo(h.app).toJson())
+                        })
+                    }
+                    add("heroes", heroesArr)
+
+                    val shelvesArr = JsonArray()
+                    snapshot.shelves
+                        .filter { it.state == GamesShelfLoadState.RESOLVED }
+                        .forEach { s ->
+                            shelvesArr.add(JsonObject().apply {
+                                addProperty("id", s.id)
+                                addProperty("title", s.title)
+                                addProperty("subtitle", s.subtitle)
+                                addProperty("contentType", s.contentType)
+                                addProperty("kind", s.kind.name)
+                                addProperty("chartType", s.chartType.name)
+
+                                val appsArr = JsonArray()
+                                s.apps.forEach { a -> appsArr.add(PlayAppSummary.fromAppInfo(a).toJson()) }
+                                add("apps", appsArr)
+
+                                val eventsArr = JsonArray()
+                                s.events.forEach { ev ->
+                                    eventsArr.add(JsonObject().apply {
+                                        addProperty("id", ev.id)
+                                        addProperty("badge", ev.badge)
+                                        addProperty("formattedDate", ev.formattedDate)
+                                        addProperty("title", ev.title)
+                                        addProperty("subtitle", ev.subtitle)
+                                        addProperty("artworkUrl", ev.artworkUrl)
+                                        ev.bgColorArgb?.let { addProperty("bgColorArgb", it) }
+                                        addProperty("pageUrl", ev.pageUrl)
+                                        add("app", PlayAppSummary.fromAppInfo(ev.app).toJson())
+                                    })
+                                }
+                                add("events", eventsArr)
+
+                                val bricksArr = JsonArray()
+                                s.bricks.forEach { b ->
+                                    bricksArr.add(JsonObject().apply {
+                                        addProperty("id", b.id)
+                                        addProperty("title", b.title)
+                                        addProperty("subtitle", b.subtitle)
+                                        addProperty("artworkUrl", b.artworkUrl)
+                                        b.bgColorArgb?.let { addProperty("bgColorArgb", it) }
+                                        addProperty("pageUrl", b.pageUrl)
+                                    })
+                                }
+                                add("bricks", bricksArr)
+
+                                s.breakout?.let { br ->
+                                    add("breakout", JsonObject().apply {
+                                        addProperty("id", br.id)
+                                        addProperty("eyebrow", br.eyebrow)
+                                        addProperty("title", br.title)
+                                        addProperty("subtitle", br.subtitle)
+                                        addProperty("artworkUrl", br.artworkUrl)
+                                        addProperty("videoUrl", br.videoUrl)
+                                        br.bgColorArgb?.let { addProperty("bgColorArgb", it) }
+                                        addProperty("pageUrl", br.pageUrl)
+                                    })
+                                }
+
+                                val tilesArr = JsonArray()
+                                s.categoryTiles.forEach { t ->
+                                    tilesArr.add(JsonObject().apply {
+                                        addProperty("id", t.id)
+                                        addProperty("title", t.title)
+                                        addProperty("artworkUrl", t.artworkUrl)
+                                        t.bgColorArgb?.let { addProperty("bgColorArgb", it) }
+                                        addProperty("pageUrl", t.pageUrl)
+                                        addProperty("categoryId", t.categoryId)
+                                    })
+                                }
+                                add("categoryTiles", tilesArr)
+                            })
+                        }
+                    add("shelves", shelvesArr)
+                }
+
+                cacheDir.mkdirs()
+                val target = fileFor(snapshot.storefront, snapshot.langCode)
+                val tmp = File(cacheDir, "${target.name}.tmp")
+                tmp.writeText(root.toString())
+                if (!tmp.renameTo(target)) {
+                    target.writeText(root.toString())
+                    tmp.delete()
+                }
+            }.onFailure { err ->
+                Log.w("GamesTabSnapshotStore", "Failed saving snapshot: ${err.message}")
+            }
+        }
+    }
+
+    fun clearAll() {
         runCatching {
-            storageDir.mkdirs()
-            val root = JsonObject().apply {
-                addProperty("savedAtMs", snapshot.savedAtMs)
-                addProperty("lastDaySeed", snapshot.lastDaySeed)
-                addProperty("effectiveRegion", RegionManager.effectiveCountryCode())
-                addProperty("effectiveLanguage", AppLanguageManager.effectiveLanguageKey())
-                addProperty("accountId", GooglePlayAuthManager.activeAccountId.value.orEmpty())
-                addProperty("updatesCount", snapshot.updatesCount)
-                add("shownHeroPkgs", JsonArray().apply { snapshot.shownHeroPkgs.forEach(::add) })
-                add("shownEventPkgs", JsonArray().apply { snapshot.shownEventPkgs.forEach(::add) })
-                add("matchedHeroes", JsonArray().apply {
-                    snapshot.matchedEditorial.heroes.forEach { add(serializeMatchedHero(it)) }
-                })
-                add("matchedEvents", JsonArray().apply {
-                    snapshot.matchedEditorial.events.forEach { add(serializeMatchedEvent(it)) }
-                })
-                add("heroEditorialCards", JsonArray().apply {
-                    snapshot.heroEditorialCards.filter { it.artworkUrl.isNotBlank() }
-                        .forEach { add(serializeHeroCard(it)) }
-                })
-                add("eventsYouMightLike", JsonArray().apply {
-                    snapshot.eventsYouMightLike.filter { it.artworkUrl.isNotBlank() }
-                        .forEach { add(serializeEventCard(it)) }
-                })
-                add("whatWerePlaying", serializeAppList(snapshot.whatWerePlaying))
-                add("greatGames", serializeAppList(snapshot.greatGames))
-                add("basedOnRecentDownloads", serializeAppList(snapshot.basedOnRecentDownloads))
-                add("trendingGames", serializeAppList(snapshot.trendingGames))
-                add("arcadePicksForYou", serializeAppList(snapshot.arcadePicksForYou))
-                add("moreGamesYouMightLike", serializeAppList(snapshot.moreGamesYouMightLike))
-                add("topFreeGames", serializeAppList(snapshot.topFreeGames))
-                add("blastsFromThePast", serializeAppList(snapshot.blastsFromThePast))
-                add("bestOfWhatsHot", serializeAppList(snapshot.bestOfWhatsHot))
-                add("bestGamesWithNewUpdates", serializeAppList(snapshot.bestGamesWithNewUpdates))
-                add("newGamesWeLove", serializeAppList(snapshot.newGamesWeLove))
-                add("indieGamesWeLove", serializeAppList(snapshot.indieGamesWeLove))
-            }
-            val tmp = File(storageDir, "${FILE_NAME}.tmp")
-            tmp.writeText(NetworkModule.gson.toJson(root), Charsets.UTF_8)
-            val target = storeFile
-            if (!tmp.renameTo(target)) {
-                tmp.copyTo(target, overwrite = true)
-                tmp.delete()
-            }
-        }.onFailure { err ->
-            Log.w(TAG, "Failed saving games disk snapshot: ${err.message}")
+            cacheDir.listFiles { f -> f.name.startsWith("apple_games_tab_v") }
+                ?.forEach { it.delete() }
         }
     }
 
-    private fun serializeAppList(apps: List<AppInfo>): JsonArray = JsonArray().apply {
-        apps.forEach { add(serializeAppInfo(it)) }
-    }
+    private fun JsonObject.str(key: String): String =
+        get(key)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
 
-    private fun serializeAppInfo(app: AppInfo): JsonObject = JsonObject().apply {
-        addProperty("packageName", app.packageName)
-        addProperty("name", app.name)
-        addProperty("developer", app.developer)
-        if (!app.iconUrl.isNullOrBlank()) addProperty("iconUrl", app.iconUrl)
-        if (!app.featuredImageUrl.isNullOrBlank()) addProperty("featuredImageUrl", app.featuredImageUrl)
-        if (!app.featureGraphicUrl.isNullOrBlank()) addProperty("featureGraphicUrl", app.featureGraphicUrl)
-        if (app.screenshots.isNotEmpty()) {
-            add("screenshots", JsonArray().apply { app.screenshots.take(4).forEach(::add) })
-        }
-        if (app.summary.isNotBlank()) addProperty("summary", app.summary)
-        if (app.changelog.isNotBlank()) addProperty("changelog", app.changelog)
-        if (app.versionName.isNotBlank()) addProperty("versionName", app.versionName)
-        if (app.versionCode > 0L) addProperty("versionCode", app.versionCode)
-        if (app.sizeBytes > 0L) addProperty("sizeBytes", app.sizeBytes)
-        addProperty("rating", app.rating)
-        addProperty("ratingCount", app.ratingCount)
-        addProperty("category", app.category)
-        addProperty("ageRating", app.ageRating)
-        addProperty("chartRank", app.chartRank)
-        if (!app.apkUrl.isNullOrBlank()) addProperty("apkUrl", app.apkUrl)
-        addProperty("source", app.source)
-        addProperty("downloadCount", app.downloadCount)
-        addProperty("hasRealRatings", app.hasRealRatings)
-        addProperty("isFree", app.isFree)
-        if (!app.formattedPrice.isNullOrBlank()) addProperty("formattedPrice", app.formattedPrice)
-        addProperty("rawPriceMicros", app.rawPriceMicros)
-        if (!app.rawCurrencyCode.isNullOrBlank()) addProperty("rawCurrencyCode", app.rawCurrencyCode)
-        if (!app.originalPrice.isNullOrBlank()) addProperty("originalPrice", app.originalPrice)
-        app.rawOriginalPriceMicros?.let { addProperty("rawOriginalPriceMicros", it) }
-        addProperty("isFullDiscountFree", app.isFullDiscountFree)
-        app.containsAds?.let { addProperty("containsAds", it) }
-        app.offersIap?.let { addProperty("offersIap", it) }
-        addProperty("isInstalled", app.isInstalled)
-        addProperty("installState", app.installState.name)
-    }
-
-    private fun parseAppInfo(elem: JsonElement): AppInfo? {
-        if (!elem.isJsonObject) return null
-        val obj = elem.asJsonObject
-        val pkg = obj.str("packageName")?.takeIf { it.isNotBlank() } ?: return null
-        val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: return null
-        val stateName = obj.str("installState")
-        val state = stateName?.let { runCatching { InstallState.valueOf(it) }.getOrNull() } ?: InstallState.GET
-        return AppInfo(
-            packageName = pkg,
-            name = name,
-            developer = obj.str("developer").orEmpty(),
-            iconUrl = obj.str("iconUrl"),
-            featuredImageUrl = obj.str("featuredImageUrl"),
-            featureGraphicUrl = obj.str("featureGraphicUrl"),
-            screenshots = obj.stringList("screenshots"),
-            summary = obj.str("summary").orEmpty(),
-            changelog = obj.str("changelog").orEmpty(),
-            versionName = obj.str("versionName").orEmpty(),
-            versionCode = obj.longOrNull("versionCode") ?: 0L,
-            sizeBytes = obj.longOrNull("sizeBytes") ?: 0L,
-            rating = obj.floatOrNull("rating") ?: 0f,
-            ratingCount = obj.longOrNull("ratingCount") ?: 0L,
-            category = obj.str("category").orEmpty(),
-            ageRating = obj.str("ageRating") ?: "4+",
-            chartRank = obj.intOrNull("chartRank") ?: 0,
-            apkUrl = obj.str("apkUrl"),
-            source = obj.str("source") ?: "play",
-            isInstalled = obj.boolOrNull("isInstalled") ?: false,
-            installState = state,
-            downloadCount = obj.longOrNull("downloadCount") ?: 0L,
-            hasRealRatings = obj.boolOrNull("hasRealRatings") ?: false,
-            isFree = obj.boolOrNull("isFree") ?: true,
-            formattedPrice = obj.str("formattedPrice"),
-            rawPriceMicros = obj.longOrNull("rawPriceMicros") ?: 0L,
-            rawCurrencyCode = obj.str("rawCurrencyCode"),
-            originalPrice = obj.str("originalPrice"),
-            rawOriginalPriceMicros = obj.longOrNull("rawOriginalPriceMicros"),
-            isFullDiscountFree = obj.boolOrNull("isFullDiscountFree") ?: false,
-            containsAds = obj.boolOrNull("containsAds"),
-            offersIap = obj.boolOrNull("offersIap")
-        )
-    }
-
-    private fun serializeMatchedHero(item: MatchedAppleHero): JsonObject = JsonObject().apply {
-        add("apple", serializeAppleHero(item.apple))
-        add("playApp", serializeAppInfo(item.playApp))
-    }
-
-    private fun parseMatchedHero(elem: JsonElement): MatchedAppleHero? {
-        if (!elem.isJsonObject) return null
-        val obj = elem.asJsonObject
-        val apple = parseAppleHero(obj.getAsJsonObject("apple") ?: return null) ?: return null
-        val play = parseAppInfo(obj.get("playApp") ?: return null) ?: return null
-        return MatchedAppleHero(apple, play)
-    }
-
-    private fun serializeMatchedEvent(item: MatchedAppleEvent): JsonObject = JsonObject().apply {
-        add("apple", serializeAppleEvent(item.apple))
-        add("playApp", serializeAppInfo(item.playApp))
-    }
-
-    private fun parseMatchedEvent(elem: JsonElement): MatchedAppleEvent? {
-        if (!elem.isJsonObject) return null
-        val obj = elem.asJsonObject
-        val apple = parseAppleEvent(obj.getAsJsonObject("apple") ?: return null) ?: return null
-        val play = parseAppInfo(obj.get("playApp") ?: return null) ?: return null
-        return MatchedAppleEvent(apple, play)
-    }
-
-    private fun serializeHeroCard(card: GamesHeroRecord): JsonObject = JsonObject().apply {
-        add("playApp", serializeAppInfo(card.app))
-        addProperty("eyebrow", card.eyebrow)
-        addProperty("headline", card.headline)
-        addProperty("subtitle", card.subtitle)
-        addProperty("artworkUrl", card.artworkUrl)
-        if (card.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", card.artworkBgColorArgb)
-        addProperty("isAppleEditorial", card.isAppleEditorial)
-    }
-
-    private fun parseHeroCard(elem: JsonElement): GamesHeroRecord? {
-        if (!elem.isJsonObject) return null
-        val obj = elem.asJsonObject
-        val artworkUrl = obj.str("artworkUrl")?.takeIf { it.isNotBlank() } ?: return null
-        val play = parseAppInfo(obj.get("playApp") ?: return null) ?: return null
-        return GamesHeroRecord(
-            app = play,
-            eyebrow = obj.str("eyebrow").orEmpty(),
-            headline = obj.str("headline").orEmpty(),
-            subtitle = obj.str("subtitle").orEmpty(),
-            artworkUrl = artworkUrl,
-            artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb"),
-            isAppleEditorial = obj.boolOrNull("isAppleEditorial") ?: true
-        )
-    }
-
-    private fun serializeEventCard(card: GamesEventRecord): JsonObject = JsonObject().apply {
-        add("playApp", serializeAppInfo(card.app))
-        addProperty("statusLabel", card.statusLabel)
-        addProperty("eventKind", card.eventKind)
-        addProperty("eventTitle", card.eventTitle)
-        addProperty("eventSubtitle", card.eventSubtitle)
-        addProperty("artworkUrl", card.artworkUrl)
-        if (card.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", card.artworkBgColorArgb)
-        addProperty("isAppleEditorial", card.isAppleEditorial)
-    }
-
-    private fun parseEventCard(elem: JsonElement): GamesEventRecord? {
-        if (!elem.isJsonObject) return null
-        val obj = elem.asJsonObject
-        val artworkUrl = obj.str("artworkUrl")?.takeIf { it.isNotBlank() } ?: return null
-        val play = parseAppInfo(obj.get("playApp") ?: return null) ?: return null
-        return GamesEventRecord(
-            app = play,
-            statusLabel = obj.str("statusLabel").orEmpty(),
-            eventKind = obj.str("eventKind").orEmpty(),
-            eventTitle = obj.str("eventTitle").orEmpty(),
-            eventSubtitle = obj.str("eventSubtitle").orEmpty(),
-            artworkUrl = artworkUrl,
-            artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb"),
-            isAppleEditorial = obj.boolOrNull("isAppleEditorial") ?: true
-        )
-    }
-
-    private fun serializeAppleHero(item: AppleEditorialHeroItem): JsonObject = JsonObject().apply {
-        addProperty("eyebrow", item.eyebrow)
-        addProperty("headline", item.headline)
-        addProperty("subtitle", item.subtitle)
-        addProperty("appName", item.appName)
-        addProperty("developerName", item.developerName)
-        addProperty("iosBundleId", item.iosBundleId)
-        addProperty("artworkUrl", item.artworkUrl)
-        if (item.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", item.artworkBgColorArgb)
-    }
-
-    private fun parseAppleHero(obj: JsonObject): AppleEditorialHeroItem? {
-        val artworkUrl = obj.str("artworkUrl")?.takeIf { it.isNotBlank() } ?: return null
-        val appName = obj.str("appName")?.takeIf { it.isNotBlank() } ?: return null
-        return AppleEditorialHeroItem(
-            eyebrow = obj.str("eyebrow").orEmpty(),
-            headline = obj.str("headline").orEmpty(),
-            subtitle = obj.str("subtitle").orEmpty(),
-            appName = appName,
-            developerName = obj.str("developerName").orEmpty(),
-            iosBundleId = obj.str("iosBundleId").orEmpty(),
-            artworkUrl = artworkUrl,
-            artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb")
-        )
-    }
-
-    private fun serializeAppleEvent(item: AppleEditorialEventItem): JsonObject = JsonObject().apply {
-        addProperty("statusEyebrow", item.statusEyebrow)
-        addProperty("badge", item.badge)
-        addProperty("title", item.title)
-        addProperty("subtitle", item.subtitle)
-        addProperty("appName", item.appName)
-        addProperty("developerName", item.developerName)
-        addProperty("iosBundleId", item.iosBundleId)
-        addProperty("artworkUrl", item.artworkUrl)
-        if (item.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", item.artworkBgColorArgb)
-    }
-
-    private fun parseAppleEvent(obj: JsonObject): AppleEditorialEventItem? {
-        val artworkUrl = obj.str("artworkUrl")?.takeIf { it.isNotBlank() } ?: return null
-        val appName = obj.str("appName")?.takeIf { it.isNotBlank() } ?: return null
-        return AppleEditorialEventItem(
-            statusEyebrow = obj.str("statusEyebrow").orEmpty(),
-            badge = obj.str("badge").orEmpty(),
-            title = obj.str("title").orEmpty(),
-            subtitle = obj.str("subtitle").orEmpty(),
-            appName = appName,
-            developerName = obj.str("developerName").orEmpty(),
-            iosBundleId = obj.str("iosBundleId").orEmpty(),
-            artworkUrl = artworkUrl,
-            artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb")
-        )
-    }
-
-    private fun JsonObject.appList(key: String): List<AppInfo> =
-        getAsJsonArray(key)?.mapNotNull(::parseAppInfo)
-            ?.filter { isGameOnly(it) && !it.iconUrl.isNullOrBlank() }
-            .orEmpty()
-
-    private fun JsonObject.stringList(key: String): List<String> =
-        getAsJsonArray(key)?.mapNotNull {
-            it.takeIf { el -> el.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank)
-        }.orEmpty()
-
-    private fun JsonObject.str(key: String): String? {
-        val el = get(key) ?: return null
-        return if (el.isJsonPrimitive && el.asJsonPrimitive.isString) el.asString else null
-    }
-
-    private fun JsonObject.longOrNull(key: String): Long? {
-        val el = get(key) ?: return null
-        return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) {
-            runCatching { el.asLong }.getOrNull()
-        } else null
-    }
-
-    private fun JsonObject.intOrNull(key: String): Int? {
-        val el = get(key) ?: return null
-        return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) {
-            runCatching { el.asInt }.getOrNull()
-        } else null
-    }
-
-    private fun JsonObject.floatOrNull(key: String): Float? {
-        val el = get(key) ?: return null
-        return if (el.isJsonPrimitive && el.asJsonPrimitive.isNumber) {
-            runCatching { el.asFloat }.getOrNull()
-        } else null
-    }
-
-    private fun JsonObject.boolOrNull(key: String): Boolean? {
-        val el = get(key) ?: return null
-        return if (el.isJsonPrimitive && el.asJsonPrimitive.isBoolean) {
-            runCatching { el.asBoolean }.getOrNull()
-        } else null
-    }
+    private fun JsonObject.nullableLong(key: String): Long? =
+        get(key)?.takeIf { it.isJsonPrimitive }?.asLong
 
     companion object {
-        private const val TAG = "GamesDiskStore"
-        private const val FILE_NAME = "games_tab_snapshot_v1.json"
+        private const val SNAPSHOT_TTL_MS = 24L * 60L * 60L * 1000L
     }
 }
