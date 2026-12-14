@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">ゲーム一覧の最後まで表示しました</string>
     <string name="games_loading_more">さらにゲームを読み込み中…</string>
     <string name="games_load_error">現在ゲームを読み込めません</string>
+    <string name="arcade_marquee_title">Arcadeのベストをプレイ</string>
+    <string name="arcade_see_all_games">すべてのゲームを見る</string>
+    <string name="credits_source_github">GitHub のソースコード</string>
+    <string name="settings_apk_storage">APK ストレージ</string>
+    <string name="settings_app_page_buttons">アプリページのボタン</string>
+    <string name="settings_app_page_buttons_all_on">すべてオン</string>
+    <string name="settings_app_page_buttons_count_on">%1$d 件オン</string>
+    <string name="settings_app_page_buttons_off">オフ</string>
+    <string name="settings_download_preferences">ダウンロード設定</string>
+    <string name="settings_region_and_currency">地域と通貨</string>
+    <string name="settings_switch_account">アカウントを切り替え</string>
+    <string name="updates_installed_from_versions">バージョン履歴からインストール済み</string>
+    <string name="updates_warning_confirmed_modded">改変されたアプリ — 更新に失敗するか置き換わる可能性があります</string>
+    <string name="updates_warning_sideloaded_maybe_modded">サイドロード / 改変済み — 更新で置き換わる可能性があります</string>
 </resources>

@@ -120,6 +120,10 @@ private const val METABALL_SDF_AGSL = """
     uniform float4 s1;
     uniform float4 s2;
     uniform float4 s3;
+    uniform float4 t0;
+    uniform float4 t1;
+    uniform float4 t2;
+    uniform float4 t3;
     uniform float4 rad;
     uniform float density;
     uniform float isDark;
@@ -189,6 +193,34 @@ private const val METABALL_SDF_AGSL = """
         return d;
     }
 
+    float4 evalTint(float2 p) {
+        if (count <= 0) return t0;
+        float k = 0.14 / max(density, 0.5);
+        float d0 = sdRoundBox(p - s0.xy, s0.zw, rad.x);
+        float w0 = exp(-k * max(d0, 0.0));
+        float4 acc = t0 * w0;
+        float sumW = w0;
+        if (count >= 2) {
+            float d1 = sdRoundBox(p - s1.xy, s1.zw, rad.y);
+            float w1 = exp(-k * max(d1, 0.0));
+            acc += t1 * w1;
+            sumW += w1;
+            if (count >= 3) {
+                float d2 = sdRoundBox(p - s2.xy, s2.zw, rad.z);
+                float w2 = exp(-k * max(d2, 0.0));
+                acc += t2 * w2;
+                sumW += w2;
+                if (count >= 4) {
+                    float d3 = sdRoundBox(p - s3.xy, s3.zw, rad.w);
+                    float w3 = exp(-k * max(d3, 0.0));
+                    acc += t3 * w3;
+                    sumW += w3;
+                }
+            }
+        }
+        return sumW > 0.0001 ? (acc / sumW) : t0;
+    }
+
     half4 main(float2 fragCoord) {
         float d = evalScene(fragCoord);
         float maxShadowExtent = 12.0 * density;
@@ -243,25 +275,25 @@ private const val METABALL_SDF_AGSL = """
             );
         }
 
-        half3 glassTint = isDark > 0.5 ? half3(0.24, 0.24, 0.27) : half3(0.95, 0.96, 0.98);
-        float tintMix = isDark > 0.5 ? 0.24 : 0.34;
-        half3 rgb = mix(refracted, glassTint, half(tintMix));
+        float4 blendedTint = evalTint(fragCoord);
+        half3 rgb = mix(refracted, half3(blendedTint.rgb), half(blendedTint.a));
 
-        float topSheen = clamp(-n.y, 0.0, 1.0) * edge * (isDark > 0.5 ? 0.06 : 0.14);
+        float topSheen = clamp(-n.y, 0.0, 1.0) * edge * (isDark > 0.5 ? 0.025 : 0.08);
         rgb = clamp(rgb + half3(topSheen), half3(0.0), half3(1.0));
 
-        float rim = smoothstep(-1.6 * density, -0.3 * density, d) * (1.0 - smoothstep(-0.3, 0.6, d));
+        float rim = smoothstep(-1.1 * density, -0.25 * density, d) * (1.0 - smoothstep(-0.25, 0.45, d));
         float2 keyLight = normalize(float2(-0.65, -0.75));
         float primarySpecular = pow(clamp(dot(n, keyLight), 0.0, 1.0), 1.4);
         float secondaryGlint = pow(clamp(dot(n, -keyLight), 0.0, 1.0), 2.2);
         if (isDark > 0.5) {
-            float rimMod = 0.12 + 0.42 * primarySpecular + 0.18 * secondaryGlint;
-            rgb = mix(rgb, half3(1.0), half(clamp(rim * rimMod, 0.0, 1.0)));
+            // Whisper-subtle edge rim matching resting glass border (zero white body washout on drag)
+            float rimMod = 0.06 + 0.16 * primarySpecular + 0.07 * secondaryGlint;
+            rgb = mix(rgb, half3(1.0), half(clamp(rim * rimMod, 0.0, 0.35)));
         } else {
-            // Subtle cool silver outer hairline on white canvas + bright top-left specular gleam
-            float edgeStroke = smoothstep(-1.35 * density, -0.25 * density, d) * (1.0 - smoothstep(-0.25, 0.5, d));
-            rgb = mix(rgb, half3(0.84, 0.86, 0.90), half(clamp(edgeStroke * 0.48, 0.0, 1.0)));
-            rgb = mix(rgb, half3(1.0), half(clamp(rim * (0.40 + 0.56 * primarySpecular + 0.20 * secondaryGlint), 0.0, 1.0)));
+            // Subtle cool silver outer hairline on white canvas + crisp top-left specular gleam
+            float edgeStroke = smoothstep(-1.15 * density, -0.25 * density, d) * (1.0 - smoothstep(-0.25, 0.45, d));
+            rgb = mix(rgb, half3(0.84, 0.86, 0.90), half(clamp(edgeStroke * 0.42, 0.0, 1.0)));
+            rgb = mix(rgb, half3(1.0), half(clamp(rim * (0.28 + 0.42 * primarySpecular + 0.14 * secondaryGlint), 0.0, 0.72)));
         }
 
         float alpha = 1.0 - smoothstep(-0.75, 0.75, d);
@@ -277,6 +309,7 @@ private fun createMetaballSdfShader(): RuntimeShader? =
 private fun buildMetaballRenderEffect(
     shader: RuntimeShader,
     packed: PackedMetaballUniforms,
+    slotTints: FloatArray,
     density: Float,
     isDark: Boolean,
     layerWidth: Float,
@@ -315,6 +348,10 @@ private fun buildMetaballRenderEffect(
         packed.s3.halfWidth,
         packed.s3.halfHeight
     )
+    shader.setFloatUniform("t0", slotTints[0], slotTints[1], slotTints[2], slotTints[3])
+    shader.setFloatUniform("t1", slotTints[4], slotTints[5], slotTints[6], slotTints[7])
+    shader.setFloatUniform("t2", slotTints[8], slotTints[9], slotTints[10], slotTints[11])
+    shader.setFloatUniform("t3", slotTints[12], slotTints[13], slotTints[14], slotTints[15])
     shader.setFloatUniform(
         "rad",
         packed.s0.radius,
@@ -1199,6 +1236,12 @@ private fun UnifiedMetaballGlassLayer(
                 val densityScale = density.density
                 val padPx = bleedPxInt.toFloat()
                 val slotsBuffer = remember { ArrayList<MetaballSlotInput>(METABALL_MAX_SLOTS) }
+                val tintsBuffer = remember { FloatArray(METABALL_MAX_SLOTS * 4) }
+                val defaultDragTint = if (isDark) {
+                    Color(0xFF3D3D45).copy(alpha = 0.24f)
+                } else {
+                    Color(0xFFF2F5FA).copy(alpha = 0.34f)
+                }
                 val isMetaballDragging by remember(groupState) {
                     derivedStateOf { groupState.isAnyMemberDragging() }
                 }
@@ -1216,30 +1259,45 @@ private fun UnifiedMetaballGlassLayer(
                             alpha = 1f
                             slotsBuffer.clear()
                             val slotLimit = minOf(members.size, METABALL_MAX_SLOTS)
-                            for (i in 0 until slotLimit) {
-                                val pose = groupState.computePose(
-                                    member = members[i],
-                                    allMembers = members,
-                                    maxDisplacementPx = maxDisplacementPx,
-                                    minMagneticPullPx = minPullPx,
-                                    maxMagneticPullPx = maxPullPx,
-                                    mergeThresholdPx = mergeThresholdPx,
-                                    metaballEnabled = metaballEnabled
-                                )
-                                slotsBuffer.add(
-                                    MetaballSlotInput(
-                                        centerX = pose.liveRect.center.x,
-                                        centerY = pose.liveRect.center.y,
-                                        halfWidth = pose.liveRect.width * 0.5f,
-                                        halfHeight = pose.liveRect.height * 0.5f,
-                                        cornerRadius = pose.cornerRadius
+                            for (i in 0 until METABALL_MAX_SLOTS) {
+                                val baseIdx = i * 4
+                                if (i < slotLimit) {
+                                    val member = members[i]
+                                    val pose = groupState.computePose(
+                                        member = member,
+                                        allMembers = members,
+                                        maxDisplacementPx = maxDisplacementPx,
+                                        minMagneticPullPx = minPullPx,
+                                        maxMagneticPullPx = maxPullPx,
+                                        mergeThresholdPx = mergeThresholdPx,
+                                        metaballEnabled = metaballEnabled
                                     )
-                                )
+                                    slotsBuffer.add(
+                                        MetaballSlotInput(
+                                            centerX = pose.liveRect.center.x,
+                                            centerY = pose.liveRect.center.y,
+                                            halfWidth = pose.liveRect.width * 0.5f,
+                                            halfHeight = pose.liveRect.height * 0.5f,
+                                            cornerRadius = pose.cornerRadius
+                                        )
+                                    )
+                                    val effectiveTint = member.surfaceColorOverride ?: defaultDragTint
+                                    tintsBuffer[baseIdx] = effectiveTint.red
+                                    tintsBuffer[baseIdx + 1] = effectiveTint.green
+                                    tintsBuffer[baseIdx + 2] = effectiveTint.blue
+                                    tintsBuffer[baseIdx + 3] = effectiveTint.alpha
+                                } else {
+                                    tintsBuffer[baseIdx] = defaultDragTint.red
+                                    tintsBuffer[baseIdx + 1] = defaultDragTint.green
+                                    tintsBuffer[baseIdx + 2] = defaultDragTint.blue
+                                    tintsBuffer[baseIdx + 3] = defaultDragTint.alpha
+                                }
                             }
                             val packed = packMetaballUniforms(slotsBuffer, padPx)
                             renderEffect = buildMetaballRenderEffect(
                                 shader = shader,
                                 packed = packed,
+                                slotTints = tintsBuffer,
                                 density = densityScale,
                                 isDark = isDark,
                                 layerWidth = size.width,

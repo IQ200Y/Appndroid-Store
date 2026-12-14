@@ -3327,7 +3327,8 @@ private fun DetailRatingsAndReviewsSection(
                         onToggleFavoriteLanguage = onToggleFavoriteLanguage,
                         modifier = Modifier.width(if (isTablet) 380.dp else 324.dp),
                         collapsedMaxLines = 4,
-                        collapsedReplyMaxLines = 3
+                        collapsedReplyMaxLines = 3,
+                        fixedCollapsedHeight = 212.dp
                     )
                 }
             }

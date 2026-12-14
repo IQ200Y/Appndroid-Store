@@ -2,9 +2,9 @@
 
 <img src="docs/screenshots/banner.jpg" alt="Appndroid Store" width="700" />
 
-# Appndroid Store (`v2.1.0`)
+# Appndroid Store (`v2.2.0`)
 
-[![Version](https://img.shields.io/badge/Version-v2.1.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases/latest)
+[![Version](https://img.shields.io/badge/Version-v2.2.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases/latest)
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-34C759?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Built With](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](LICENSE)
@@ -18,9 +18,15 @@
 
 ---
 
+<div align="center">
+
+<img src="docs/screenshots/v2.2.0-banner.png" alt="Appndroid Store v2.2.0 — What's New" width="760" />
+
+</div>
+
 ## Screenshots
 
-| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.1.0`) | Tablet · Adaptive Layout |
+| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.2.0`) | Tablet · Adaptive Layout |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/phone-today.jpg" alt="Phone Today" width="210" /> | <img src="docs/screenshots/phone-detail.jpg" alt="Phone App Detail" width="210" /> | <img src="docs/screenshots/phone-settings.jpg" alt="Phone Settings" width="210" /> | <img src="docs/screenshots/tablet-layout.jpg" alt="Tablet Layout" width="260" /> |
 

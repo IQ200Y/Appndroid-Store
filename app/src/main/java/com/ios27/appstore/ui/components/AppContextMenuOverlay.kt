@@ -403,9 +403,11 @@ fun AppContextMenuHost(
         ) {
             val activeToast = toast ?: return@AnimatedVisibility
             val pillBg = if (isDark) Color(0xFF2C2C2E) else Color(0xFF1C1C1E)
+            val displayAppName = com.ios27.appstore.data.model.cleanDisplayName(activeToast.app.name)
+                .ifBlank { activeToast.app.name.ifBlank { activeToast.app.packageName } }
             val message = when (activeToast.kind) {
-                AppContextUndoKind.HIDDEN -> stringResource(R.string.toast_app_hidden)
-                AppContextUndoKind.MUTED -> stringResource(R.string.toast_app_muted)
+                AppContextUndoKind.HIDDEN -> stringResource(R.string.toast_app_hidden, displayAppName)
+                AppContextUndoKind.MUTED -> stringResource(R.string.toast_app_muted, displayAppName)
             }
             Row(
                 modifier = Modifier

@@ -357,6 +357,7 @@ internal class TodayViewModel(
             return
         }
         activeFeedKey = newKey
+        com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.invalidateContext()
         loadJob?.cancel()
         enrichJob?.cancel()
         paletteJob?.cancel()
@@ -390,6 +391,14 @@ internal class TodayViewModel(
                 (repository as? PlayAppRepository)?.cacheTodayState(hydratedUi)
                 warmVisibleIcons(hydratedUi)
                 launchPaletteWarmup(hydratedUi)
+                com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
+                    context = appContext,
+                    repository = repository,
+                    contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
+                        newKey.first,
+                        newKey.second
+                    )
+                )
 
                 val cacheAgeMs = (System.currentTimeMillis() - diskMulti.savedAtMs).coerceAtLeast(0L)
                 if (cacheAgeMs < MULTI_SHELF_FRESH_TTL_MS) {
@@ -535,6 +544,14 @@ internal class TodayViewModel(
                         (repository as? PlayAppRepository)?.cacheTodayState(hydratedUi)
                         warmVisibleIcons(hydratedUi)
                         launchPaletteWarmup(hydratedUi)
+                        com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
+                            context = appContext,
+                            repository = repository,
+                            contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
+                                feedKey.first,
+                                feedKey.second
+                            )
+                        )
                     }
                 }
 
@@ -558,12 +575,17 @@ internal class TodayViewModel(
                     return@launch
                 }
 
-                _uiState.update {
-                    it.copy(
-                        isRefreshing = forceRefresh && hasVisibleShelves,
-                        isLoadingAppleToday = !hasVisibleShelves,
-                        appleTodayLoadFailed = false
-                    )
+                // Automatic stale-cache refresh (> 4h, <= 48h): freeze currently visible cards
+                // and persist fresh data silently to disk ONLY (zero mid-session card swapping).
+                val isSilentDiskOnlyRefresh = !forceRefresh && hasVisibleShelves
+                if (!isSilentDiskOnlyRefresh) {
+                    _uiState.update {
+                        it.copy(
+                            isRefreshing = forceRefresh && hasVisibleShelves,
+                            isLoadingAppleToday = !hasVisibleShelves,
+                            appleTodayLoadFailed = false
+                        )
+                    }
                 }
 
                 val updatesJob = async(Dispatchers.IO) {
@@ -624,34 +646,101 @@ internal class TodayViewModel(
 
                 val existingPool = (playPools.allApps() + localCatalog).distinctBy { it.packageName }
 
-                // Wave 0: Shelf 1 ONLY (1-2 lead hero cards) emits immediately on cold launch (~2-4s).
+                // Wave 0A: First 3 fast cards of Shelf 1 emit immediately on cold launch,
+                // then Wave 0B resolves the remaining cards of Shelf 1 without flickering or resetting scroll.
                 var wave0Matched: List<MatchedTodayShelf> = emptyList()
                 val isColdEmpty = _uiState.value.shelves.isEmpty()
                 if (isColdEmpty && rawShelves.isNotEmpty()) {
-                    wave0Matched = todayFeedRepository.crossMatchShelves(
-                        shelves = rawShelves.take(1),
-                        existingPool = existingPool,
-                        listCandidateLimit = 6,
-                        riverCandidateLimit = 8
-                    )
+                    val firstShelf = rawShelves.first()
+                    val fastCards = firstShelf.cards.take(3)
+                    val restCards = firstShelf.cards.drop(3)
+
+                    val wave0AMatched = if (fastCards.isNotEmpty()) {
+                        todayFeedRepository.crossMatchShelves(
+                            shelves = listOf(firstShelf.copy(cards = fastCards)),
+                            existingPool = existingPool,
+                            listCandidateLimit = 6,
+                            riverCandidateLimit = 8
+                        )
+                    } else {
+                        emptyList()
+                    }
                     ensureActive()
-                    if (wave0Matched.isNotEmpty()) {
+                    wave0Matched = wave0AMatched
+
+                    if (wave0AMatched.isNotEmpty()) {
                         val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
-                        val wave0Ui = buildMultiShelfUiState(
-                            shelves = wave0Matched,
+                        val wave0AUi = buildMultiShelfUiState(
+                            shelves = wave0AMatched,
                             updatesCount = updatesCountCache,
                             isRefreshing = false,
                             isLoadingAppleToday = false,
-                            isLoadingMoreAppleToday = rawShelves.size > 1,
+                            isLoadingMoreAppleToday = restCards.isNotEmpty() || rawShelves.size > 1,
                             appleTodayLoadFailed = false
                         ).let { ui ->
                             if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
                         }
-                        _uiState.value = wave0Ui
+                        _uiState.value = wave0AUi
                         hydratedFromMemory = true
-                        (repository as? PlayAppRepository)?.cacheTodayState(wave0Ui)
-                        warmVisibleIcons(wave0Ui)
-                        launchPaletteWarmup(wave0Ui)
+                        (repository as? PlayAppRepository)?.cacheTodayState(wave0AUi)
+                        warmVisibleIcons(wave0AUi)
+                        launchPaletteWarmup(wave0AUi)
+                        com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
+                            context = appContext,
+                            repository = repository,
+                            contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
+                                activeStorefront,
+                                activeLang
+                            )
+                        )
+                    }
+
+                    // Wave 0B: Remaining cards of Shelf 1 (appended cleanly after first 3 cards)
+                    if (restCards.isNotEmpty()) {
+                        val wave0BMatched = todayFeedRepository.crossMatchShelves(
+                            shelves = listOf(firstShelf.copy(cards = restCards)),
+                            existingPool = existingPool,
+                            listCandidateLimit = 6,
+                            riverCandidateLimit = 8
+                        )
+                        ensureActive()
+                        if (wave0BMatched.isNotEmpty()) {
+                            wave0Matched = if (wave0AMatched.isNotEmpty()) {
+                                val headShelf = wave0AMatched.first()
+                                val tailCards = wave0BMatched.first().cards
+                                val seenIds = headShelf.cards.mapTo(HashSet()) { it.raw.title + "|" + it.raw.artworkUrl }
+                                val appended = headShelf.cards + tailCards.filterNot { (it.raw.title + "|" + it.raw.artworkUrl) in seenIds }
+                                listOf(headShelf.copy(cards = appended))
+                            } else {
+                                wave0BMatched
+                            }
+                            val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
+                            val wave0BUi = buildMultiShelfUiState(
+                                shelves = wave0Matched,
+                                updatesCount = updatesCountCache,
+                                isRefreshing = false,
+                                isLoadingAppleToday = false,
+                                isLoadingMoreAppleToday = rawShelves.size > 1,
+                                appleTodayLoadFailed = false
+                            ).let { ui ->
+                                if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
+                            }
+                            _uiState.value = wave0BUi
+                            hydratedFromMemory = true
+                            (repository as? PlayAppRepository)?.cacheTodayState(wave0BUi)
+                            warmVisibleIcons(wave0BUi)
+                            launchPaletteWarmup(wave0BUi)
+                            if (wave0AMatched.isEmpty()) {
+                                com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
+                                    context = appContext,
+                                    repository = repository,
+                                    contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
+                                        activeStorefront,
+                                        activeLang
+                                    )
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -708,28 +797,39 @@ internal class TodayViewModel(
                 updatesCountCache = withTimeoutOrNull(800L) { updatesJob.await() } ?: updatesCountCache
 
                 if (wave1Matched.isNotEmpty()) {
-                    val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
-                    val wave1Ui = buildMultiShelfUiState(
-                        shelves = wave1Matched,
-                        updatesCount = updatesCountCache,
-                        isRefreshing = false,
-                        isLoadingAppleToday = false,
-                        isLoadingMoreAppleToday = wave2Raw.isNotEmpty(),
-                        appleTodayLoadFailed = false
-                    ).let { ui ->
-                        if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
-                    }
-                    _uiState.value = wave1Ui
-                    hydratedFromMemory = true
-                    (repository as? PlayAppRepository)?.cacheTodayState(wave1Ui)
-                    warmVisibleIcons(wave1Ui)
-                    launchPaletteWarmup(wave1Ui)
-                    if (wave2Raw.isEmpty()) {
-                        val nowMs = System.currentTimeMillis()
-                        lastDiskSavedAtMs = nowMs
-                        todayFeedRepository.saveMultiShelfSnapshot(
-                            TodayMultiShelfSnapshot(nowMs, wave1Matched, updatesCountCache)
-                        )
+                    if (isSilentDiskOnlyRefresh) {
+                        // Disk-only silent refresh: never mutate _uiState.value while user is reading!
+                        if (wave2Raw.isEmpty()) {
+                            val nowMs = System.currentTimeMillis()
+                            lastDiskSavedAtMs = nowMs
+                            todayFeedRepository.saveMultiShelfSnapshot(
+                                TodayMultiShelfSnapshot(nowMs, wave1Matched, updatesCountCache)
+                            )
+                        }
+                    } else {
+                        val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
+                        val wave1Ui = buildMultiShelfUiState(
+                            shelves = wave1Matched,
+                            updatesCount = updatesCountCache,
+                            isRefreshing = false,
+                            isLoadingAppleToday = false,
+                            isLoadingMoreAppleToday = wave2Raw.isNotEmpty(),
+                            appleTodayLoadFailed = false
+                        ).let { ui ->
+                            if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
+                        }
+                        _uiState.value = wave1Ui
+                        hydratedFromMemory = true
+                        (repository as? PlayAppRepository)?.cacheTodayState(wave1Ui)
+                        warmVisibleIcons(wave1Ui)
+                        launchPaletteWarmup(wave1Ui)
+                        if (wave2Raw.isEmpty()) {
+                            val nowMs = System.currentTimeMillis()
+                            lastDiskSavedAtMs = nowMs
+                            todayFeedRepository.saveMultiShelfSnapshot(
+                                TodayMultiShelfSnapshot(nowMs, wave1Matched, updatesCountCache)
+                            )
+                        }
                     }
                 }
 
@@ -746,47 +846,51 @@ internal class TodayViewModel(
                             ensureActive()
                             val combinedShelves = mergeMatchedShelves(wave1Matched, wave2Matched)
                             if (combinedShelves.isNotEmpty()) {
-                                val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
-                                val fullUi = buildMultiShelfUiState(
-                                    shelves = combinedShelves,
-                                    updatesCount = updatesCountCache,
-                                    isRefreshing = false,
-                                    isLoadingAppleToday = false,
-                                    isLoadingMoreAppleToday = false,
-                                    appleTodayLoadFailed = false
-                                ).let { ui ->
-                                    if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
-                                }
-                                _uiState.value = fullUi
-                                hydratedFromMemory = true
-                                (repository as? PlayAppRepository)?.cacheTodayState(fullUi)
-                                warmVisibleIcons(fullUi)
-                                launchPaletteWarmup(fullUi)
                                 val nowMs = System.currentTimeMillis()
                                 lastDiskSavedAtMs = nowMs
                                 todayFeedRepository.saveMultiShelfSnapshot(
                                     TodayMultiShelfSnapshot(nowMs, combinedShelves, updatesCountCache)
                                 )
-                            } else if (_uiState.value.shelves.isEmpty()) {
+                                if (!isSilentDiskOnlyRefresh) {
+                                    val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
+                                    val fullUi = buildMultiShelfUiState(
+                                        shelves = combinedShelves,
+                                        updatesCount = updatesCountCache,
+                                        isRefreshing = false,
+                                        isLoadingAppleToday = false,
+                                        isLoadingMoreAppleToday = false,
+                                        appleTodayLoadFailed = false
+                                    ).let { ui ->
+                                        if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
+                                    }
+                                    _uiState.value = fullUi
+                                    hydratedFromMemory = true
+                                    (repository as? PlayAppRepository)?.cacheTodayState(fullUi)
+                                    warmVisibleIcons(fullUi)
+                                    launchPaletteWarmup(fullUi)
+                                }
+                            } else if (!isSilentDiskOnlyRefresh && _uiState.value.shelves.isEmpty()) {
                                 _uiState.update { it.copy(appleTodayLoadFailed = true) }
                             }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (_: Throwable) {
-                            if (_uiState.value.shelves.isEmpty()) {
+                            if (!isSilentDiskOnlyRefresh && _uiState.value.shelves.isEmpty()) {
                                 _uiState.update { it.copy(appleTodayLoadFailed = true) }
                             }
                         } finally {
-                            _uiState.update {
-                                it.copy(
-                                    isLoadingAppleToday = false,
-                                    isLoadingMoreAppleToday = false,
-                                    isRefreshing = false
-                                )
+                            if (!isSilentDiskOnlyRefresh) {
+                                _uiState.update {
+                                    it.copy(
+                                        isLoadingAppleToday = false,
+                                        isLoadingMoreAppleToday = false,
+                                        isRefreshing = false
+                                    )
+                                }
                             }
                         }
                     }
-                } else if (wave1Matched.isEmpty() && _uiState.value.shelves.isEmpty()) {
+                } else if (!isSilentDiskOnlyRefresh && wave1Matched.isEmpty() && _uiState.value.shelves.isEmpty()) {
                     _uiState.update { it.copy(appleTodayLoadFailed = true) }
                 }
             } catch (ce: CancellationException) {

@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">已浏览完所有游戏</string>
     <string name="games_loading_more">正在加载更多游戏…</string>
     <string name="games_load_error">暂时无法加载游戏</string>
+    <string name="arcade_marquee_title">畅玩 Arcade 精选游戏</string>
+    <string name="arcade_see_all_games">查看全部游戏</string>
+    <string name="credits_source_github">GitHub 源代码</string>
+    <string name="settings_apk_storage">APK 存储</string>
+    <string name="settings_app_page_buttons">应用页面按钮</string>
+    <string name="settings_app_page_buttons_all_on">全部开启</string>
+    <string name="settings_app_page_buttons_count_on">已开启 %1$d 项</string>
+    <string name="settings_app_page_buttons_off">关闭</string>
+    <string name="settings_download_preferences">下载偏好设置</string>
+    <string name="settings_region_and_currency">地区与货币</string>
+    <string name="settings_switch_account">切换账号</string>
+    <string name="updates_installed_from_versions">从历史版本安装</string>
+    <string name="updates_warning_confirmed_modded">已修改的应用 — 更新可能失败或覆盖该应用</string>
+    <string name="updates_warning_sideloaded_maybe_modded">侧载 / 已修改 — 更新可能会覆盖该应用</string>
 </resources>

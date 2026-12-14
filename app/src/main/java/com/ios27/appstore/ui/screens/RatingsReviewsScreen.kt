@@ -380,7 +380,8 @@ internal fun DetailReviewCard(
     onToggleFavoriteLanguage: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier,
     collapsedMaxLines: Int = 4,
-    collapsedReplyMaxLines: Int = 3
+    collapsedReplyMaxLines: Int = 3,
+    fixedCollapsedHeight: androidx.compose.ui.unit.Dp? = null
 ) {
     var expanded by remember(review.id) { mutableStateOf(false) }
     var showSourceTooltip by remember(review.id) { mutableStateOf(false) }
@@ -421,8 +422,17 @@ internal fun DetailReviewCard(
 
     val canExpandCard = collapsedMaxLines != Int.MAX_VALUE || collapsedReplyMaxLines != Int.MAX_VALUE
 
+    val useUniformCollapsedHeight = fixedCollapsedHeight != null && !expanded
+
     Column(
         modifier = modifier
+            .then(
+                if (useUniformCollapsedHeight && fixedCollapsedHeight != null) {
+                    Modifier.height(fixedCollapsedHeight)
+                } else {
+                    Modifier
+                }
+            )
             .clip(DETAIL_REVIEW_CARD_SHAPE)
             .background(palette.secondarySurface)
             .then(
@@ -542,69 +552,77 @@ internal fun DetailReviewCard(
             }
         }
 
-        if (activeComment.isNotBlank()) {
-            Spacer(Modifier.height(10.dp))
-            CompositionLocalProvider(LocalLayoutDirection provides contentLayoutDirection) {
-                Text(
-                    text = activeComment,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                    color = palette.primaryText,
-                    textAlign = TextAlign.Start,
-                    maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(fontFamily = IosFontFamily, textDirection = contentTextDirection),
-                    modifier = Modifier.fillMaxWidth()
-                )
+        Column(
+            modifier = if (useUniformCollapsedHeight) {
+                Modifier.fillMaxWidth().weight(1f)
+            } else {
+                Modifier.fillMaxWidth()
             }
-        }
-
-        if (!activeReply.isNullOrBlank()) {
-            Spacer(Modifier.height(12.dp))
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(palette.hairline)
-            )
-            Spacer(Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.ratings_developer_response),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = palette.primaryText
-                )
-                if (!review.developerReplyDate.isNullOrBlank()) {
+        ) {
+            if (activeComment.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                CompositionLocalProvider(LocalLayoutDirection provides contentLayoutDirection) {
                     Text(
-                        text = review.developerReplyDate.orEmpty(),
-                        fontSize = 12.sp,
-                        color = palette.secondaryText
+                        text = activeComment,
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                        color = palette.primaryText,
+                        textAlign = TextAlign.Start,
+                        maxLines = if (expanded) Int.MAX_VALUE else collapsedMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFamily = IosFontFamily, textDirection = contentTextDirection),
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            CompositionLocalProvider(LocalLayoutDirection provides contentLayoutDirection) {
-                Text(
-                    text = activeReply,
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = palette.secondaryText,
-                    textAlign = TextAlign.Start,
-                    maxLines = if (expanded) Int.MAX_VALUE else collapsedReplyMaxLines,
-                    overflow = TextOverflow.Ellipsis,
-                    style = TextStyle(fontFamily = IosFontFamily, textDirection = contentTextDirection),
-                    modifier = Modifier.fillMaxWidth()
+
+            if (!activeReply.isNullOrBlank() && (!useUniformCollapsedHeight || activeComment.isBlank())) {
+                Spacer(Modifier.height(12.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(palette.hairline)
                 )
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = stringResource(R.string.ratings_developer_response),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.primaryText
+                    )
+                    if (!review.developerReplyDate.isNullOrBlank()) {
+                        Text(
+                            text = review.developerReplyDate.orEmpty(),
+                            fontSize = 12.sp,
+                            color = palette.secondaryText
+                        )
+                    }
+                }
+                Spacer(Modifier.height(4.dp))
+                CompositionLocalProvider(LocalLayoutDirection provides contentLayoutDirection) {
+                    Text(
+                        text = activeReply,
+                        fontSize = 13.sp,
+                        lineHeight = 18.sp,
+                        color = palette.secondaryText,
+                        textAlign = TextAlign.Start,
+                        maxLines = if (expanded) Int.MAX_VALUE else collapsedReplyMaxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        style = TextStyle(fontFamily = IosFontFamily, textDirection = contentTextDirection),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
-        // Understated iOS Translate Footer + Compact Target Language Pill
-        Spacer(Modifier.height(12.dp))
+        // Understated iOS Translate Footer + Compact Target Language Pill (pinned to bottom on uniform carousel cards)
+        Spacer(Modifier.height(if (useUniformCollapsedHeight) 8.dp else 12.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,

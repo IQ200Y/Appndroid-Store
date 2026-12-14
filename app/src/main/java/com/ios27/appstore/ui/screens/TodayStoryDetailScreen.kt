@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -55,6 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -361,6 +364,9 @@ fun TodayStoryDetailScreen(
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val canPlayHeroVideo = isLifecycleResumed && !glassConfig.isBatterySaverOverrideActive
 
+    val layout = com.ios27.appstore.ui.theme.LocalAppWindowLayout.current
+    val isTablet = layout.isTablet
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -369,7 +375,16 @@ fun TodayStoryDetailScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxSize()
+                .then(
+                    if (isTablet) {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .widthIn(max = layout.detailMaxContentWidth)
+                            .fillMaxHeight()
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                )
                 .then(
                     if (glassConfig.cardsAndToolbarsBlurEnabled) {
                         Modifier.hazeSource(storyHaze)
@@ -1143,11 +1158,18 @@ private fun TodayStoryHeroHeader(
                     )
                 )
             }
+            val isTabletHero = com.ios27.appstore.ui.theme.LocalAppWindowLayout.current.isTablet
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(naturalAspect)
-                    .heightIn(min = 250.dp)
+                    .then(
+                        if (isTabletHero) {
+                            Modifier.heightIn(min = 250.dp, max = 560.dp)
+                        } else {
+                            Modifier.heightIn(min = 250.dp)
+                        }
+                    )
             ) {
                 val ctx = LocalContext.current
                 val req = remember(meta.artworkUrl) {
@@ -1247,21 +1269,42 @@ private fun TodayStoryHeroHeader(
                 }
             }
         } else {
-            val featherBrush = remember(baseColor, surfaceBg) {
-                Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Black.copy(alpha = 0.22f),
-                        0.35f to Color.Transparent,
-                        0.68f to baseColor.copy(alpha = 0.72f),
-                        0.92f to baseColor.copy(alpha = 0.96f),
-                        1.00f to surfaceBg
+            val isTabletVideoHero = com.ios27.appstore.ui.theme.LocalAppWindowLayout.current.isTablet
+            val featherBrush = remember(baseColor, surfaceBg, isTabletVideoHero) {
+                if (isTabletVideoHero) {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Black.copy(alpha = 0.18f),
+                            0.42f to Color.Transparent,
+                            0.72f to baseColor.copy(alpha = 0.68f),
+                            0.90f to baseColor.copy(alpha = 0.94f),
+                            0.97f to surfaceBg,
+                            1.00f to surfaceBg
+                        )
                     )
-                )
+                } else {
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.Black.copy(alpha = 0.22f),
+                            0.35f to Color.Transparent,
+                            0.68f to baseColor.copy(alpha = 0.72f),
+                            0.92f to baseColor.copy(alpha = 0.96f),
+                            1.00f to surfaceBg
+                        )
+                    )
+                }
             }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (hasVideo) 410.dp else 250.dp)
+                    .height(
+                        if (hasVideo) {
+                            if (isTabletVideoHero) 460.dp else 410.dp
+                        } else {
+                            250.dp
+                        }
+                    )
+                    .clipToBounds()
                     .background(baseColor)
             ) {
                 if (meta.artworkUrl.isNotBlank()) {

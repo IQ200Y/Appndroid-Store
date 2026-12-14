@@ -50,6 +50,25 @@ fun ShelfScreen(
         )
         return
     }
+    val cachedArcadeShelf = remember(feedKey) {
+        com.ios27.appstore.data.repository.ArcadeResolvedShelfCache.getByFeedKey(feedKey)
+    }
+    if (cachedArcadeShelf != null) {
+        IosCategoryListScreen(
+            title = cachedArcadeShelf.title,
+            apps = cachedArcadeShelf.apps,
+            isLoading = false,
+            isRanked = false,
+            hasMore = false,
+            emptyMessage = stringResource(R.string.search_no_apps_category),
+            isTabActive = true,
+            onLoadMore = {},
+            onRetry = {},
+            onBack = onBack,
+            onOpenApp = onOpenApp
+        )
+        return
+    }
     val paged = rememberPagedFeed(repository, feedKey)
     IosCategoryListScreen(
         title = ShelfSpecs.localizedTitleFor(feedKey),

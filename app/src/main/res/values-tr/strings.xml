@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">Oyunların sonuna ulaştınız</string>
     <string name="games_loading_more">Daha fazla oyun yükleniyor…</string>
     <string name="games_load_error">Oyunlar şu anda yüklenemedi</string>
+    <string name="arcade_marquee_title">Arcade\'in En İyilerini Oyna</string>
+    <string name="arcade_see_all_games">Tüm Oyunları Gör</string>
+    <string name="credits_source_github">GitHub\'da Kaynak Kodu</string>
+    <string name="settings_apk_storage">APK Depolama</string>
+    <string name="settings_app_page_buttons">Uygulama Sayfası Düğmeleri</string>
+    <string name="settings_app_page_buttons_all_on">Tümü Açık</string>
+    <string name="settings_app_page_buttons_count_on">%1$d Açık</string>
+    <string name="settings_app_page_buttons_off">Kapalı</string>
+    <string name="settings_download_preferences">İndirme Tercihleri</string>
+    <string name="settings_region_and_currency">Bölge ve Para Birimi</string>
+    <string name="settings_switch_account">HESAP DEĞİŞTİR</string>
+    <string name="updates_installed_from_versions">Sürümlerden yüklendi</string>
+    <string name="updates_warning_confirmed_modded">Modlu uygulama — güncelleme başarısız olabilir veya yerini alabilir</string>
+    <string name="updates_warning_sideloaded_maybe_modded">Harici / modlu — güncelleme yerini alabilir</string>
 </resources>

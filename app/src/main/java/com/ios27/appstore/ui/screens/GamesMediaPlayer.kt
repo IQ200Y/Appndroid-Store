@@ -51,6 +51,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -157,11 +159,13 @@ internal fun GamesAutoPlayVideoOverlay(
 ) {
     if (videoUrl.isBlank()) return
     val context = LocalContext.current
+    val appCtx = remember(context) { context.applicationContext }
     val lifecycleOwner = LocalLifecycleOwner.current
     var isLifecycleResumed by remember { mutableStateOf(true) }
     var hasFirstFrame by remember(videoUrl) { mutableStateOf(false) }
     val aspectFrameRef = remember(videoUrl) { arrayOfNulls<AspectRatioVideoFrame>(1) }
     val textureViewRef = remember(videoUrl) { arrayOfNulls<TextureView>(1) }
+    val latestAspectRatioRef = remember(videoUrl) { floatArrayOf(0f) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -176,12 +180,28 @@ internal fun GamesAutoPlayVideoOverlay(
     }
 
     val player = remember(videoUrl) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = if (muted) 0f else 1f
-            setMediaItem(MediaItem.fromUri(videoUrl))
-            prepare()
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(appCtx)
+            .setInitialBitrateEstimate(12_000_000L)
+            .build()
+        val trackSelector = DefaultTrackSelector(appCtx).apply {
+            setParameters(
+                buildUponParameters()
+                    .setMinVideoBitrate(1_500_000)
+                    .setMinVideoSize(720, 480)
+                    .setExceedVideoConstraintsIfNecessary(true)
+                    .setExceedRendererCapabilitiesIfNecessary(true)
+            )
         }
+        ExoPlayer.Builder(appCtx)
+            .setBandwidthMeter(bandwidthMeter)
+            .setTrackSelector(trackSelector)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = if (muted) 0f else 1f
+                setMediaItem(MediaItem.fromUri(videoUrl))
+                prepare()
+            }
     }
 
     DisposableEffect(player) {
@@ -193,9 +213,10 @@ internal fun GamesAutoPlayVideoOverlay(
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    val ratio = (videoSize.width.toFloat() / videoSize.height.toFloat()) *
-                        videoSize.pixelWidthHeightRatio
+                    val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                        videoSize.height.toFloat()
                     if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
                         aspectFrameRef[0]?.setAspectRatio(ratio)
                         onVideoAspectRatioKnown?.invoke(ratio)
                     }
@@ -246,11 +267,37 @@ internal fun GamesAutoPlayVideoOverlay(
             aspectFrame.addView(tv)
             aspectFrameRef[0] = aspectFrame
             textureViewRef[0] = tv
+            val knownRatio = latestAspectRatioRef[0]
+            if (knownRatio > 0f) {
+                aspectFrame.setAspectRatio(knownRatio)
+            } else {
+                val vs = player.videoSize
+                if (vs.width > 0 && vs.height > 0) {
+                    val ratio = (vs.width.toFloat() * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+                    if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
+                        aspectFrame.setAspectRatio(ratio)
+                    }
+                }
+            }
             player.setVideoTextureView(tv)
             aspectFrame
         },
         update = { frame ->
             frame.setResizeMode(resizeMode)
+            val knownRatio = latestAspectRatioRef[0]
+            if (knownRatio > 0f) {
+                frame.setAspectRatio(knownRatio)
+            } else {
+                val vs = player.videoSize
+                if (vs.width > 0 && vs.height > 0) {
+                    val ratio = (vs.width.toFloat() * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+                    if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
+                        frame.setAspectRatio(ratio)
+                    }
+                }
+            }
         },
         modifier = modifier.alpha(revealAlpha)
     )

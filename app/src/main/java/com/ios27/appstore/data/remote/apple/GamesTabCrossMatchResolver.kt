@@ -26,6 +26,7 @@ import java.io.File
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -154,11 +155,13 @@ class GamesTabCrossMatchResolver internal constructor(
     ): AppInfo? {
         if (lockup.isArcade || lockup.title.isBlank()) return null
         if (isAppleFirstParty(lockup.developerName)) return null
-        if (isKnownIosOrConsoleExclusive(lockup.title)) return null
+        if (isKnownIosOrConsoleExclusive(lockup.title) ||
+            (lockup.canonicalSlug.isNotBlank() && isKnownIosOrConsoleExclusive(lockup.canonicalSlug))
+        ) return null
 
         val key = buildCacheKey(lockup)
         val now = nowMs()
-        val flagshipAliasPkg = resolveFlagshipPackageAlias(lockup.title, lockup.bundleId)
+        val flagshipAliasPkg = resolveFlagshipPackageAlias(lockup.title, lockup.bundleId, lockup.canonicalSlug)
 
         // 1. Check persistent cache first — NEVER honor stale NOT_FOUND when a verified flagship alias exists
         memoryCache[key]?.let { entry ->
@@ -279,7 +282,11 @@ class GamesTabCrossMatchResolver internal constructor(
                 queries += "$base $devToken"
             }
         }
-        return queries.distinct().take(2)
+        val slugClean = lockup.canonicalSlug.trim()
+        if (slugClean.length >= 3 && !slugClean.equals(normalizeTitle(raw), ignoreCase = true)) {
+            queries += slugClean
+        }
+        return queries.distinct().take(3)
     }
 
     private fun findBestVerifiedMatch(
@@ -317,32 +324,54 @@ class GamesTabCrossMatchResolver internal constructor(
         }
 
         val appleNorm = normalizeTitle(lockup.title)
+        val slugNorm = normalizeTitle(lockup.canonicalSlug)
         val playNorm = normalizeTitle(candidate.name)
-        if (appleNorm.isEmpty() || playNorm.isEmpty()) return false
-        if (appleNorm == playNorm) return true
+        if ((appleNorm.isEmpty() && slugNorm.isEmpty()) || playNorm.isEmpty()) return false
+        if (appleNorm.isNotEmpty() && appleNorm == playNorm) return true
+        if (slugNorm.isNotEmpty() && slugNorm == playNorm) return true
 
-        val appleCore = coreTokens(appleNorm)
         val playCore = coreTokens(playNorm)
-        if (appleCore.isEmpty() || playCore.isEmpty()) return false
-        if (appleCore == playCore) return true
+        if (playCore.isEmpty()) return false
 
-        // Prevent spin-offs / sequels (e.g. "Arknights: Endfield", "Kingdom Rush 5: Alliance",
-        // "Pokémon TCG Pocket") from false-matching the shorter base game ("Arknights", "Kingdom Rush").
-        if (hasMissingDistinguishingToken(lockup.title, appleCore, playCore)) {
-            return false
+        // Enforce strict edition/sequel preservation on canonical English slug when Play title is Latin
+        if (slugNorm.isNotEmpty() && playNorm.any { it in 'a'..'z' }) {
+            val slugCore = coreTokens(slugNorm)
+            if (slugCore.isNotEmpty() && hasMissingDistinguishingToken(lockup.canonicalSlug, slugCore, playCore)) {
+                return false
+            }
         }
 
         val devMatch = shareDeveloper(lockup.developerName, candidate.developer, lockup.bundleId, candidate.packageName)
-        val overlap = jaccard(appleCore, playCore)
-
-        // High-precision matching: reject obscure 0-review knockoffs matching famous PC/console titles
-        if (devMatch) {
-            return overlap >= 0.55
-        }
         val hasLegitimacy = candidate.downloadCount >= 10_000L || candidate.ratingCount >= 200L
-        return overlap >= 0.80 &&
-            appleCore.firstOrNull() == playCore.firstOrNull() &&
-            hasLegitimacy
+
+        val appleCore = coreTokens(appleNorm)
+        if (appleCore.isNotEmpty()) {
+            if (appleCore == playCore) return true
+            if (hasMissingDistinguishingToken(lockup.title, appleCore, playCore)) {
+                return false
+            }
+            val overlap = jaccard(appleCore, playCore)
+            if (devMatch && overlap >= 0.55) return true
+            if (overlap >= 0.80 && appleCore.firstOrNull() == playCore.firstOrNull() && hasLegitimacy) {
+                return true
+            }
+        }
+
+        // Non-Latin localized title fallback: match canonical English slug against Play title
+        if (slugNorm.isNotEmpty() && slugNorm != appleNorm) {
+            val slugCore = coreTokens(slugNorm)
+            if (slugCore.isNotEmpty()) {
+                if (slugCore == playCore) return true
+                if (!hasMissingDistinguishingToken(lockup.canonicalSlug, slugCore, playCore)) {
+                    val overlap = jaccard(slugCore, playCore)
+                    if (devMatch && overlap >= 0.55) return true
+                    if (overlap >= 0.80 && slugCore.firstOrNull() == playCore.firstOrNull() && hasLegitimacy) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
     }
 
     private fun isRejectedKnockoff(appleTitle: String, candidate: AppInfo): Boolean {
@@ -471,8 +500,8 @@ class GamesTabCrossMatchResolver internal constructor(
         private const val TAG = "GamesTabCrossMatch"
         private const val CACHE_FILE_NAME = "apple_games_crossmatch_v5.json"
         private const val NOT_FOUND_SENTINEL = "NOT_FOUND"
-        private const val HIT_TTL_MS = 7L * 24L * 60L * 60L * 1000L
-        private const val MISS_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        private val HIT_TTL_MS = TimeUnit.DAYS.toMillis(7)
+        private val MISS_TTL_MS = TimeUnit.HOURS.toMillis(24)
         private const val MAX_CONCURRENT_LOOKUPS = 6
         private const val PER_ITEM_TIMEOUT_MS = 4_500L
 
@@ -614,23 +643,33 @@ class GamesTabCrossMatchResolver internal constructor(
             "com.playrix.township" to "com.playrix.township"
         )
 
-        private fun resolveFlagshipPackageAlias(rawTitle: String, bundleId: String = ""): String? {
+        private fun resolveFlagshipPackageAlias(
+            rawTitle: String,
+            bundleId: String = "",
+            canonicalSlug: String = ""
+        ): String? {
             if (bundleId.isNotBlank()) {
                 FLAGSHIP_BUNDLE_ALIASES[bundleId.lowercase(Locale.US)]?.let { return it }
             }
             val norm = normalizeTitle(rawTitle)
-            if (norm.isEmpty()) return null
-            FLAGSHIP_PACKAGE_ALIASES[norm]?.let { return it }
-            val parts = rawTitle.split(Regex("[:|\\-–—]"), limit = 2)
-            val beforeDelimiter = normalizeTitle(parts.firstOrNull().orEmpty())
-            val afterDelimiter = normalizeTitle(parts.getOrNull(1).orEmpty())
-            // Only fall back to beforeDelimiter when afterDelimiter is empty or generic marketing copy
-            // (never map "Arknights: Endfield" -> "Arknights" or "Kingdom Rush: Origins" -> "Kingdom Rush"!)
-            if (beforeDelimiter.isNotEmpty() && (afterDelimiter.isEmpty() || isGenericSubtitle(afterDelimiter))) {
-                FLAGSHIP_PACKAGE_ALIASES[beforeDelimiter]?.let { return it }
+            if (norm.isNotEmpty()) {
+                FLAGSHIP_PACKAGE_ALIASES[norm]?.let { return it }
+                val parts = rawTitle.split(Regex("[:|\\-–—]"), limit = 2)
+                val beforeDelimiter = normalizeTitle(parts.firstOrNull().orEmpty())
+                val afterDelimiter = normalizeTitle(parts.getOrNull(1).orEmpty())
+                // Only fall back to beforeDelimiter when afterDelimiter is empty or generic marketing copy
+                // (never map "Arknights: Endfield" -> "Arknights" or "Kingdom Rush: Origins" -> "Kingdom Rush"!)
+                if (beforeDelimiter.isNotEmpty() && (afterDelimiter.isEmpty() || isGenericSubtitle(afterDelimiter))) {
+                    FLAGSHIP_PACKAGE_ALIASES[beforeDelimiter]?.let { return it }
+                }
+                if (afterDelimiter.isNotEmpty()) {
+                    FLAGSHIP_PACKAGE_ALIASES[afterDelimiter]?.let { return it }
+                }
             }
-            if (afterDelimiter.isNotEmpty()) {
-                FLAGSHIP_PACKAGE_ALIASES[afterDelimiter]?.let { return it }
+            // Non-Latin localized title fallback: strict exact normalized match on canonical English slug
+            val slugNorm = normalizeTitle(canonicalSlug)
+            if (slugNorm.isNotEmpty() && slugNorm != norm) {
+                FLAGSHIP_PACKAGE_ALIASES[slugNorm]?.let { return it }
             }
             return null
         }

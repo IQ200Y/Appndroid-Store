@@ -19,14 +19,17 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -109,6 +112,7 @@ import com.ios27.appstore.ui.components.appContextClickable
 import com.ios27.appstore.ui.components.morphMenuAnchor
 import com.ios27.appstore.ui.components.rememberIosMorphMenuAnchor
 import com.ios27.appstore.ui.theme.LocalAppColors
+import com.ios27.appstore.ui.theme.LocalAppWindowLayout
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
@@ -456,6 +460,9 @@ fun GamesEditorialDetailScreen(
         }
     }
 
+    val layout = LocalAppWindowLayout.current
+    val isTablet = layout.isTablet
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -464,7 +471,16 @@ fun GamesEditorialDetailScreen(
         LazyColumn(
             state = listState,
             modifier = Modifier
-                .fillMaxSize()
+                .then(
+                    if (isTablet) {
+                        Modifier
+                            .align(Alignment.TopCenter)
+                            .widthIn(max = layout.detailMaxContentWidth)
+                            .fillMaxHeight()
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+                )
                 .then(
                     if (glassConfig.cardsAndToolbarsBlurEnabled) Modifier.hazeSource(screenHaze) else Modifier
                 )
@@ -484,8 +500,16 @@ fun GamesEditorialDetailScreen(
                     label = "detailHeroPosterAlpha"
                 )
                 val isWideStageVideo = heroVideoUrl.isNotBlank() && heroVideoRatio >= 1.4f
-                val videoFeatherBrush = remember(isWideStageVideo) {
-                    if (isWideStageVideo) {
+                val videoFeatherBrush = remember(isWideStageVideo, isTablet) {
+                    if (isTablet) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Black,
+                                0.84f to Color.Black,
+                                1.00f to Color.Transparent
+                            )
+                        )
+                    } else if (isWideStageVideo) {
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.00f to Color.Transparent,
@@ -507,21 +531,46 @@ fun GamesEditorialDetailScreen(
                 val scrimTone = remember(heroBgColor) {
                     if (heroBgColor.luminance() > 0.45f) Color.Black else heroBgColor
                 }
-                val heroMeltScrim = remember(scrimTone, surfaceBg) {
-                    Brush.verticalGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.Transparent,
-                            0.48f to Color.Transparent,
-                            0.74f to scrimTone.copy(alpha = 0.65f),
-                            0.92f to scrimTone.copy(alpha = 0.92f),
-                            1.00f to surfaceBg
+                val heroMeltScrim = remember(scrimTone, surfaceBg, isTablet) {
+                    if (isTablet) {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Transparent,
+                                0.64f to Color.Transparent,
+                                0.84f to surfaceBg.copy(alpha = 0.72f),
+                                1.00f to surfaceBg
+                            )
                         )
-                    )
+                    } else {
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.Transparent,
+                                0.48f to Color.Transparent,
+                                0.74f to scrimTone.copy(alpha = 0.65f),
+                                0.92f to scrimTone.copy(alpha = 0.92f),
+                                1.00f to surfaceBg
+                            )
+                        )
+                    }
                 }
-                Box(
-                    modifier = Modifier
+                val heroContainerModifier = if (isTablet) {
+                    if (isWideStageVideo) {
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                            .heightIn(max = 500.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .height(460.dp)
+                    }
+                } else {
+                    Modifier
                         .fillMaxWidth()
                         .height(390.dp)
+                }
+                Box(
+                    modifier = heroContainerModifier
                         .background(heroBgColor)
                 ) {
                     if (heroPosterAlpha > 0f) {
@@ -575,7 +624,7 @@ fun GamesEditorialDetailScreen(
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
                                 .then(
-                                    if (isWideStageVideo) {
+                                    if (!isTablet && isWideStageVideo) {
                                         Modifier
                                             .statusBarsPadding()
                                             .padding(top = 12.dp)

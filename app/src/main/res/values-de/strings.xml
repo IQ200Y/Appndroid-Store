@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">Du hast das Ende von Spiele erreicht</string>
     <string name="games_loading_more">Weitere Spiele werden geladen…</string>
     <string name="games_load_error">Spiele konnten gerade nicht geladen werden</string>
+    <string name="arcade_marquee_title">Spiele das Beste aus Arcade</string>
+    <string name="arcade_see_all_games">Alle Spiele anzeigen</string>
+    <string name="credits_source_github">Quellcode auf GitHub</string>
+    <string name="settings_apk_storage">APK-Speicher</string>
+    <string name="settings_app_page_buttons">App-Seiten-Tasten</string>
+    <string name="settings_app_page_buttons_all_on">Alle an</string>
+    <string name="settings_app_page_buttons_count_on">%1$d an</string>
+    <string name="settings_app_page_buttons_off">Aus</string>
+    <string name="settings_download_preferences">Download-Einstellungen</string>
+    <string name="settings_region_and_currency">Region &amp; Währung</string>
+    <string name="settings_switch_account">KONTO WECHSELN</string>
+    <string name="updates_installed_from_versions">Aus Versionen installiert</string>
+    <string name="updates_warning_confirmed_modded">Modifizierte App — Update kann fehlschlagen oder sie ersetzen</string>
+    <string name="updates_warning_sideloaded_maybe_modded">Sideloaded / modifiziert — Update kann sie ersetzen</string>
 </resources>

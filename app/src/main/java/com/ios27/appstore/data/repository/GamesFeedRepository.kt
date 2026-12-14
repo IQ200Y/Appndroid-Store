@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * In-memory lookup for dynamically resolved Apple Games editorial shelves so tapping
@@ -119,7 +120,8 @@ data class GamesTabDiskSnapshot(
     val ribbonPills: List<GamesRibbonPillItem> = emptyList(),
     val heroes: List<GamesMatchedHeroRecord> = emptyList(),
     val shelves: List<GamesResolvedShelfRecord> = emptyList(),
-    val savedAtMs: Long = System.currentTimeMillis()
+    val savedAtMs: Long = System.currentTimeMillis(),
+    val fetchedAtMillis: Long = savedAtMs
 )
 
 /**
@@ -141,6 +143,15 @@ internal class GamesFeedRepository(
 
     fun loadDiskSnapshot(storefront: String, langCode: String): GamesTabDiskSnapshot? =
         diskStore.load(storefront, langCode)
+
+    fun isSnapshotStale(
+        snapshot: GamesTabDiskSnapshot,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        val ts = snapshot.fetchedAtMillis
+        if (ts <= 0L) return true
+        return (nowMs - ts) >= STALE_REFRESH_INTERVAL_MS
+    }
 
     suspend fun saveDiskSnapshot(snapshot: GamesTabDiskSnapshot) {
         withContext(Dispatchers.IO) {
@@ -348,6 +359,7 @@ internal class GamesFeedRepository(
 
     companion object {
         private const val TAG = "GamesFeedRepository"
+        val STALE_REFRESH_INTERVAL_MS: Long = TimeUnit.HOURS.toMillis(4)
     }
 }
 
@@ -370,7 +382,7 @@ private class GamesTabSnapshotStore(private val cacheDir: File) {
         if (!file.exists()) return null
         val root = JsonParser.parseString(file.readText()).asJsonObject
         val savedAt = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-        if (System.currentTimeMillis() - savedAt > SNAPSHOT_TTL_MS) return null
+        val fetchedAt = root.get("fetchedAtMillis")?.takeIf { it.isJsonPrimitive }?.asLong ?: savedAt
 
         val pills = ArrayList<GamesRibbonPillItem>()
         root.getAsJsonArray("ribbonPills")?.forEach { el ->
@@ -506,7 +518,8 @@ private class GamesTabSnapshotStore(private val cacheDir: File) {
             ribbonPills = pills,
             heroes = heroes,
             shelves = shelves,
-            savedAtMs = savedAt
+            savedAtMs = savedAt,
+            fetchedAtMillis = fetchedAt
         )
     }.getOrNull()
 
@@ -517,6 +530,7 @@ private class GamesTabSnapshotStore(private val cacheDir: File) {
                     addProperty("storefront", snapshot.storefront)
                     addProperty("langCode", snapshot.langCode)
                     addProperty("savedAtMs", snapshot.savedAtMs)
+                    addProperty("fetchedAtMillis", snapshot.fetchedAtMillis)
 
                     val pillsArr = JsonArray()
                     snapshot.ribbonPills.forEach { p ->

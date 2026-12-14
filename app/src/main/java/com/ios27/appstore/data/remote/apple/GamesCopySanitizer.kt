@@ -213,8 +213,8 @@ object GamesCopySanitizer {
         } else {
             text = IPHONE_IPAD_GOTY_EN.replace(text, "Game of the Year")
         }
-        text = APP_STORE_AWARDS_REGEX.replace(text, if (isArabic) "جوائز الألعاب" else "Game Awards")
-        text = APP_STORE_EDITORS_REGEX.replace(text, if (isArabic) "المحررين" else "Editors")
+        text = APP_STORE_AWARDS_REGEX.replace(text, StoreLocaleCopyMaps.gameAwardsWord(langCode))
+        text = APP_STORE_EDITORS_REGEX.replace(text, StoreLocaleCopyMaps.editorsWord(langCode))
         text = APP_STORE_AR_EDITORS.replace(text, "المحررين")
         text = GAME_CENTER_AR.replace(text, "")
         text = GAME_CENTER_GENERIC.replace(text, "")
@@ -251,7 +251,7 @@ object GamesCopySanitizer {
         if (GAME_CENTER_SCORES_EN.containsMatchIn(text)) {
             text = GAME_CENTER_SCORES_EN.replace(
                 text,
-                if (isArabic) "استعرض أعلى نقاطك" else "Show off your high scores"
+                StoreLocaleCopyMaps.showOffHighScores(langCode)
             )
         } else if (isArabic && GAME_CENTER_AR.containsMatchIn(text)) {
             text = if (text.contains("نقاط") || text.contains("نتائج") || text.contains("النتائج")) {
@@ -262,9 +262,9 @@ object GamesCopySanitizer {
         }
         text = SELECTED_BY_APP_STORE_EN.replace(
             text,
-            if (isArabic) "باختيار المحررين" else "Selected by Editors"
+            StoreLocaleCopyMaps.selectedByEditors(langCode)
         )
-        text = APP_STORE_EDITORS_REGEX.replace(text, if (isArabic) "المحررين" else "Editors")
+        text = APP_STORE_EDITORS_REGEX.replace(text, StoreLocaleCopyMaps.editorsWord(langCode))
         text = APP_STORE_AR_EDITORS.replace(text, "المحررين")
         text = GAME_CENTER_GENERIC.replace(text, "")
         text = APPLE_PLATFORM_PHRASES.replace(text, "")
@@ -275,11 +275,13 @@ object GamesCopySanitizer {
     fun sanitizeBadge(raw: String, langCode: String): String {
         val trimmed = decodeHtmlEntities(raw).replace('\u00A0', ' ').trim()
         if (trimmed.isEmpty()) return ""
+        val upper = trimmed.uppercase(Locale.US)
         if (langCode.startsWith("ar", ignoreCase = true)) {
-            val upper = trimmed.uppercase(Locale.US)
             ARABIC_BADGE_MAP[upper]?.let { return it }
             val normalizedDash = upper.replace('–', '-').replace('—', '-')
             ARABIC_BADGE_MAP[normalizedDash]?.let { return it }
+        } else {
+            StoreLocaleCopyMaps.localizeBadge(upper, langCode)?.let { return it }
         }
         return sanitizeTitle(trimmed, langCode)
     }
@@ -297,18 +299,16 @@ object GamesCopySanitizer {
         playCategory: String?,
         appLang: String
     ): String {
-        val isArabic = appLang.startsWith("ar", ignoreCase = true)
-
         val cleanApple = appleSubtitle?.let(::decodeHtmlEntities)?.replace('\u00A0', ' ')?.trim().orEmpty()
         if (cleanApple.isNotEmpty() && !cleanApple.contains("...") && !cleanApple.contains("…")) {
-            localizeRawGenreIfKnown(cleanApple, isArabic)?.let { return it }
+            localizeRawGenreIfKnown(cleanApple, appLang)?.let { return it }
             val sanitized = sanitizeSubtitle(cleanApple, appLang)
             if (sanitized.isNotEmpty()) return sanitized
         }
 
         val cleanPlay = playSubtitle?.replace('\u00A0', ' ')?.trim().orEmpty()
         if (cleanPlay.isNotEmpty()) {
-            localizeRawGenreIfKnown(cleanPlay, isArabic)?.let { return it }
+            localizeRawGenreIfKnown(cleanPlay, appLang)?.let { return it }
             if (cleanPlay.length in 3..42 && !cleanPlay.contains("...") && !cleanPlay.contains("…")) {
                 return cleanPlay
             }
@@ -316,12 +316,12 @@ object GamesCopySanitizer {
 
         val cleanCat = playCategory?.replace('\u00A0', ' ')?.trim().orEmpty()
         if (cleanCat.isNotEmpty()) {
-            localizeRawGenreIfKnown(cleanCat, isArabic)?.let { return it }
+            localizeRawGenreIfKnown(cleanCat, appLang)?.let { return it }
             val stripped = stripGamePrefix(cleanCat)
             if (stripped.isNotEmpty()) return stripped
         }
 
-        return if (isArabic) "ألعاب" else "Games"
+        return StoreLocaleCopyMaps.gamesWord(appLang)
     }
 
     /**
@@ -366,16 +366,18 @@ object GamesCopySanitizer {
         return EXCLUDED_AWARD_TOKENS.any { token -> lower.contains(token) }
     }
 
-    private fun localizeRawGenreIfKnown(raw: String, isArabic: Boolean): String? {
+    private fun localizeRawGenreIfKnown(raw: String, langCode: String): String? {
         val stripped = stripGamePrefix(raw).lowercase(Locale.US)
         if (stripped.isEmpty()) return null
-        if (isArabic) {
+        if (langCode.startsWith("ar", ignoreCase = true)) {
             ARABIC_GENRE_MAP[stripped]?.let { return it }
+        } else if (!langCode.startsWith("en", ignoreCase = true)) {
+            StoreLocaleCopyMaps.localizePlayGenre(stripped, langCode)?.let { return it }
         }
         if (raw.startsWith("GAME_", ignoreCase = true) ||
             raw.startsWith("Game ", ignoreCase = true)
         ) {
-            return stripped.split(' ')
+            return StoreLocaleCopyMaps.localizePlayGenre(stripped, langCode) ?: stripped.split(' ')
                 .filter { it.isNotBlank() }
                 .joinToString(" ") { w -> w.replaceFirstChar { it.uppercase(Locale.US) } }
         }

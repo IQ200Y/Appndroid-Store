@@ -1969,12 +1969,19 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
         if (schema != SCHEMA_VERSION) return null
         val savedAtMs = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
         if (savedAtMs <= 0L) return null
+        val ageMs = (nowMs - savedAtMs).coerceAtLeast(0L)
+        if (ageMs > STALE_TTL_MS) return null
         val savedRegion = root.get("effectiveRegion")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         if (savedRegion.isNotBlank() && !savedRegion.equals(storefront, ignoreCase = true)) {
             return null
         }
         val savedLang = root.get("effectiveLang")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
         if (savedLang.isNotBlank() && !savedLang.equals(langCode, ignoreCase = true)) {
+            return null
+        }
+        val savedAccount = root.get("accountId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val currentAccount = GooglePlayAuthManager.activeAccountId.value
+        if (currentAccount != null && savedAccount.isNotBlank() && savedAccount != currentAccount) {
             return null
         }
         val updatesCount = root.get("updatesCount")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0
@@ -2036,6 +2043,9 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
                 addProperty("savedAtMs", snapshot.savedAtMs)
                 addProperty("effectiveRegion", storefront.trim().lowercase(Locale.US).ifBlank { "us" })
                 addProperty("effectiveLang", langCode.trim().lowercase(Locale.US).ifBlank { "en" })
+                GooglePlayAuthManager.activeAccountId.value?.takeIf { it.isNotBlank() }?.let {
+                    addProperty("accountId", it)
+                }
                 addProperty("updatesCount", snapshot.updatesCount)
                 add("shelves", JsonArray().apply {
                     for (shelf in snapshot.shelves) {

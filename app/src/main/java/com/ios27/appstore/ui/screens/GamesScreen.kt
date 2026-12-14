@@ -7,6 +7,7 @@ import android.content.ContextWrapper
 import android.os.Build
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,12 +25,14 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -90,6 +93,10 @@ import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
+import coil.size.Precision
 import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.ImmutableList
@@ -710,18 +717,24 @@ private fun GamesHeroCarousel(
     heroes: ImmutableList<GamesEditorialHero>,
     onOpenApp: (AppInfo) -> Unit
 ) {
+    val layout = LocalAppWindowLayout.current
+    val isTablet = layout.isTablet
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
-        val cardWidth = (maxWidth - 36.dp).coerceIn(280.dp, 400.dp)
+        val cardWidth = if (isTablet) {
+            (maxWidth * 0.56f).coerceIn(520.dp, 620.dp)
+        } else {
+            (maxWidth - 36.dp).coerceIn(280.dp, 400.dp)
+        }
         // Compact near-square Apple mobile Hero proportion (~0.92f, 380..410dp) so What We're Playing peeks below!
-        val cardHeight = (cardWidth / 0.92f).coerceIn(380.dp, 410.dp)
+        val cardHeight = if (isTablet) 400.dp else (cardWidth / 0.92f).coerceIn(380.dp, 410.dp)
         val rowState = rememberLazyListState()
         val snapBehavior = rememberSnapFlingBehavior(lazyListState = rowState)
 
         LazyRow(
             state = rowState,
             flingBehavior = snapBehavior,
-            contentPadding = PaddingValues(horizontal = 18.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = if (isTablet) layout.horizontalPadding else 18.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (isTablet) 16.dp else 12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             items(items = heroes, key = { "hero-${it.id}-${it.app.packageName}" }) { hero ->
@@ -732,6 +745,41 @@ private fun GamesHeroCarousel(
                     onOpenApp = onOpenApp
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GamesColorMatchedArtwork(
+    url: String,
+    contentDescription: String?,
+    baseColor: Color,
+    modifier: Modifier = Modifier,
+    alignment: Alignment = Alignment.Center
+) {
+    val ctx = LocalContext.current
+    val request = remember(url) {
+        ImageRequest.Builder(ctx)
+            .data(url)
+            .crossfade(240)
+            .precision(Precision.INEXACT)
+            .build()
+    }
+    val painter = rememberAsyncImagePainter(model = request)
+    val isLoading = painter.state is AsyncImagePainter.State.Loading
+    Box(modifier = modifier) {
+        Image(
+            painter = painter,
+            contentDescription = contentDescription,
+            contentScale = ContentScale.Crop,
+            alignment = alignment,
+            modifier = Modifier.fillMaxSize()
+        )
+        if (isLoading) {
+            TodayColorMatchedShimmerOverlay(
+                baseColor = baseColor,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -771,15 +819,14 @@ private fun GamesHeroCard(
             .background(baseColor)
             .appContextClickable(app = hero.app, onClick = { onOpenApp(hero.app) })
     ) {
-        // Layer 1: Full-bleed sharp hero artwork
+        // Layer 1: Full-bleed sharp hero artwork with Today-style card-colored loading shimmer
         if (hero.artworkUrl.isNotBlank()) {
-            CrossfadeAsyncImage(
+            GamesColorMatchedArtwork(
                 url = hero.artworkUrl,
                 contentDescription = hero.headline,
-                modifier = Modifier.fillMaxSize(),
-                contentScale = ContentScale.Crop,
+                baseColor = baseColor,
                 alignment = Alignment.TopCenter,
-                filterQuality = FilterQuality.Medium
+                modifier = Modifier.fillMaxSize()
             )
 
             // Layer 2: Genuine progressive blurred lower half (API 31+) masked with DstIn alpha ramp
@@ -801,6 +848,7 @@ private fun GamesHeroCard(
                             .blur(26.dp, BlurredEdgeTreatment.Unbounded),
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
+                        showShimmer = false,
                         filterQuality = FilterQuality.Low
                     )
                 }
@@ -981,17 +1029,14 @@ private fun GamesEditorialBricksSection(
                             .clip(GAMES_BRICK_CARD_SHAPE)
                             .background(bg)
                     ) {
-                        IosShimmerBox(
-                            modifier = Modifier.fillMaxSize(),
-                            shape = GAMES_BRICK_CARD_SHAPE
-                        )
-                        CrossfadeAsyncImage(
-                            url = brick.artworkUrl,
-                            contentDescription = brick.title,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop,
-                            filterQuality = FilterQuality.Medium
-                        )
+                        if (brick.artworkUrl.isNotBlank()) {
+                            GamesColorMatchedArtwork(
+                                url = brick.artworkUrl,
+                                contentDescription = brick.title,
+                                baseColor = bg,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                     Text(
                         text = brick.title,
@@ -1042,27 +1087,40 @@ private fun GamesHeroBreakoutSection(
         label = "breakoutPosterAlpha"
     )
 
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Box(
-            modifier = Modifier
+    val isTabletBreakout = LocalAppWindowLayout.current.isTablet
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isTabletBreakout) Alignment.CenterHorizontally else Alignment.Start
+    ) {
+        val breakoutBoxModifier = if (isTabletBreakout) {
+            Modifier
+                .widthIn(max = 760.dp)
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding, vertical = 8.dp)
+                .aspectRatio(16f / 9f)
+                .heightIn(max = 430.dp)
+        } else {
+            Modifier
                 .fillMaxWidth()
                 .padding(horizontal = horizontalPadding, vertical = 8.dp)
                 .height(420.dp)
+        }
+        Box(
+            modifier = breakoutBoxModifier
                 .iosCardShadow(cornerRadius = 22.dp, isDark = colors.isDark)
                 .clip(GAMES_BREAKOUT_CARD_SHAPE)
                 .background(baseColor)
                 .clickable(onClick = onClick)
         ) {
             if (breakout.artworkUrl.isNotBlank() && posterAlpha > 0f) {
-                CrossfadeAsyncImage(
+                GamesColorMatchedArtwork(
                     url = breakout.artworkUrl,
                     contentDescription = breakout.title,
+                    baseColor = baseColor,
+                    alignment = Alignment.TopCenter,
                     modifier = Modifier
                         .fillMaxSize()
-                        .alpha(posterAlpha),
-                    contentScale = ContentScale.Crop,
-                    alignment = Alignment.TopCenter,
-                    filterQuality = FilterQuality.Medium
+                        .alpha(posterAlpha)
                 )
             }
             if (breakout.videoUrl.isNotBlank()) {
@@ -1427,12 +1485,11 @@ private fun GamesEventHorizontalCard(
                 .background(baseColor)
         ) {
             if (event.artworkUrl.isNotBlank()) {
-                CrossfadeAsyncImage(
+                GamesColorMatchedArtwork(
                     url = event.artworkUrl,
                     contentDescription = event.title,
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop,
-                    filterQuality = FilterQuality.Medium
+                    baseColor = baseColor,
+                    modifier = Modifier.fillMaxSize()
                 )
             }
             Box(

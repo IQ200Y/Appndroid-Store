@@ -73,6 +73,8 @@ fun ArcadeScreen(
     onOpenAccount: () -> Unit,
     onOpenShelf: (String) -> Unit = {},
     onOpenStory: (EditorialStory) -> Unit = {},
+    onOpenSeeAll: (String) -> Unit = {},
+    onOpenPerkDetail: (ArcadePerkDetailSeed) -> Unit = {},
     isTabActive: Boolean = true
 ) = ArcadeScreenContent(
     repository = repository,
@@ -81,6 +83,8 @@ fun ArcadeScreen(
     onOpenAccount = onOpenAccount,
     onOpenShelf = onOpenShelf,
     onOpenStory = onOpenStory,
+    onOpenSeeAll = onOpenSeeAll,
+    onOpenPerkDetail = onOpenPerkDetail,
     isTabActive = isTabActive
 )
 

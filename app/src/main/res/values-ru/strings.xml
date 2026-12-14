@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">Вы просмотрели все игры</string>
     <string name="games_loading_more">Загрузка других игр…</string>
     <string name="games_load_error">Не удалось загрузить игры</string>
+    <string name="arcade_marquee_title">Играйте в лучшее из Arcade</string>
+    <string name="arcade_see_all_games">Показать все игры</string>
+    <string name="credits_source_github">Исходный код на GitHub</string>
+    <string name="settings_apk_storage">Хранилище APK</string>
+    <string name="settings_app_page_buttons">Кнопки на странице приложения</string>
+    <string name="settings_app_page_buttons_all_on">Все вкл.</string>
+    <string name="settings_app_page_buttons_count_on">Вкл.: %1$d</string>
+    <string name="settings_app_page_buttons_off">Выкл.</string>
+    <string name="settings_download_preferences">Настройки загрузки</string>
+    <string name="settings_region_and_currency">Регион и валюта</string>
+    <string name="settings_switch_account">СМЕНИТЬ АККАУНТ</string>
+    <string name="updates_installed_from_versions">Установлено из Версий</string>
+    <string name="updates_warning_confirmed_modded">Модифицированное приложение — обновление может не установиться или заменить его</string>
+    <string name="updates_warning_sideloaded_maybe_modded">Установлено вручную / мод — обновление может заменить его</string>
 </resources>

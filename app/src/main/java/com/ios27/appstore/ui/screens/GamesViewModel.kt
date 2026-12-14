@@ -162,6 +162,7 @@ internal class GamesViewModel(
     private val gamesFeedRepository = GamesFeedRepository(appContext, repository)
 
     private var activeFeedKey: Pair<String, String>? = null
+    private var lastFetchedAtMillis: Long = 0L
     private var loadJob: Job? = null
     private var heroTailJob: Job? = null
     private var prefetchCoordinatorJob: Job? = null
@@ -243,11 +244,13 @@ internal class GamesViewModel(
         val langCode = AppleGamesTabSource.activeLanguageCode()
         val newKey = storefront to langCode
 
-        if (!forceRefresh &&
-            newKey == activeFeedKey &&
-            (_uiState.value.hasContent || loadJob?.isActive == true)
-        ) {
-            return
+        if (!forceRefresh && newKey == activeFeedKey) {
+            if (loadJob?.isActive == true) return
+            val isFreshInMemory = lastFetchedAtMillis > 0L &&
+                (System.currentTimeMillis() - lastFetchedAtMillis) < GamesFeedRepository.STALE_REFRESH_INTERVAL_MS
+            if (_uiState.value.hasContent && isFreshInMemory) {
+                return
+            }
         }
 
         val localeChanged = activeFeedKey != null && activeFeedKey != newKey
@@ -263,6 +266,7 @@ internal class GamesViewModel(
 
         if (localeChanged) {
             rawShelvesById = emptyMap()
+            lastFetchedAtMillis = 0L
             GamesResolvedShelfCache.clear()
             _uiState.value = GamesUiState(isLoading = true)
         } else if (forceRefresh) {
@@ -271,14 +275,28 @@ internal class GamesViewModel(
 
         loadJob = viewModelScope.launch {
             try {
+                var diskSnapshot: GamesTabDiskSnapshot? = null
                 if (!forceRefresh && !_uiState.value.hasContent) {
-                    val snapshot = withContext(Dispatchers.IO) {
+                    diskSnapshot = withContext(Dispatchers.IO) {
                         gamesFeedRepository.loadDiskSnapshot(storefront, langCode)
                     }
-                    if (snapshot != null && (snapshot.heroes.isNotEmpty() || snapshot.shelves.isNotEmpty())) {
-                        applyDiskSnapshot(snapshot)
+                    if (diskSnapshot != null && (diskSnapshot.heroes.isNotEmpty() || diskSnapshot.shelves.isNotEmpty())) {
+                        applyDiskSnapshot(diskSnapshot)
+                        lastFetchedAtMillis = diskSnapshot.fetchedAtMillis
                     }
                 }
+
+                // If disk snapshot is still fresh (< 4h) and not force-refreshing, keep instant cached feed without redundant refetch
+                if (!forceRefresh &&
+                    diskSnapshot != null &&
+                    _uiState.value.hasContent &&
+                    !gamesFeedRepository.isSnapshotStale(diskSnapshot)
+                ) {
+                    return@launch
+                }
+
+                // Stale disk cache already displayed (> 4h): freeze visible UI and persist fresh snapshot to disk ONLY.
+                val isSilentDiskOnlyRefresh = !forceRefresh && !localeChanged && _uiState.value.hasContent
 
                 if (!NetworkMonitor.isOnline.value) {
                     _uiState.update {
@@ -445,6 +463,20 @@ internal class GamesViewModel(
                 val finalPills = if (ribbonUi.isNotEmpty()) ribbonUi else _uiState.value.ribbonPills
                 val finalHeroes = if (heroUi.isNotEmpty()) heroUi else _uiState.value.heroEditorialCards
 
+                if (finalHeroes.isEmpty() && initialShelves.isEmpty()) {
+                    // Preserve existing cached content silently without overwriting or flashing error
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            isRefreshing = false,
+                            hasError = !it.hasContent,
+                            updatesCount = updatesCount
+                        )
+                    }
+                    return@launch
+                }
+
+                lastFetchedAtMillis = System.currentTimeMillis()
                 val nextState = GamesUiState(
                     ribbonPills = finalPills,
                     heroEditorialCards = finalHeroes,
@@ -456,6 +488,12 @@ internal class GamesViewModel(
                     hasError = false,
                     allShelvesSettled = pendingToQueue.isEmpty()
                 ).withCurrentInstallSnapshot()
+
+                if (isSilentDiskOnlyRefresh) {
+                    // Disk-only silent refresh: never replace already-visible cards mid-session
+                    persistCurrentState(storefront, langCode, nextState)
+                    return@launch
+                }
 
                 _uiState.value = nextState
                 cacheInPlayRepo(nextState)
@@ -818,7 +856,8 @@ internal class GamesViewModel(
                         }
                     )
                 },
-            savedAtMs = System.currentTimeMillis()
+            savedAtMs = System.currentTimeMillis(),
+            fetchedAtMillis = lastFetchedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
         )
         viewModelScope.launch(Dispatchers.IO) {
             gamesFeedRepository.saveDiskSnapshot(snapshot)

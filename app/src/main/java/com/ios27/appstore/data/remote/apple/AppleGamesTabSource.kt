@@ -47,7 +47,8 @@ data class GamesAppleLockup(
     val rating: Float,
     val iconUrl: String,
     val isFree: Boolean = true,
-    val isArcade: Boolean = false
+    val isArcade: Boolean = false,
+    val canonicalSlug: String = ""
 )
 
 data class GamesHeroEditorialItem(
@@ -633,7 +634,8 @@ class AppleGamesTabSource {
         if (rawTitle.isBlank()) return null
 
         val portraitVideoObj = obj.obj("portraitVideo") ?: obj.obj("video")
-        val videoUrl = portraitVideoObj?.str("videoUrl").orEmpty()
+        val primaryVideoUrl = portraitVideoObj?.str("videoUrl").orEmpty()
+        val videoUrl = primaryVideoUrl.ifBlank { extractFallbackVideoUrl(obj) }
         val artworkObj = obj.obj("artwork") ?: portraitVideoObj?.obj("preview")
         val artworkUrl = resolveArtworkUrl(artworkObj, width = 1080, height = 1080, format = "jpg")
         if (artworkUrl.isBlank() && videoUrl.isBlank()) return null
@@ -788,6 +790,10 @@ class AppleGamesTabSource {
             bundleId.contains("arcade", ignoreCase = true)
 
         val isFree = offerProps?.bool("isFree") ?: true
+        val lockupPageUrl = obj.obj("clickAction")?.str("pageUrl").orEmpty()
+            .ifBlank { obj.str("canonicalURL") }
+            .ifBlank { obj.str("url") }
+        val canonicalSlug = extractCanonicalSlugFromUrl(lockupPageUrl)
 
         return GamesAppleLockup(
             adamId = adamId,
@@ -798,8 +804,26 @@ class AppleGamesTabSource {
             rating = rating,
             iconUrl = iconUrl,
             isFree = isFree,
-            isArcade = isArcade
+            isArcade = isArcade,
+            canonicalSlug = canonicalSlug
         )
+    }
+
+    private fun extractCanonicalSlugFromUrl(pageUrl: String): String {
+        if (pageUrl.isBlank()) return ""
+        val match = APP_SLUG_REGEX.find(pageUrl) ?: return ""
+        val raw = match.groupValues.getOrNull(1)?.trim().orEmpty()
+        if (raw.isBlank() || (raw.startsWith("id", ignoreCase = true) && raw.drop(2).all { it.isDigit() })) {
+            return ""
+        }
+        val decoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        val cleaned = decoded
+            .replace('-', ' ')
+            .replace('_', ' ')
+            .replace(Regex("\\s+"), " ")
+            .trim()
+            .lowercase(Locale.US)
+        return if (cleaned.any { it in 'a'..'z' }) cleaned else ""
     }
 
     private fun detectChartType(shelfObj: JsonObject, rawTitle: String): GamesChartType {
@@ -842,8 +866,8 @@ class AppleGamesTabSource {
             rawCrop
         }
         return template
-            .replace("{w}", "1080")
-            .replace("{h}", "1080")
+            .replace("{w}", "1600")
+            .replace("{h}", "1600")
             .replace("{c}", effectiveCrop)
             .replace("{f}", "jpg")
     }
@@ -852,11 +876,11 @@ class AppleGamesTabSource {
         if (artworkObj == null) return ""
         val template = artworkObj.str("template")
         if (template.isBlank()) return ""
-        // Keep Apple's native crop ("sr" / "bb") at 16:9 (1080x608) so wide editorial banners are NEVER zoomed/sliced
+        // Keep Apple's native crop ("sr" / "bb") at 16:9 (1600x900) so wide editorial banners stay crisp on tablets
         val crop = artworkObj.str("crop").ifBlank { "sr" }
         return template
-            .replace("{w}", "1080")
-            .replace("{h}", "608")
+            .replace("{w}", "1600")
+            .replace("{h}", "900")
             .replace("{c}", crop)
             .replace("{f}", "jpg")
     }
@@ -868,8 +892,8 @@ class AppleGamesTabSource {
         // Apple's categoryBrick uses native 1191x670 SCB.ApSCBL01 full-bleed landscape artwork
         val crop = artworkObj.str("crop").ifBlank { "SCB.ApSCBL01" }
         return template
-            .replace("{w}", "600")
-            .replace("{h}", "340")
+            .replace("{w}", "900")
+            .replace("{h}", "510")
             .replace("{c}", crop)
             .replace("{f}", "jpg")
     }
@@ -969,7 +993,8 @@ class AppleGamesTabSource {
         val mediaObj = cardObj?.obj("media")
         val heroVideoObj = mediaObj?.arr("videos")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
             ?: mediaObj?.obj("video")
-        val heroVideoUrl = heroVideoObj?.str("videoUrl").orEmpty()
+        val primaryHeroVideoUrl = heroVideoObj?.str("videoUrl").orEmpty()
+        val heroVideoUrl = primaryHeroVideoUrl.ifBlank { extractFallbackVideoUrl(cardObj) }
         val heroArtworkObj = mediaObj?.arr("artworks")?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
             ?: mediaObj?.obj("artwork")
             ?: heroVideoObj?.obj("preview")
@@ -1078,7 +1103,8 @@ class AppleGamesTabSource {
                     ct.equals("framedVideo", ignoreCase = true) -> {
                         val first = items.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
                         val videoObj = first?.obj("video")
-                        val vUrl = videoObj?.str("videoUrl").orEmpty()
+                        val primaryVUrl = videoObj?.str("videoUrl").orEmpty()
+                        val vUrl = primaryVUrl.ifBlank { extractFallbackVideoUrl(first) }
                         val preview = videoObj?.obj("preview")
                         val pw = preview?.int("width", 1080) ?: 1080
                         val ph = preview?.int("height", 1080) ?: 1080
@@ -1187,6 +1213,60 @@ class AppleGamesTabSource {
             .trim()
     }
 
+    /**
+     * Secondary fallback-only `.m3u8` / `.mp4` extractor used ONLY when primary video key
+     * lookup returns blank. Recursively scans nested JSON objects/arrays up to [maxDepth]
+     * (default 5), ignoring static image URLs and preferring mobile/portrait/square hints
+     * when multiple streams are present.
+     */
+    private fun extractFallbackVideoUrl(root: JsonElement?, maxDepth: Int = 5): String {
+        if (root == null || root.isJsonNull) return ""
+        val candidates = ArrayList<Pair<String, Int>>(4)
+        collectFallbackVideoUrls(root, keyHint = "", depth = 0, maxDepth = maxDepth, out = candidates)
+        return candidates.maxByOrNull { it.second }?.first.orEmpty()
+    }
+
+    private fun collectFallbackVideoUrls(
+        el: JsonElement?,
+        keyHint: String,
+        depth: Int,
+        maxDepth: Int,
+        out: MutableList<Pair<String, Int>>
+    ) {
+        if (el == null || el.isJsonNull || depth > maxDepth) return
+        when {
+            el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+                val raw = el.asString.trim()
+                if (raw.startsWith("https://", ignoreCase = true)) {
+                    val pathLower = raw.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+                    val isImage = pathLower.endsWith(".jpg") || pathLower.endsWith(".jpeg") ||
+                        pathLower.endsWith(".png") || pathLower.endsWith(".webp") || pathLower.endsWith(".gif")
+                    if (!isImage && (pathLower.endsWith(".m3u8") || pathLower.endsWith(".mp4"))) {
+                        val hintLower = "$keyHint $raw".lowercase(Locale.US)
+                        var score = if (pathLower.endsWith(".m3u8")) 10 else 5
+                        if (hintLower.contains("portrait") || hintLower.contains("mobile") ||
+                            hintLower.contains("square") || hintLower.contains("vertical")
+                        ) {
+                            score += 20
+                        }
+                        out += raw to score
+                    }
+                }
+            }
+            el.isJsonObject -> {
+                for ((k, v) in el.asJsonObject.entrySet()) {
+                    collectFallbackVideoUrls(v, keyHint = k, depth = depth + 1, maxDepth = maxDepth, out = out)
+                }
+            }
+            el.isJsonArray -> {
+                val arr = el.asJsonArray
+                for (i in 0 until arr.size()) {
+                    collectFallbackVideoUrls(arr[i], keyHint = keyHint, depth = depth + 1, maxDepth = maxDepth, out = out)
+                }
+            }
+        }
+    }
+
     private fun extractSerializedServerData(html: String): String? {
         val markerIdx = html.indexOf("id=\"serialized-server-data\"")
             .takeIf { it >= 0 }
@@ -1232,6 +1312,7 @@ class AppleGamesTabSource {
 
     companion object {
         private const val TAG = "AppleGamesTabSource"
+        private val APP_SLUG_REGEX = Regex("""/app/([^/?#]+)/id\d+""", RegexOption.IGNORE_CASE)
         private const val SAFARI_UA =
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " +
                 "(KHTML, like Gecko) Version/17.5 Safari/605.1.15"

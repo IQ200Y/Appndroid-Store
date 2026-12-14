@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">게임 목록의 끝에 도달했습니다</string>
     <string name="games_loading_more">더 많은 게임 불러오는 중…</string>
     <string name="games_load_error">지금은 게임을 불러올 수 없습니다</string>
+    <string name="arcade_marquee_title">Arcade 최고의 게임 플레이</string>
+    <string name="arcade_see_all_games">모든 게임 보기</string>
+    <string name="credits_source_github">GitHub 소스 코드</string>
+    <string name="settings_apk_storage">APK 저장소</string>
+    <string name="settings_app_page_buttons">앱 페이지 버튼</string>
+    <string name="settings_app_page_buttons_all_on">모두 켜짐</string>
+    <string name="settings_app_page_buttons_count_on">%1$d개 켜짐</string>
+    <string name="settings_app_page_buttons_off">꺼짐</string>
+    <string name="settings_download_preferences">다운로드 설정</string>
+    <string name="settings_region_and_currency">지역 및 통화</string>
+    <string name="settings_switch_account">계정 전환</string>
+    <string name="updates_installed_from_versions">버전 기록에서 설치됨</string>
+    <string name="updates_warning_confirmed_modded">수정된 앱 — 업데이트에 실패하거나 덮어씌워질 수 있습니다</string>
+    <string name="updates_warning_sideloaded_maybe_modded">사이드로드 / 수정됨 — 업데이트 시 덮어씌워질 수 있습니다</string>
 </resources>

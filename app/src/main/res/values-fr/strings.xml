@@ -1153,4 +1153,18 @@
     <string name="games_end_of_feed">Vous avez atteint la fin des Jeux</string>
     <string name="games_loading_more">Chargement de plus de jeux…</string>
     <string name="games_load_error">Impossible de charger les jeux pour le moment</string>
+    <string name="arcade_marquee_title">Jouez au meilleur d\'Arcade</string>
+    <string name="arcade_see_all_games">Voir tous les jeux</string>
+    <string name="credits_source_github">Code source sur GitHub</string>
+    <string name="settings_apk_storage">Stockage APK</string>
+    <string name="settings_app_page_buttons">Boutons de la fiche</string>
+    <string name="settings_app_page_buttons_all_on">Tous activés</string>
+    <string name="settings_app_page_buttons_count_on">%1$d activés</string>
+    <string name="settings_app_page_buttons_off">Désactivé</string>
+    <string name="settings_download_preferences">Préférences de téléchargement</string>
+    <string name="settings_region_and_currency">Région &amp; devise</string>
+    <string name="settings_switch_account">CHANGER DE COMPTE</string>
+    <string name="updates_installed_from_versions">Installée depuis Versions</string>
+    <string name="updates_warning_confirmed_modded">App modifiée — la mise à jour peut échouer ou la remplacer</string>
+    <string name="updates_warning_sideloaded_maybe_modded">Installée hors boutique / modifiée — la mise à jour peut la remplacer</string>
 </resources>

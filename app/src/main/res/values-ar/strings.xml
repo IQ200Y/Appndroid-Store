@@ -1165,4 +1165,6 @@
     <string name="games_end_of_feed">وصلت إلى نهاية الألعاب</string>
     <string name="games_loading_more">جارٍ تحميل المزيد من الألعاب…</string>
     <string name="games_load_error">تعذّر تحميل الألعاب الآن</string>
+    <string name="arcade_marquee_title">اكتشف جميع ألعاب الأركيد</string>
+    <string name="arcade_see_all_games">عرض جميع الألعاب</string>
 </resources>

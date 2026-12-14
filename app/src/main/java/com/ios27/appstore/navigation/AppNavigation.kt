@@ -125,7 +125,12 @@ import com.ios27.appstore.ui.theme.LocalAppWindowLayout
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.ios27.appstore.ui.screens.AppDetailScreen
 import com.ios27.appstore.ui.screens.AppsScreen
+import com.ios27.appstore.ui.screens.ArcadePerkDetailScreen
+import com.ios27.appstore.ui.screens.ArcadePerkDetailSeed
+import com.ios27.appstore.ui.screens.ArcadePerkNavigationState
 import com.ios27.appstore.ui.screens.ArcadeScreen
+import com.ios27.appstore.ui.screens.ArcadeSeeAllNavigationState
+import com.ios27.appstore.ui.screens.ArcadeSeeAllScreen
 import com.ios27.appstore.ui.screens.ArticleScreen
 import com.ios27.appstore.ui.screens.DeveloperPortfolioScreen
 import com.ios27.appstore.ui.screens.GamesEditorialDetailScreen
@@ -174,6 +179,8 @@ object Routes {
     const val ARTICLE = "article"   // story is passed via a saved-state JSON string; see AppNavigation
     const val TODAY_STORY = "today_story"
     const val GAMES_EDITORIAL = "games_editorial"
+    const val ARCADE_SEE_ALL = "arcade_see_all"
+    const val ARCADE_PERK_DETAIL = "arcade_perk_detail"
     const val SHELF = "shelf/{feedKey}"
     fun shelf(feedKey: String) = "shelf/${android.net.Uri.encode(feedKey)}"
     const val DEVELOPER = "developer/{developer}"
@@ -295,6 +302,9 @@ fun AppNavigation(
     var mountedTabsMask by rememberSaveable { mutableIntStateOf(1 shl 0) }
     LaunchedEffect(selectedTab) {
         mountedTabsMask = mountedTabsMask or (1 shl selectedTab.coerceIn(0, 4))
+        com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onActiveTabChanged(
+            selectedTab.coerceIn(0, 4)
+        )
     }
 
     var showAccount by rememberSaveable { mutableStateOf(false) }
@@ -516,10 +526,16 @@ fun AppNavigation(
                     val storeUpdateState by StoreSelfUpdateManager.state.collectAsState()
                     val isOnSearchTab = isTabDestination && selectedTab == 4
                     val hideDetailTopChrome = currentRoute == Routes.DETAIL && tabletChromeState.detailIsOverlayActive
+                    val isFullScreenEditorialRoute = currentRoute == Routes.TODAY_STORY ||
+                        currentRoute == Routes.GAMES_EDITORIAL ||
+                        currentRoute == Routes.ARCADE_SEE_ALL ||
+                        currentRoute == Routes.ARCADE_PERK_DETAIL ||
+                        currentRoute == Routes.ARTICLE
+                    val hideTopChrome = hideDetailTopChrome || isFullScreenEditorialRoute
                     val showPersistentStoreUpdatePill = storeUpdateState.availableRelease != null &&
                         !storeUpdateState.isCardVisible &&
                         !areOverlaysOpen &&
-                        !hideDetailTopChrome &&
+                        !hideTopChrome &&
                         !isOnSearchTab &&
                         (!storeUpdateState.isPillDismissedForSession || storeUpdateState.isActiveTransfer)
                     val isNotificationVisible = activeNotification != null ||
@@ -528,13 +544,12 @@ fun AppNavigation(
                     var activeDownloadsTopCenterOccupied by remember { mutableStateOf(false) }
                     val hidePhoneTopBarForSearch = !layout.isTablet && selectedTab == 4 && isPhoneSearchActive
                     val showTopBarChrome = if (layout.useTopFloatingNavBar) {
-                        !hideDetailTopChrome && (layout.isTablet || (isTabDestination && !hidePhoneTopBarForSearch))
+                        !hideTopChrome && (layout.isTablet || (isTabDestination && !hidePhoneTopBarForSearch))
                     } else {
-                        layout.isTablet && !isTabDestination && !hideDetailTopChrome
+                        layout.isTablet && !isTabDestination && !hideTopChrome
                     }
                     val showBottomTabBar = !layout.useTopFloatingNavBar && isTabDestination
-                    val navHostCapturesScreenBackdrop = !areOverlaysOpen &&
-                        !hideDetailTopChrome &&
+                    val navHostCapturesScreenBackdrop = !hideTopChrome &&
                         ((showBottomTabBar && needsNavBackdrop) ||
                             (showTopBarChrome && (needsNavBackdrop || effectiveGlass.needsButtonsLiveBackdrop)) ||
                             ((navMorphController.isActive || isNotificationVisible) && effectiveGlass.needsPopupsLiveBackdrop))
@@ -622,6 +637,22 @@ fun AppNavigation(
                                         }
                                     }
                                 }
+                                val openArcadeSeeAllCallback: (String) -> Unit = remember(navController) {
+                                    { url ->
+                                        ArcadeSeeAllNavigationState.activeSeeAllUrl = url
+                                        navController.navigate(Routes.ARCADE_SEE_ALL) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
+                                val openArcadePerkCallback: (ArcadePerkDetailSeed) -> Unit = remember(navController) {
+                                    { seed ->
+                                        ArcadePerkNavigationState.activePerk = seed
+                                        navController.navigate(Routes.ARCADE_PERK_DETAIL) {
+                                            launchSingleTop = true
+                                        }
+                                    }
+                                }
                                 TabKeepAliveContainer(
                                     selectedTab = selectedTab,
                                     mountedTabsMask = mountedTabsMask,
@@ -633,6 +664,8 @@ fun AppNavigation(
                                     onOpenStory = openStoryCallback,
                                     onOpenTodayStory = openTodayStoryCallback,
                                     onOpenGamesEditorial = openGamesEditorialCallback,
+                                    onOpenArcadeSeeAll = openArcadeSeeAllCallback,
+                                    onOpenArcadePerk = openArcadePerkCallback,
                                     onOpenShelf = openShelfCallback,
                                     onOpenAccount = openAccountCallback,
                                     onOpenInstalledApps = openInstalledAppsCallback,
@@ -709,6 +742,43 @@ fun AppNavigation(
                                         GamesEditorialNavigationState.activeEditorial = nested
                                         navController.navigate(Routes.GAMES_EDITORIAL)
                                     }
+                                )
+                            } else {
+                                LaunchedEffect(Unit) { popBackStackCallback() }
+                            }
+                        }
+
+                        composable(
+                            route = Routes.ARCADE_SEE_ALL,
+                            enterTransition = iosEnterTransition,
+                            exitTransition = iosExitTransition,
+                            popEnterTransition = iosPopEnterTransition,
+                            popExitTransition = iosPopExitTransition,
+                            sizeTransform = null,
+                        ) {
+                            ArcadeSeeAllScreen(
+                                seeAllUrl = ArcadeSeeAllNavigationState.activeSeeAllUrl,
+                                repository = repository,
+                                onBack = popBackStackCallback,
+                                onOpenApp = openAppDetail
+                            )
+                        }
+
+                        composable(
+                            route = Routes.ARCADE_PERK_DETAIL,
+                            enterTransition = iosEnterTransition,
+                            exitTransition = iosExitTransition,
+                            popEnterTransition = iosPopEnterTransition,
+                            popExitTransition = iosPopExitTransition,
+                            sizeTransform = null,
+                        ) {
+                            val activePerk = ArcadePerkNavigationState.activePerk
+                            if (activePerk != null) {
+                                ArcadePerkDetailScreen(
+                                    seed = activePerk,
+                                    repository = repository,
+                                    onBack = popBackStackCallback,
+                                    onOpenApp = openAppDetail
                                 )
                             } else {
                                 LaunchedEffect(Unit) { popBackStackCallback() }
@@ -844,7 +914,7 @@ fun AppNavigation(
                             navBarConfig = navBarConfig,
                             tabOrder = tabOrder,
                             chromeState = tabletChromeState,
-                            isActive = !areOverlaysOpen,
+                            isActive = true,
                             showCenterTabPill = layout.useTopFloatingNavBar,
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
@@ -1785,6 +1855,8 @@ private fun TabKeepAliveContainer(
     onOpenStory: (EditorialStory) -> Unit,
     onOpenTodayStory: (TodayShelfCardUiModel) -> Unit = {},
     onOpenGamesEditorial: (GamesEditorialDetailSeed) -> Unit = {},
+    onOpenArcadeSeeAll: (String) -> Unit = {},
+    onOpenArcadePerk: (ArcadePerkDetailSeed) -> Unit = {},
     onOpenShelf: (String) -> Unit,
     onOpenAccount: () -> Unit,
     onOpenInstalledApps: () -> Unit,
@@ -1795,7 +1867,7 @@ private fun TabKeepAliveContainer(
 ) {
     val activeTab = selectedTab.coerceIn(0, 4)
     val effectiveMountedMask = mountedTabsMask or (1 shl activeTab)
-    val tabInteractable = isTabDestination && !areOverlaysOpen
+    val tabInteractable = isTabDestination
 
     Layout(
         modifier = Modifier
@@ -1878,6 +1950,8 @@ private fun TabKeepAliveContainer(
                         onOpenApp = onOpenApp,
                         onOpenShelf = onOpenShelf,
                         onOpenStory = onOpenStory,
+                        onOpenSeeAll = onOpenArcadeSeeAll,
+                        onOpenPerkDetail = onOpenArcadePerk,
                         onOpenAccount = onOpenAccount,
                         isTabActive = tabInteractable && isActive,
                     )

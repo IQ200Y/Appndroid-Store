@@ -10,8 +10,12 @@ import android.graphics.SurfaceTexture
 import android.graphics.drawable.BitmapDrawable
 import android.text.format.DateFormat
 import android.util.LruCache
+import android.view.Gravity
 import android.view.TextureView
 import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.annotation.OptIn
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
@@ -90,7 +94,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
@@ -141,7 +147,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.imageLoader
@@ -1202,7 +1211,7 @@ private fun TodayTallEditorialCard(
                 .fillMaxHeight(0.74f)
         }
 
-        Box(modifier = artworkBoxModifier) {
+        Box(modifier = artworkBoxModifier.then(Modifier.clipToBounds())) {
             val artContext = LocalContext.current
             val artRequest = remember(card.artworkUrl) {
                 ImageRequest.Builder(artContext)
@@ -2410,6 +2419,72 @@ private data class TodayAppListModalPayload(
     val apps: ImmutableList<AppInfo>
 )
 
+/**
+ * Scroll-safe, aspect-accurate full-bleed center-crop (`RESIZE_MODE_ZOOM`) [FrameLayout] +
+ * [TextureView] container matching [GamesMediaPlayer] / [ArcadeMediaPlayer]. Because the child
+ * [TextureView] is measured and centered at the video's exact native aspect ratio inside a
+ * `clipChildren = true` container, the video buffer renders with an identity transform (100%
+ * full-bleed center-crop, zero pillarboxing, zero `Matrix.setTransform` artifacts on tablet).
+ */
+private class TodayAspectRatioVideoFrame(context: Context) : FrameLayout(context) {
+    private var videoAspectRatio: Float = 0f
+
+    init {
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        clipChildren = true
+        clipToPadding = true
+    }
+
+    fun setAspectRatio(ratio: Float) {
+        if (ratio > 0f && abs(videoAspectRatio - ratio) > 0.001f) {
+            videoAspectRatio = ratio
+            requestLayout()
+        }
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val parentW = MeasureSpec.getSize(widthMeasureSpec)
+        val parentH = MeasureSpec.getSize(heightMeasureSpec)
+        setMeasuredDimension(parentW, parentH)
+        if (childCount == 0) return
+
+        var childW = parentW
+        var childH = parentH
+        if (videoAspectRatio > 0f && parentW > 0 && parentH > 0) {
+            val viewRatio = parentW.toFloat() / parentH.toFloat()
+            val deformation = (videoAspectRatio / viewRatio) - 1f
+            if (abs(deformation) > 0.01f) {
+                // Always full-bleed center-crop (RESIZE_MODE_ZOOM)
+                if (deformation > 0f) {
+                    childW = (parentH * videoAspectRatio).toInt().coerceAtLeast(1)
+                } else {
+                    childH = (parentW / videoAspectRatio).toInt().coerceAtLeast(1)
+                }
+            }
+        }
+
+        val childWSpec = MeasureSpec.makeMeasureSpec(childW, MeasureSpec.EXACTLY)
+        val childHSpec = MeasureSpec.makeMeasureSpec(childH, MeasureSpec.EXACTLY)
+        for (i in 0 until childCount) {
+            getChildAt(i).measure(childWSpec, childHSpec)
+        }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        val parentW = right - left
+        val parentH = bottom - top
+        for (i in 0 until childCount) {
+            val child: View = getChildAt(i)
+            val cw = child.measuredWidth
+            val ch = child.measuredHeight
+            val cl = (parentW - cw) / 2
+            val ct = (parentH - ch) / 2
+            child.layout(cl, ct, cl + cw, ct + ch)
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 internal fun TodayCardVideoOverlay(
     videoUrl: String,
@@ -2420,50 +2495,25 @@ internal fun TodayCardVideoOverlay(
 ) {
     if (!isActive || videoUrl.isBlank()) return
     val context = LocalContext.current
-    val currentIsActive by rememberUpdatedState(isActive)
+    val appCtx = remember(context) { context.applicationContext }
     val currentSaveState by rememberUpdatedState(onSaveVideoState)
-    var hasValidSize by remember(videoUrl) { mutableStateOf(false) }
     var hasFirstFrame by remember(videoUrl) { mutableStateOf(false) }
-    var readyToReveal by remember(videoUrl) { mutableStateOf(false) }
+    var isHdLocked by remember(videoUrl) { mutableStateOf(false) }
+    var hdSafetyElapsed by remember(videoUrl) { mutableStateOf(false) }
+    val readyToReveal = hasFirstFrame && (isHdLocked || hdSafetyElapsed)
     val animatedAlpha by animateFloatAsState(
         targetValue = if (readyToReveal && isActive) 1f else 0f,
         animationSpec = tween(durationMillis = 180),
         label = "todayVideoRevealAlpha"
     )
-    val videoDims = remember(videoUrl) { intArrayOf(0, 0) }
-    val pixelRatioRef = remember(videoUrl) { floatArrayOf(1f) }
+    val aspectFrameRef = remember(videoUrl) { arrayOfNulls<TodayAspectRatioVideoFrame>(1) }
     val textureViewRef = remember(videoUrl) { arrayOfNulls<TextureView>(1) }
+    val latestAspectRatioRef = remember(videoUrl) { floatArrayOf(0f) }
 
-    fun applyCenterCrop(
-        tv: TextureView,
-        vw: Int,
-        vh: Int,
-        pixelRatio: Float = 1f
-    ): Boolean {
-        val viewW = tv.width
-        val viewH = tv.height
-        if (viewW <= 0 || viewH <= 0 || vw <= 0 || vh <= 0) return false
-        val effectiveVw = vw.toFloat() * pixelRatio.coerceAtLeast(0.01f)
-        val videoAspect = effectiveVw / vh.toFloat()
-        val viewAspect = viewW.toFloat() / viewH.toFloat()
-        val sx = if (videoAspect > viewAspect) videoAspect / viewAspect else 1f
-        val sy = if (videoAspect < viewAspect) viewAspect / videoAspect else 1f
-        val matrix = Matrix().apply { setScale(sx, sy, viewW / 2f, viewH / 2f) }
-        tv.setTransform(matrix)
-        tv.invalidate()
-        return true
-    }
-
-    fun tryScheduleReveal(tv: TextureView) {
-        if (!hasValidSize || !hasFirstFrame || readyToReveal) return
-        if (applyCenterCrop(tv, videoDims[0], videoDims[1], pixelRatioRef[0])) {
-            tv.post {
-                tv.post {
-                    if (currentIsActive) {
-                        readyToReveal = true
-                    }
-                }
-            }
+    LaunchedEffect(videoUrl, hasFirstFrame, isHdLocked) {
+        if (hasFirstFrame && !isHdLocked) {
+            delay(700L)
+            hdSafetyElapsed = true
         }
     }
 
@@ -2471,19 +2521,35 @@ internal fun TodayCardVideoOverlay(
     var didApplyReadyResume by remember(videoUrl) { mutableStateOf(false) }
 
     val exoPlayer = remember(videoUrl) {
-        ExoPlayer.Builder(context.applicationContext).build().apply {
-            volume = 0f
-            repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = true
-            val mediaItem = MediaItem.fromUri(videoUrl)
-            if (resumeTargetMs > 0L) {
-                setMediaItem(mediaItem, resumeTargetMs)
-                seekTo(resumeTargetMs)
-            } else {
-                setMediaItem(mediaItem)
-            }
-            prepare()
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(appCtx)
+            .setInitialBitrateEstimate(12_000_000L)
+            .build()
+        val trackSelector = DefaultTrackSelector(appCtx).apply {
+            setParameters(
+                buildUponParameters()
+                    .setMinVideoBitrate(1_500_000)
+                    .setMinVideoSize(720, 480)
+                    .setExceedVideoConstraintsIfNecessary(true)
+                    .setExceedRendererCapabilitiesIfNecessary(true)
+            )
         }
+        ExoPlayer.Builder(appCtx)
+            .setBandwidthMeter(bandwidthMeter)
+            .setTrackSelector(trackSelector)
+            .build()
+            .apply {
+                volume = 0f
+                repeatMode = Player.REPEAT_MODE_ONE
+                playWhenReady = true
+                val mediaItem = MediaItem.fromUri(videoUrl)
+                if (resumeTargetMs > 0L) {
+                    setMediaItem(mediaItem, resumeTargetMs)
+                    seekTo(resumeTargetMs)
+                } else {
+                    setMediaItem(mediaItem)
+                }
+                prepare()
+            }
     }
 
     LaunchedEffect(isActive, exoPlayer) {
@@ -2512,23 +2578,27 @@ internal fun TodayCardVideoOverlay(
                 hasFirstFrame = true
                 val vs = exoPlayer.videoSize
                 if (vs.width > 0 && vs.height > 0) {
-                    videoDims[0] = vs.width
-                    videoDims[1] = vs.height
-                    pixelRatioRef[0] = vs.pixelWidthHeightRatio
-                    hasValidSize = true
+                    if (vs.height >= 480 || vs.width >= 720) {
+                        isHdLocked = true
+                    }
+                    val ratio = (vs.width.toFloat() * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+                    if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
+                        aspectFrameRef[0]?.setAspectRatio(ratio)
+                    }
                 }
-                textureViewRef[0]?.let { tryScheduleReveal(it) }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
                 if (videoSize.width > 0 && videoSize.height > 0) {
-                    videoDims[0] = videoSize.width
-                    videoDims[1] = videoSize.height
-                    pixelRatioRef[0] = videoSize.pixelWidthHeightRatio
-                    hasValidSize = true
-                    textureViewRef[0]?.let { tv ->
-                        applyCenterCrop(tv, videoSize.width, videoSize.height, videoSize.pixelWidthHeightRatio)
-                        tryScheduleReveal(tv)
+                    if (videoSize.height >= 480 || videoSize.width >= 720) {
+                        isHdLocked = true
+                    }
+                    val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) /
+                        videoSize.height.toFloat()
+                    if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
+                        aspectFrameRef[0]?.setAspectRatio(ratio)
                     }
                 }
             }
@@ -2537,20 +2607,16 @@ internal fun TodayCardVideoOverlay(
         onDispose {
             val tv = textureViewRef[0]
             val pos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
-            val snapshot = if (readyToReveal && tv != null && tv.isAvailable && tv.width > 0 && tv.height > 0) {
-                runCatching {
-                    tv.getBitmap((tv.width / 2).coerceAtLeast(1), (tv.height / 2).coerceAtLeast(1))?.asImageBitmap()
-                }.getOrNull()
-            } else {
-                null
-            }
-            currentSaveState(pos, snapshot)
-            readyToReveal = false
+            // Save position only (null bitmap) so the crisp full-bleed card poster stays intact
+            // without flashing a distorted/untransformed TextureView snapshot behind the title.
+            currentSaveState(pos, null)
             hasFirstFrame = false
-            tv?.alpha = 0f
+            isHdLocked = false
+            hdSafetyElapsed = false
             exoPlayer.removeListener(listener)
             tv?.let { exoPlayer.clearVideoTextureView(it) }
             textureViewRef[0] = null
+            aspectFrameRef[0] = null
             exoPlayer.stop()
             exoPlayer.release()
         }
@@ -2558,55 +2624,58 @@ internal fun TodayCardVideoOverlay(
 
     AndroidView(
         factory = { ctx ->
-            TextureView(ctx).apply {
+            val aspectFrame = TodayAspectRatioVideoFrame(ctx).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            }
+            val tv = TextureView(ctx).apply {
                 isOpaque = false
-                alpha = 0f
-                textureViewRef[0] = this
-                exoPlayer.setVideoTextureView(this)
-                addOnLayoutChangeListener { v, _, _, _, _, _, _, _, _ ->
-                    val tv = v as? TextureView ?: return@addOnLayoutChangeListener
-                    if (videoDims[0] > 0 && videoDims[1] > 0) {
-                        applyCenterCrop(tv, videoDims[0], videoDims[1], pixelRatioRef[0])
-                        tryScheduleReveal(tv)
-                    }
-                }
-                val prevSurfaceListener = surfaceTextureListener
-                surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                    override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
-                        prevSurfaceListener?.onSurfaceTextureAvailable(st, width, height)
-                        if (videoDims[0] > 0 && videoDims[1] > 0) {
-                            applyCenterCrop(this@apply, videoDims[0], videoDims[1], pixelRatioRef[0])
-                            tryScheduleReveal(this@apply)
-                        }
-                    }
-
-                    override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, width: Int, height: Int) {
-                        prevSurfaceListener?.onSurfaceTextureSizeChanged(st, width, height)
-                        if (videoDims[0] > 0 && videoDims[1] > 0) {
-                            applyCenterCrop(this@apply, videoDims[0], videoDims[1], pixelRatioRef[0])
-                            tryScheduleReveal(this@apply)
-                        }
-                    }
-
-                    override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        return prevSurfaceListener?.onSurfaceTextureDestroyed(st) ?: true
-                    }
-
-                    override fun onSurfaceTextureUpdated(st: SurfaceTexture) {
-                        prevSurfaceListener?.onSurfaceTextureUpdated(st)
+                layoutParams = FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    Gravity.CENTER
+                )
+            }
+            aspectFrame.addView(tv)
+            aspectFrameRef[0] = aspectFrame
+            textureViewRef[0] = tv
+            val knownRatio = latestAspectRatioRef[0]
+            if (knownRatio > 0f) {
+                aspectFrame.setAspectRatio(knownRatio)
+            } else {
+                val vs = exoPlayer.videoSize
+                if (vs.width > 0 && vs.height > 0) {
+                    val ratio = (vs.width.toFloat() * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+                    if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
+                        aspectFrame.setAspectRatio(ratio)
                     }
                 }
             }
+            exoPlayer.setVideoTextureView(tv)
+            aspectFrame
         },
-        update = { tv ->
-            textureViewRef[0] = tv
-            tv.alpha = animatedAlpha
-            if (videoDims[0] > 0 && videoDims[1] > 0) {
-                applyCenterCrop(tv, videoDims[0], videoDims[1], pixelRatioRef[0])
-                tryScheduleReveal(tv)
+        update = { frame ->
+            aspectFrameRef[0] = frame
+            val knownRatio = latestAspectRatioRef[0]
+            if (knownRatio > 0f) {
+                frame.setAspectRatio(knownRatio)
+            } else {
+                val vs = exoPlayer.videoSize
+                if (vs.width > 0 && vs.height > 0) {
+                    val ratio = (vs.width.toFloat() * vs.pixelWidthHeightRatio) / vs.height.toFloat()
+                    if (ratio > 0f) {
+                        latestAspectRatioRef[0] = ratio
+                        frame.setAspectRatio(ratio)
+                    }
+                }
             }
         },
         modifier = modifier
+            .clipToBounds()
+            .alpha(animatedAlpha)
     )
 }
 
@@ -3167,6 +3236,7 @@ private fun TodayEditorialMultiAppHeroCard(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .fillMaxHeight(0.76f)
+                    .clipToBounds()
             ) {
                 val heroArtContext = LocalContext.current
                 val heroArtRequest = remember(card.artworkUrl) {
