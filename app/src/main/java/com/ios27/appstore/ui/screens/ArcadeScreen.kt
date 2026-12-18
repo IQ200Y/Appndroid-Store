@@ -82,6 +82,8 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -187,7 +189,7 @@ internal fun ArcadeScreenContent(
     val isOnline by NetworkMonitor.isOnline.collectAsState()
     val visibility by AppVisibilityManager.state.collectAsState()
     val layout = LocalAppWindowLayout.current
-    val listState = rememberLazyListState()
+    val listState = com.ios27.appstore.ui.components.rememberNestedPrefetchLazyListState(3)
     val density = LocalDensity.current
     val screenHaze = rememberHazeState()
     val colors = LocalAppColors.current
@@ -589,6 +591,7 @@ private fun ArcadeLargeHeader(
     lightOnHero: Boolean,
     modifier: Modifier = Modifier
 ) {
+    val dockState = LocalActiveDownloadsDockState.current
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -601,7 +604,19 @@ private fun ArcadeLargeHeader(
         Text(
             text = stringResource(R.string.tab_arcade),
             style = AppTypography.largeTitle,
-            color = if (lightOnHero) Color.White else MaterialTheme.colorScheme.onSurface
+            color = if (lightOnHero) Color.White else MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(34.dp)
+                .padding(start = 12.dp)
+                .onGloballyPositioned { coords ->
+                    dockState?.updateDockSlot(3, coords.boundsInRoot(), compact = false)
+                }
         )
     }
 }
@@ -637,7 +652,8 @@ private fun ArcadeTabletHeroCarousel(
     ) {
         itemsIndexed(
             items = heroes,
-            key = { _, h -> "arcade-tablet-hero-${h.id}-${h.app.packageName}" }
+            key = { _, h -> "arcade-tablet-hero-${h.id}-${h.app.packageName}" },
+            contentType = { _, _ -> "arcade-tablet-hero" }
         ) { idx, hero ->
             Box(
                 modifier = Modifier
@@ -792,9 +808,10 @@ private fun ArcadeHeroSlide(
                 contentScale = ContentScale.Crop,
                 alignment = Alignment.TopCenter,
                 showShimmer = false,
-                filterQuality = FilterQuality.Medium
+                filterQuality = FilterQuality.Medium,
+                opaque = true
             )
-            // Layer 2: Progressive blurred lower half for static poster
+            // Layer 2: Progressive blurred lower half for static poster (1/3-scale RGB_565 decode)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 CrossfadeAsyncImage(
                     url = hero.previewArtworkUrl,
@@ -811,7 +828,10 @@ private fun ArcadeHeroSlide(
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
                     showShimmer = false,
-                    filterQuality = FilterQuality.Low
+                    filterQuality = FilterQuality.Low,
+                    targetWidth = 140.dp,
+                    targetHeight = 190.dp,
+                    opaque = true
                 )
             }
         }
@@ -951,7 +971,7 @@ private fun ArcadeRibbonPillsRow(
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        items(items = pills, key = { "arcade-pill-${it.id}" }) { pill ->
+        items(items = pills, key = { "arcade-pill-${it.id}" }, contentType = { "arcade-pill" }) { pill ->
             Row(
                 modifier = Modifier
                     .wrapContentWidth(unbounded = false)
@@ -1060,7 +1080,7 @@ private fun ArcadeVerticalNumberedChartRow(
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        itemsIndexed(items = apps, key = { _, app -> "arcade-chart-${app.packageName}" }) { index, app ->
+        itemsIndexed(items = apps, key = { _, app -> "arcade-chart-${app.packageName}" }, contentType = { _, _ -> "arcade-chart" }) { index, app ->
             Box(
                 modifier = Modifier
                     .width(166.dp)
@@ -1158,7 +1178,8 @@ private fun ArcadeThreeRowPagedShelf(
         ) {
             itemsIndexed(
                 items = columns,
-                key = { idx, col -> "arcade-col-$idx-${col.firstOrNull()?.packageName}" }
+                key = { idx, col -> "arcade-col-$idx-${col.firstOrNull()?.packageName}" },
+                contentType = { _, _ -> "arcade-col" }
             ) { _, colApps ->
                 Column(modifier = Modifier.width(colWidth)) {
                     colApps.forEachIndexed { rIdx, app ->
@@ -1242,7 +1263,7 @@ private fun ArcadeCategoryTilesRow(
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        items(items = tiles, key = { "arcade-cat-${it.id}" }) { tile ->
+        items(items = tiles, key = { "arcade-cat-${it.id}" }, contentType = { "arcade-cat" }) { tile ->
             val bg = tile.bgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF2C2C2E)
             Box(
                 modifier = Modifier
@@ -1457,7 +1478,8 @@ private fun ArcadeGameplayVideoCarousel(
         ) {
             itemsIndexed(
                 items = trailers,
-                key = { _, tr -> "arcade-tr-${tr.app.packageName}" }
+                key = { _, tr -> "arcade-tr-${tr.app.packageName}" },
+                contentType = { _, _ -> "arcade-trailer" }
             ) { idx, tr ->
                 val isPlaying = isTabActive && idx == centeredIndex
                 val bg = tr.bgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF1C1C1E)
@@ -1569,7 +1591,7 @@ private fun ArcadeEventsCarousel(
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        items(items = events, key = { "arcade-ev-${it.id}" }) { ev ->
+        items(items = events, key = { "arcade-ev-${it.id}" }, contentType = { "arcade-event" }) { ev ->
             Column(
                 modifier = Modifier
                     .width(296.dp)
@@ -1674,16 +1696,21 @@ private fun ArcadeFooterMarqueeCard(
         if (slice.isEmpty()) emptyList() else slice
     }
 
-    val infinite = rememberInfiniteTransition(label = "arcadeMarquee")
-    val progress by infinite.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 18_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "arcadeMarqueeProgress"
-    )
+    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current
+    val progress = if (isTabActive) {
+        val infinite = rememberInfiniteTransition(label = "arcadeMarquee")
+        infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 18_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "arcadeMarqueeProgress"
+        ).value
+    } else {
+        0f
+    }
 
     Column(
         modifier = Modifier
@@ -1768,7 +1795,7 @@ private fun ArcadePerksCarousel(
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        items(items = perks, key = { "arcade-perk-${it.id}" }) { perk ->
+        items(items = perks, key = { "arcade-perk-${it.id}" }, contentType = { "arcade-perk" }) { perk ->
             val bg = perk.bgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFFFF5A36)
             Column(
                 modifier = Modifier

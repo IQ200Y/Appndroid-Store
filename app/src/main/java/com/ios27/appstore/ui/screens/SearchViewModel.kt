@@ -46,6 +46,7 @@ import kotlin.math.roundToInt
 
 enum class SearchMode { IdleBrowse, ActiveTyping, Searching, Results, CategoryDrillDown }
 enum class SearchBrowseTileKind { ICON_3D, COLLECTION_DUAL_ICON }
+enum class SearchSourceFilter { RELEVANT, ALL_SOURCES, FDROID, ARCHIVE }
 
 @Immutable
 data class SearchBrowseTile(
@@ -92,6 +93,8 @@ data class SearchUiState(
     val isSearching: Boolean = false,
     val fdroidFilterOnly: Boolean = false,
     val hasFdroidReposEnabled: Boolean = false,
+    val sourceFilter: SearchSourceFilter = SearchSourceFilter.RELEVANT,
+    val archivedAppsEnabled: Boolean = true,
     val drillDownTile: SearchBrowseTile? = null,
     val drillDownApps: ImmutableList<AppInfo> = emptyImmutableList(),
     val isLoadingDrillDown: Boolean = false
@@ -132,15 +135,53 @@ class SearchViewModel(
             warmSuggestedIcons(initialSuggested)
         }
         viewModelScope.launch(Dispatchers.IO) {
+            SettingsRepository.settings.collect { settings ->
+                val enabled = settings.enableArchivedApps
+                val wasArchive = _uiState.value.sourceFilter == SearchSourceFilter.ARCHIVE
+                _uiState.update { state ->
+                    val nextFilter = if (!enabled && state.sourceFilter == SearchSourceFilter.ARCHIVE) {
+                        SearchSourceFilter.RELEVANT
+                    } else {
+                        state.sourceFilter
+                    }
+                    state.copy(
+                        archivedAppsEnabled = enabled,
+                        sourceFilter = nextFilter,
+                        fdroidFilterOnly = nextFilter == SearchSourceFilter.FDROID
+                    )
+                }
+                if (!enabled && wasArchive) {
+                    val submitted = _uiState.value.submittedQuery.trim()
+                    if (submitted.isNotBlank()) {
+                        onSubmitQuery(submitted)
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                mode = SearchMode.IdleBrowse,
+                                results = emptyImmutableList(),
+                                isSearching = false
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             com.ios27.appstore.data.repos.FdroidRepositoryManager
                 .observeRepos(appContext)
                 .collect { repos ->
                     val anyEnabled = repos.any { it.enabled }
-                    val wasFdroidOnly = _uiState.value.fdroidFilterOnly
+                    val wasFdroidOnly = _uiState.value.sourceFilter == SearchSourceFilter.FDROID
                     _uiState.update { state ->
+                        val nextFilter = if (!anyEnabled && state.sourceFilter == SearchSourceFilter.FDROID) {
+                            SearchSourceFilter.RELEVANT
+                        } else {
+                            state.sourceFilter
+                        }
                         state.copy(
                             hasFdroidReposEnabled = anyEnabled,
-                            fdroidFilterOnly = if (anyEnabled) state.fdroidFilterOnly else false
+                            sourceFilter = nextFilter,
+                            fdroidFilterOnly = nextFilter == SearchSourceFilter.FDROID
                         )
                     }
                     if (!anyEnabled && wasFdroidOnly) {
@@ -586,25 +627,106 @@ class SearchViewModel(
                 }
             }
 
-            val fdroidDeferred = async(Dispatchers.IO) {
-                runCatching {
-                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
-                }.getOrDefault(emptyList())
-            }
-            val primaryResults = try {
-                if (_uiState.value.fdroidFilterOnly) emptyList()
-                else searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (_: Throwable) {
-                emptyList()
-            }
-            val fdroidResults = mapFdroidAppsToSearchItems(fdroidDeferred.await())
-            val primaryPkgs = primaryResults.mapTo(HashSet(primaryResults.size)) { it.app.packageName }
-            val combinedResults = if (_uiState.value.fdroidFilterOnly) {
-                fdroidResults
+            val activeFilter = _uiState.value.sourceFilter
+            val unifiedArchiveDeferred = if (activeFilter == SearchSourceFilter.ALL_SOURCES && _uiState.value.archivedAppsEnabled) {
+                async(Dispatchers.IO) {
+                    runCatching {
+                        com.ios27.appstore.data.remote.archive.ArchiveAppsClient.search(trimmed)
+                    }.getOrDefault(emptyList())
+                }
             } else {
-                primaryResults + fdroidResults.filterNot { it.app.packageName in primaryPkgs }
+                null
+            }
+
+            val combinedResults: List<SearchResultItem> = when (activeFilter) {
+                SearchSourceFilter.ARCHIVE -> {
+                    val archiveApps = if (_uiState.value.archivedAppsEnabled) {
+                        val rawArchiveDeferred = async(Dispatchers.IO) {
+                            runCatching {
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.search(trimmed)
+                            }.getOrDefault(emptyList())
+                        }
+                        val livePlayHintDeferred = async(Dispatchers.IO) {
+                            withTimeoutOrNull(4_000L) {
+                                runCatching {
+                                    searchRepository.searchPrimary(trimmed, limit = 25)
+                                        .mapTo(HashSet()) { it.app.packageName }
+                                }.getOrDefault(emptySet())
+                            }.orEmpty()
+                        }
+                        val rawArchive = rawArchiveDeferred.await()
+                        val livePlayHint = livePlayHintDeferred.await()
+                        com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
+                            context = appContext,
+                            candidates = rawArchive,
+                            livePlayPackagesHint = livePlayHint
+                        )
+                    } else {
+                        emptyList()
+                    }
+                    archiveApps.forEach {
+                        com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(it)
+                    }
+                    mapArchiveAppsToSearchItems(archiveApps)
+                }
+                SearchSourceFilter.FDROID -> {
+                    val fdroidApps = runCatching {
+                        com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
+                    }.getOrDefault(emptyList())
+                    mapFdroidAppsToSearchItems(fdroidApps)
+                }
+                SearchSourceFilter.ALL_SOURCES -> {
+                    val fdroidDeferred = if (_uiState.value.hasFdroidReposEnabled) {
+                        async(Dispatchers.IO) {
+                            runCatching {
+                                com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
+                            }.getOrDefault(emptyList())
+                        }
+                    } else {
+                        null
+                    }
+                    val githubDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            searchTrackedGitHubApps(trimmed)
+                        }.getOrDefault(emptyList())
+                    }
+                    val primaryResults = try {
+                        searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    val fdroidResults = mapFdroidAppsToSearchItems(fdroidDeferred?.await().orEmpty())
+                    val githubResults = mapGitHubAppsToSearchItems(githubDeferred.await())
+                    val seenPkgs = primaryResults.mapTo(HashSet(primaryResults.size + fdroidResults.size)) { it.app.packageName }
+                    val merged = ArrayList<SearchResultItem>(primaryResults.size + fdroidResults.size + githubResults.size)
+                    merged.addAll(primaryResults)
+                    for (item in fdroidResults) {
+                        if (seenPkgs.add(item.app.packageName)) merged.add(item)
+                    }
+                    for (item in githubResults) {
+                        if (seenPkgs.add(item.app.packageName)) merged.add(item)
+                    }
+                    merged
+                }
+                SearchSourceFilter.RELEVANT -> {
+                    val fdroidDeferred = async(Dispatchers.IO) {
+                        runCatching {
+                            com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
+                        }.getOrDefault(emptyList())
+                    }
+                    val primaryResults = try {
+                        searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                    val fdroidResults = mapFdroidAppsToSearchItems(fdroidDeferred.await())
+                    val primaryPkgs = primaryResults.mapTo(HashSet(primaryResults.size)) { it.app.packageName }
+                    primaryResults + fdroidResults.filterNot { it.app.packageName in primaryPkgs }
+                }
             }
 
             val snapshot = InstalledPackageMonitor.currentInstalledVersions()
@@ -613,7 +735,7 @@ class SearchViewModel(
                     item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
                 }
             } else {
-                primaryResults
+                combinedResults
             }
 
             val current = _uiState.value
@@ -627,12 +749,74 @@ class SearchViewModel(
                         isSearching = false
                     )
                 }
+
+                // Progressive non-blocking screenshot & HD icon enrichment for Archive results.
+                if (activeFilter == SearchSourceFilter.ARCHIVE && resolvedPrimary.isNotEmpty()) {
+                    launchArchivePreviewEnrichment(
+                        scope = this,
+                        items = resolvedPrimary.take(20),
+                        submittedQuery = trimmed,
+                        expectedFilter = SearchSourceFilter.ARCHIVE
+                    )
+                }
+
+                // For unified All Sources, append non-duplicate Archive/Regional results asynchronously once ready.
+                if (activeFilter == SearchSourceFilter.ALL_SOURCES && unifiedArchiveDeferred != null) {
+                    launch(Dispatchers.IO) {
+                        val rawArchive = runCatching { unifiedArchiveDeferred.await() }.getOrDefault(emptyList())
+                        if (rawArchive.isEmpty()) return@launch
+                        val existingPkgs = _uiState.value.results.mapTo(HashSet()) { it.app.packageName }
+                        val filteredArchive = com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
+                            context = appContext,
+                            candidates = rawArchive,
+                            livePlayPackagesHint = existingPkgs
+                        ).filterNot { it.packageName in existingPkgs }
+                        if (filteredArchive.isEmpty()) return@launch
+
+                        filteredArchive.forEach {
+                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(it)
+                        }
+                        val latestSnap = InstalledPackageMonitor.currentInstalledVersions()
+                        val archiveItems = mapArchiveAppsToSearchItems(filteredArchive).map { item ->
+                            if (latestSnap != null) {
+                                item.copy(app = SearchRepository.resolveAppInstallState(item.app, latestSnap))
+                            } else {
+                                item
+                            }
+                        }
+
+                        var appendedItems: List<SearchResultItem> = emptyList()
+                        _uiState.update { state ->
+                            if (state.submittedQuery != trimmed ||
+                                state.sourceFilter != SearchSourceFilter.ALL_SOURCES ||
+                                state.mode != SearchMode.Results
+                            ) {
+                                return@update state
+                            }
+                            val livePkgs = state.results.mapTo(HashSet(state.results.size)) { it.app.packageName }
+                            val toAppend = archiveItems.filter { it.app.packageName !in livePkgs }
+                            if (toAppend.isEmpty()) return@update state
+                            appendedItems = toAppend
+                            state.copy(results = (state.results + toAppend).toImmutableList())
+                        }
+                        if (appendedItems.isNotEmpty()) {
+                            warmSearchResultIcons(appendedItems)
+                            launchArchivePreviewEnrichment(
+                                scope = this,
+                                items = appendedItems.take(15),
+                                submittedQuery = trimmed,
+                                expectedFilter = SearchSourceFilter.ALL_SOURCES
+                            )
+                        }
+                    }
+                }
                 warmSearchResultIcons(resolvedPrimary)
             } else {
                 return@launch
             }
 
-            if (resolvedPrimary.isEmpty()) return@launch
+            // Archive results use their own non-Play enrichment above; never overwrite with Play enricher!
+            if (resolvedPrimary.isEmpty() || activeFilter == SearchSourceFilter.ARCHIVE) return@launch
 
             try {
                 searchRepository.enrichSearchResults(trimmed, resolvedPrimary).collect { enrichedList ->
@@ -650,7 +834,16 @@ class SearchViewModel(
                     }
                     _uiState.update { state ->
                         if (state.mode == SearchMode.Results && state.submittedQuery == trimmed) {
-                            state.copy(results = resolvedEnriched.toImmutableList())
+                            if (state.sourceFilter == SearchSourceFilter.ALL_SOURCES) {
+                                val enrichedPkgs = resolvedEnriched.mapTo(HashSet(resolvedEnriched.size)) { it.app.packageName }
+                                val preservedArchive = state.results.filter {
+                                    it.app.source.startsWith("archive:", ignoreCase = true) &&
+                                        it.app.packageName !in enrichedPkgs
+                                }
+                                state.copy(results = (resolvedEnriched + preservedArchive).toImmutableList())
+                            } else {
+                                state.copy(results = resolvedEnriched.toImmutableList())
+                            }
                         } else {
                             state
                         }
@@ -893,13 +1086,167 @@ class SearchViewModel(
     }
 
     fun setFdroidFilterOnly(onlyFdroid: Boolean) {
-        if (_uiState.value.fdroidFilterOnly == onlyFdroid) return
-        _uiState.update { it.copy(fdroidFilterOnly = onlyFdroid) }
+        setSourceFilter(if (onlyFdroid) SearchSourceFilter.FDROID else SearchSourceFilter.RELEVANT)
+    }
+
+    fun setSourceFilter(filter: SearchSourceFilter) {
+        val effective = when (filter) {
+            SearchSourceFilter.ARCHIVE -> if (_uiState.value.archivedAppsEnabled) filter else SearchSourceFilter.RELEVANT
+            SearchSourceFilter.FDROID -> if (_uiState.value.hasFdroidReposEnabled) filter else SearchSourceFilter.RELEVANT
+            SearchSourceFilter.ALL_SOURCES -> SearchSourceFilter.ALL_SOURCES
+            SearchSourceFilter.RELEVANT -> SearchSourceFilter.RELEVANT
+        }
+        if (_uiState.value.sourceFilter == effective) return
+        _uiState.update {
+            it.copy(
+                sourceFilter = effective,
+                fdroidFilterOnly = effective == SearchSourceFilter.FDROID
+            )
+        }
         val submitted = _uiState.value.submittedQuery.trim()
         if (submitted.isNotBlank()) {
             onSubmitQuery(submitted)
-        } else if (onlyFdroid) {
+        } else if (effective == SearchSourceFilter.FDROID) {
             browseFdroidCatalog()
+        } else if (effective == SearchSourceFilter.ARCHIVE) {
+            searchJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.Results,
+                    results = emptyImmutableList(),
+                    isSearching = false
+                )
+            }
+        }
+    }
+
+    private fun launchArchivePreviewEnrichment(
+        scope: kotlinx.coroutines.CoroutineScope,
+        items: List<SearchResultItem>,
+        submittedQuery: String,
+        expectedFilter: SearchSourceFilter
+    ) {
+        val semaphore = kotlinx.coroutines.sync.Semaphore(4)
+        items.forEach { item ->
+            scope.launch(Dispatchers.IO) {
+                semaphore.acquire()
+                val preview = try {
+                    com.ios27.appstore.data.remote.archive.ArchiveAppsClient
+                        .fetchPreviewMedia(item.app)
+                } finally {
+                    semaphore.release()
+                }
+                if (preview != null) {
+                    val updatedApp = item.app.copy(
+                        iconUrl = preview.iconUrl ?: item.app.iconUrl,
+                        screenshots = preview.screenshots.ifEmpty { item.app.screenshots },
+                        category = preview.category.ifBlank { item.app.category },
+                        summary = preview.shortDescription.ifBlank { item.app.summary },
+                        developer = preview.developer.ifBlank { item.app.developer },
+                        apkUrl = preview.apkUrl ?: item.app.apkUrl
+                    )
+                    com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(updatedApp)
+                    _uiState.update { state ->
+                        if (state.submittedQuery != submittedQuery ||
+                            state.sourceFilter != expectedFilter
+                        ) {
+                            return@update state
+                        }
+                        val updatedList = state.results.map { existing ->
+                            if (existing.app.packageName != updatedApp.packageName ||
+                                !existing.app.source.startsWith("archive:", ignoreCase = true)
+                            ) {
+                                existing
+                            } else {
+                                val preservedShots = updatedApp.screenshots.ifEmpty { existing.app.screenshots }
+                                val mergedApp = existing.app.copy(
+                                    iconUrl = updatedApp.iconUrl ?: existing.app.iconUrl,
+                                    screenshots = preservedShots,
+                                    category = updatedApp.category.ifBlank { existing.app.category },
+                                    summary = updatedApp.summary.ifBlank { existing.app.summary },
+                                    developer = updatedApp.developer.ifBlank { existing.app.developer },
+                                    apkUrl = updatedApp.apkUrl ?: existing.app.apkUrl
+                                )
+                                com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(mergedApp)
+                                val newTags = buildList {
+                                    if (mergedApp.category.isNotBlank()) add(mergedApp.category)
+                                    add(mergedApp.metadataSource.ifBlank { "Archive" })
+                                    if (mergedApp.versionName.isNotBlank()) add("v${mergedApp.versionName}")
+                                }
+                                existing.copy(
+                                    app = mergedApp,
+                                    subtitle = mergedApp.summary.ifBlank { mergedApp.developer },
+                                    developerName = mergedApp.developer,
+                                    metadataTags = newTags.toImmutableList(),
+                                    screenshots = preservedShots.take(3).toImmutableList()
+                                )
+                            }
+                        }
+                        state.copy(results = updatedList.toImmutableList())
+                    }
+                }
+            }
+        }
+    }
+
+    private fun searchTrackedGitHubApps(query: String): List<AppInfo> {
+        val norm = query.trim().lowercase(java.util.Locale.ROOT)
+        if (norm.length < 2) return emptyList()
+        val tracked = com.ios27.appstore.data.repos.GitHubReleasesRepository.trackedApps.value
+        if (tracked.isEmpty()) return emptyList()
+        return tracked.mapNotNull { repo ->
+            val matches = repo.displayName.lowercase(java.util.Locale.ROOT).contains(norm) ||
+                repo.repoSlug.lowercase(java.util.Locale.ROOT).contains(norm) ||
+                repo.packageName.lowercase(java.util.Locale.ROOT).contains(norm)
+            if (!matches) return@mapNotNull null
+            val asset = com.ios27.appstore.data.repos.GitHubReleasesRepository.selectBestApkAsset(repo.assets)
+                ?: return@mapNotNull null
+            com.ios27.appstore.data.repos.GitHubReleasesRepository.buildAppInfoForAsset(repo, asset)
+        }
+    }
+
+    private fun mapGitHubAppsToSearchItems(apps: List<AppInfo>): List<SearchResultItem> {
+        return apps.map { app ->
+            val tags = buildList {
+                add("GitHub")
+                if (app.versionName.isNotBlank()) add("v${app.versionName}")
+            }
+            SearchResultItem(
+                app = app,
+                cleanTitle = app.name,
+                subtitle = app.summary.ifBlank { app.developer.ifBlank { "GitHub" } },
+                developerName = app.developer,
+                rating = 0f,
+                ratingCountText = "",
+                metadataTags = tags.toImmutableList(),
+                screenshots = app.screenshots.toImmutableList(),
+                isLandscape = false,
+                inAppPurchases = false,
+                priceText = ""
+            )
+        }
+    }
+
+    private fun mapArchiveAppsToSearchItems(apps: List<AppInfo>): List<SearchResultItem> {
+        return apps.map { app ->
+            val tags = buildList {
+                if (app.category.isNotBlank()) add(app.category)
+                add(app.metadataSource.ifBlank { "Archive" })
+                if (app.versionName.isNotBlank()) add("v${app.versionName}")
+            }
+            SearchResultItem(
+                app = app,
+                cleanTitle = app.name,
+                subtitle = app.summary.ifBlank { app.developer },
+                developerName = app.developer,
+                rating = app.rating.coerceIn(0f, 5f),
+                ratingCountText = if (app.ratingCount > 0L) app.ratingCount.toString() else "",
+                metadataTags = tags.toImmutableList(),
+                screenshots = app.screenshots.take(3).toImmutableList(),
+                isLandscape = false,
+                inAppPurchases = false,
+                priceText = ""
+            )
         }
     }
 

@@ -118,14 +118,24 @@ object AppDetailRepository {
     fun peekCachedDetail(
         packageName: String,
         repository: AppRepository? = null,
-        userStarRating: Int? = null
+        userStarRating: Int? = null,
+        fromArchive: Boolean = false
     ): AppDetailUiState? {
+        if (fromArchive) return null
         val pkg = packageName.trim()
         if (pkg.isEmpty()) return null
         ensureCacheFresh()
-        val entry = cache[cacheKey(pkg)] ?: return null
+        val key = cacheKey(pkg)
+        val entry = cache[key] ?: return null
         if (System.currentTimeMillis() - entry.cachedAtMs >= CACHE_TTL_MS) {
-            cache.remove(cacheKey(pkg))
+            cache.remove(key)
+            return null
+        }
+        // Self-healing guard: evict any leftover archive entry from Play's shared cache.
+        if (entry.state.isArchivedSource ||
+            com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(entry.state.appInfo.source)
+        ) {
+            cache.remove(key)
             return null
         }
         val playRepo = repository as? PlayAppRepository
@@ -259,6 +269,7 @@ object AppDetailRepository {
         userStarRating: Int = 0,
         forceRefresh: Boolean = false,
         hasSeededState: Boolean = false,
+        fromArchive: Boolean = false,
         onStateUpdate: suspend (AppDetailUiState) -> Unit
     ): AppDetailUiState = withContext(Dispatchers.IO) {
         val pkg = packageName.trim()
@@ -274,9 +285,66 @@ object AppDetailRepository {
             ).also { onStateUpdate(it) }
         }
 
+        // Strictly isolated Archive pipeline — ONLY when explicitly opened from Search -> Archive.
+        // NEVER reads or writes Google Play's shared detail cache.
+        if (fromArchive) {
+            val archiveSeed = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.getArchivedApp(pkg)
+            if (archiveSeed != null) {
+                if (!hasSeededState) {
+                    onStateUpdate(
+                        buildSeedState(
+                            packageName = pkg,
+                            app = archiveSeed,
+                            userStarRating = userStarRating,
+                            isInitialLoading = false,
+                            isEnriching = true
+                        ).copy(
+                            isArchivedSource = true,
+                            isArchivedDelisted = true
+                        )
+                    )
+                }
+                return@withContext coroutineScope {
+                    val enrichedDeferred = async {
+                        runCatchingCancellable {
+                            com.ios27.appstore.data.remote.archive.ArchiveAppsClient
+                                .fetchFullArchiveDetails(archiveSeed)
+                        }
+                    }
+                    val playCheckDeferred = async {
+                        val playRepoCheck = repository as? PlayAppRepository ?: return@async null
+                        withTimeoutOrNull(4_000L) {
+                            runCatchingCancellable { playRepoCheck.playSource().fetchDetailPayload(pkg) }
+                        }
+                    }
+                    val enriched = enrichedDeferred.await() ?: archiveSeed
+                    val playPayload = playCheckDeferred.await()
+                    val isDelisted = playPayload?.listing == null &&
+                        playPayload?.webApp == null &&
+                        playPayload?.itemApp == null
+                    val resolvedApp = (repository as? PlayAppRepository)?.resolveInstallState(enriched) ?: enriched
+                    val finalState = buildSeedState(
+                        packageName = pkg,
+                        app = resolvedApp,
+                        userStarRating = userStarRating,
+                        isInitialLoading = false,
+                        isEnriching = false
+                    ).copy(
+                        screenshotsLoaded = true,
+                        reviewsLoaded = true,
+                        isArchivedSource = true,
+                        isArchivedDelisted = isDelisted
+                    )
+                    // Intentionally do NOT call storeCache(pkg, finalState) so Play's cache stays 100% isolated.
+                    onStateUpdate(finalState)
+                    finalState
+                }
+            }
+        }
+
         ensureCacheFresh()
         if (!forceRefresh) {
-            peekCachedDetail(pkg, repository, userStarRating)?.let { cached ->
+            peekCachedDetail(pkg, repository, userStarRating, fromArchive = false)?.let { cached ->
                 recordDetailViewSignal(cached)
                 onStateUpdate(cached)
                 return@withContext cached
@@ -285,9 +353,15 @@ object AppDetailRepository {
 
         currentCoroutineContext().ensureActive()
 
-        var seedApp: AppInfo? = if (hasSeededState) repository.peekCachedApp(pkg) else null
+        var seedApp: AppInfo? = if (hasSeededState) {
+            repository.peekCachedApp(pkg)
+                ?.takeUnless { com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(it.source) }
+        } else {
+            null
+        }
         if (!hasSeededState) {
             seedApp = runCatchingCancellable { repository.getCachedApp(pkg) }
+                ?.takeUnless { com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(it.source) }
             currentCoroutineContext().ensureActive()
             if (seedApp != null) {
                 onStateUpdate(

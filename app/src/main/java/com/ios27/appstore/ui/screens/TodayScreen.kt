@@ -107,6 +107,8 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -145,6 +147,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
@@ -249,6 +252,7 @@ fun TodayScreen(
     onOpenAccount: () -> Unit,
     onOpenInstalledApps: () -> Unit = {},
     onOpenAvailableUpdates: () -> Unit = {},
+    onOpenGitHubApps: () -> Unit = {},
     onOpenShelf: (String) -> Unit = {},
     isTabActive: Boolean = true,
     areOverlaysOpen: Boolean = false
@@ -274,7 +278,7 @@ fun TodayScreen(
     val isOnline by NetworkMonitor.isOnline.collectAsState()
     val visibility by AppVisibilityManager.state.collectAsState()
     val layout = LocalAppWindowLayout.current
-    val listState = rememberLazyListState()
+    val listState = com.ios27.appstore.ui.components.rememberNestedPrefetchLazyListState(3)
     val density = LocalDensity.current
     val glassConfig = LocalLiquidGlassConfig.current
     val screenHaze = rememberHazeState()
@@ -438,7 +442,7 @@ fun TodayScreen(
         activeAppListModal == null &&
         !glassConfig.isBatterySaverOverrideActive
 
-    val videoPositionsMs = remember { mutableStateMapOf<String, Long>() }
+    val videoPositionsMs = remember { HashMap<String, Long>() }
     val videoPausedFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
     val videoFrameOrder = remember { ArrayList<String>() }
 
@@ -540,7 +544,8 @@ fun TodayScreen(
                             showAccountButton = !layout.useTopFloatingNavBar,
                             onOpenAvailableUpdates = onOpenAvailableUpdates,
                             onOpenInstalledApps = onOpenInstalledApps,
-                            onOpenAccount = onOpenAccount
+                            onOpenAccount = onOpenAccount,
+                            onOpenGitHubApps = onOpenGitHubApps
                         )
                     }
                 } else {
@@ -551,7 +556,8 @@ fun TodayScreen(
                         areOverlaysOpen = areOverlaysOpen,
                         onOpenAvailableUpdates = onOpenAvailableUpdates,
                         onOpenInstalledApps = onOpenInstalledApps,
-                        onOpenAccount = onOpenAccount
+                        onOpenAccount = onOpenAccount,
+                        onOpenGitHubApps = onOpenGitHubApps
                     )
                 }
             }
@@ -590,7 +596,8 @@ fun TodayScreen(
                                 showAccountButton = !layout.useTopFloatingNavBar,
                                 onOpenAvailableUpdates = onOpenAvailableUpdates,
                                 onOpenInstalledApps = onOpenInstalledApps,
-                                onOpenAccount = onOpenAccount
+                                onOpenAccount = onOpenAccount,
+                                onOpenGitHubApps = onOpenGitHubApps
                             )
                         }
                         Spacer(Modifier.height(10.dp))
@@ -602,7 +609,8 @@ fun TodayScreen(
                             areOverlaysOpen = areOverlaysOpen,
                             onOpenAvailableUpdates = onOpenAvailableUpdates,
                             onOpenInstalledApps = onOpenInstalledApps,
-                            onOpenAccount = onOpenAccount
+                            onOpenAccount = onOpenAccount,
+                            onOpenGitHubApps = onOpenGitHubApps
                         )
                         Spacer(Modifier.height(10.dp))
                     }
@@ -769,7 +777,7 @@ fun TodayScreen(
                         }
                     }
 
-                    if (visibleShelves.isNotEmpty() && uiState.isLoadingMoreAppleToday) {
+                    if (visibleShelves.isNotEmpty() && uiState.isLoadingMoreAppleToday && isTabActive) {
                         item(key = "today_footer_loading_more", contentType = "today_footer") {
                             Row(
                                 modifier = Modifier
@@ -854,13 +862,21 @@ private fun TodayTabletDateHeader(
     onOpenAvailableUpdates: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenGitHubApps: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        com.ios27.appstore.data.repos.GitHubReleasesRepository.init(context)
+    }
     val updatesCount by remember {
         UpdatesRepository.availableUpdates
             .map { it.size }
             .distinctUntilChanged()
     }.collectAsState(initial = UpdatesRepository.availableUpdates.value.size)
+    val settingsState by com.ios27.appstore.data.settings.SettingsRepository.settings.collectAsState()
+    val trackedGitHubApps by com.ios27.appstore.data.repos.GitHubReleasesRepository.trackedApps.collectAsState()
+    val showGitHubQuickButton = settingsState.showGitHubQuickButton && trackedGitHubApps.isNotEmpty()
 
     val layout = LocalAppWindowLayout.current
     val configuration = LocalConfiguration.current
@@ -936,6 +952,18 @@ private fun TodayTabletDateHeader(
                     }
                 }
             }
+            if (showGitHubQuickButton) {
+                IosLiquidGlassCircleButton(
+                    icon = ImageVector.vectorResource(R.drawable.ic_github_mark),
+                    contentDescription = stringResource(R.string.github_apps_sheet_title),
+                    onClick = onOpenGitHubApps,
+                    backdrop = null,
+                    isActive = isGlassActive,
+                    size = 36.dp,
+                    iconSize = 18.dp,
+                    surfaceColor = pillTint
+                )
+            }
             IosLiquidGlassCircleButton(
                 icon = Icons.Rounded.Apps,
                 contentDescription = stringResource(R.string.settings_installed),
@@ -1005,6 +1033,7 @@ private fun TodayLargeHeader(
     onOpenAvailableUpdates: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenGitHubApps: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val sharedBackdrop = LocalScreenBackdrop.current
@@ -1072,6 +1101,7 @@ private fun TodayLargeHeader(
                     onOpenAvailableUpdates = onOpenAvailableUpdates,
                     onOpenInstalledApps = onOpenInstalledApps,
                     onOpenAccount = onOpenAccount,
+                    onOpenGitHubApps = onOpenGitHubApps,
                     modifier = Modifier.wrapContentWidth()
                 )
             }
@@ -1087,13 +1117,21 @@ private fun TodayDropletClusterHost(
     onOpenAvailableUpdates: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onOpenAccount: () -> Unit,
+    onOpenGitHubApps: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    LaunchedEffect(Unit) {
+        com.ios27.appstore.data.repos.GitHubReleasesRepository.init(context)
+    }
     val updatesCount by remember {
         UpdatesRepository.availableUpdates
             .map { it.size }
             .distinctUntilChanged()
     }.collectAsState(initial = UpdatesRepository.availableUpdates.value.size)
+    val settingsState by com.ios27.appstore.data.settings.SettingsRepository.settings.collectAsState()
+    val trackedGitHubApps by com.ios27.appstore.data.repos.GitHubReleasesRepository.trackedApps.collectAsState()
+    val showGitHubQuickButton = settingsState.showGitHubQuickButton && trackedGitHubApps.isNotEmpty()
 
     LiquidDropletCluster(
         updatesCount = updatesCount,
@@ -1103,6 +1141,8 @@ private fun TodayDropletClusterHost(
         onOpenAvailableUpdates = onOpenAvailableUpdates,
         onOpenInstalledApps = onOpenInstalledApps,
         onOpenAccount = onOpenAccount,
+        showGitHubQuickButton = showGitHubQuickButton,
+        onOpenGitHubApps = onOpenGitHubApps,
         modifier = modifier
     )
 }
@@ -2522,20 +2562,20 @@ internal fun TodayCardVideoOverlay(
 
     val exoPlayer = remember(videoUrl) {
         val bandwidthMeter = DefaultBandwidthMeter.Builder(appCtx)
-            .setInitialBitrateEstimate(12_000_000L)
+            .setInitialBitrateEstimate(5_000_000L)
             .build()
         val trackSelector = DefaultTrackSelector(appCtx).apply {
             setParameters(
                 buildUponParameters()
-                    .setMinVideoBitrate(1_500_000)
-                    .setMinVideoSize(720, 480)
-                    .setExceedVideoConstraintsIfNecessary(true)
-                    .setExceedRendererCapabilitiesIfNecessary(true)
+                    .setMaxVideoSize(1920, 1080)
+                    .setExceedRendererCapabilitiesIfNecessary(false)
             )
         }
         ExoPlayer.Builder(appCtx)
             .setBandwidthMeter(bandwidthMeter)
             .setTrackSelector(trackSelector)
+            .setDetachSurfaceTimeoutMs(500L)
+            .setReleaseTimeoutMs(500L)
             .build()
             .apply {
                 volume = 0f
@@ -2554,7 +2594,7 @@ internal fun TodayCardVideoOverlay(
 
     LaunchedEffect(isActive, exoPlayer) {
         while (isActive) {
-            delay(250L)
+            delay(1_000L)
             val pos = runCatching { exoPlayer.currentPosition }.getOrDefault(0L)
             if (pos > 0L) {
                 currentSaveState(pos, null)
@@ -2572,6 +2612,12 @@ internal fun TodayCardVideoOverlay(
                         exoPlayer.seekTo(resumeTargetMs)
                     }
                 }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                hasFirstFrame = false
+                isHdLocked = false
+                exoPlayer.playWhenReady = false
             }
 
             override fun onRenderedFirstFrame() {
@@ -2613,11 +2659,11 @@ internal fun TodayCardVideoOverlay(
             hasFirstFrame = false
             isHdLocked = false
             hdSafetyElapsed = false
+            exoPlayer.playWhenReady = false
             exoPlayer.removeListener(listener)
             tv?.let { exoPlayer.clearVideoTextureView(it) }
             textureViewRef[0] = null
             aspectFrameRef[0] = null
-            exoPlayer.stop()
             exoPlayer.release()
         }
     }
@@ -3001,16 +3047,21 @@ private fun TodayIconRiverChartCard(
     val row1LoopPx = (row1Apps.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
     val row2LoopPx = (row2Apps.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "todayIconRiver")
-    val driftProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 28000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "todayIconRiverDrift"
-    )
+    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current
+    val driftProgress = if (isTabActive) {
+        val infiniteTransition = rememberInfiniteTransition(label = "todayIconRiver")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 28000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "todayIconRiverDrift"
+        ).value
+    } else {
+        0f
+    }
 
     Column(
         modifier = modifier
@@ -3355,16 +3406,21 @@ private fun TodayStreamingPosterRiverCard(
     val row1LoopPx = (row1Posters.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
     val row2LoopPx = (row2Posters.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
 
-    val infiniteTransition = rememberInfiniteTransition(label = "todayPosterRiver")
-    val driftProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 32000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "todayPosterRiverDrift"
-    )
+    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current
+    val driftProgress = if (isTabActive) {
+        val infiniteTransition = rememberInfiniteTransition(label = "todayPosterRiver")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 32000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "todayPosterRiverDrift"
+        ).value
+    } else {
+        0f
+    }
     val categoryText = localizedTodayAppSubtitle(card.app)
 
     Column(

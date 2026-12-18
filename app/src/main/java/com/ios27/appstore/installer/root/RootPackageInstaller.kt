@@ -359,10 +359,15 @@ object RootPackageInstaller {
                 }
             }
 
+            val baseApkPath = apkFiles.firstOrNull { it.name.equals("base.apk", ignoreCase = true) }?.absolutePath
+                ?: apkFiles.firstOrNull()?.absolutePath
             val receiverIntent = Intent(context, InstallResultReceiver::class.java).apply {
                 action = InstallResultReceiver.ACTION_INSTALL_RESULT
                 putExtra(InstallResultReceiver.EXTRA_PACKAGE_NAME, packageName)
                 putExtra(InstallResultReceiver.EXTRA_REQUEST_CODE, sessionId)
+                if (!baseApkPath.isNullOrBlank()) {
+                    putExtra(InstallResultReceiver.EXTRA_APK_PATH, baseApkPath)
+                }
             }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or statusReceiverFlag()
             val pending = PendingIntent.getBroadcast(context, sessionId, receiverIntent, flags)

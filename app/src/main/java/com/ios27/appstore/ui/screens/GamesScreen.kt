@@ -188,7 +188,7 @@ internal fun GamesScreenContent(
     val isOnline by NetworkMonitor.isOnline.collectAsState()
     val visibility by AppVisibilityManager.state.collectAsState()
     val layout = LocalAppWindowLayout.current
-    val listState = rememberLazyListState()
+    val listState = com.ios27.appstore.ui.components.rememberNestedPrefetchLazyListState(3)
     val density = LocalDensity.current
     val screenHaze = rememberHazeState()
     val colors = LocalAppColors.current
@@ -664,7 +664,7 @@ private fun GamesRibbonPillsRow(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        items(items = pills, key = { "pill-${it.id}-${it.title}" }) { pill ->
+        items(items = pills, key = { "pill-${it.id}-${it.title}" }, contentType = { "games-pill" }) { pill ->
             Row(
                 modifier = Modifier
                     .wrapContentWidth(unbounded = false)
@@ -737,7 +737,7 @@ private fun GamesHeroCarousel(
             horizontalArrangement = Arrangement.spacedBy(if (isTablet) 16.dp else 12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(items = heroes, key = { "hero-${it.id}-${it.app.packageName}" }) { hero ->
+            items(items = heroes, key = { "hero-${it.id}-${it.app.packageName}" }, contentType = { "games-hero" }) { hero ->
                 GamesHeroCard(
                     hero = hero,
                     cardWidth = cardWidth,
@@ -849,7 +849,10 @@ private fun GamesHeroCard(
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
                         showShimmer = false,
-                        filterQuality = FilterQuality.Low
+                        filterQuality = FilterQuality.Low,
+                        targetWidth = (cardWidth / 3f).coerceAtLeast(110.dp),
+                        targetHeight = (cardHeight / 3f).coerceAtLeast(140.dp),
+                        opaque = true
                     )
                 }
             }
@@ -1013,7 +1016,7 @@ private fun GamesEditorialBricksSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(items = bricks, key = { "brick-${it.id}-${it.title}" }) { brick ->
+            items(items = bricks, key = { "brick-${it.id}-${it.title}" }, contentType = { "games-brick" }) { brick ->
                 val bg = remember(brick.bgColorArgb) {
                     brick.bgColorArgb?.let { Color(it.toInt()) } ?: Color(0xFF1C1C1E)
                 }
@@ -1222,7 +1225,8 @@ private fun GamesBrowseCategoriesSection(
         ) {
             itemsIndexed(
                 items = tiles,
-                key = { idx, tile -> "cat-tile-$idx-${tile.id}" }
+                key = { idx, tile -> "cat-tile-$idx-${tile.id}" },
+                contentType = { _, _ -> "games-cat-tile" }
             ) { idx, tile ->
                 val baseBg = remember(tile.bgColorArgb, idx) {
                     tile.bgColorArgb?.let { Color(it.toInt()) }
@@ -1316,7 +1320,8 @@ private fun GamesVerticalNumberedChartSection(
         ) {
             itemsIndexed(
                 items = apps,
-                key = { idx, app -> "chart-$idx-${app.packageName}" }
+                key = { idx, app -> "chart-$idx-${app.packageName}" },
+                contentType = { _, _ -> "games-chart-card" }
             ) { index, app ->
                 GamesVerticalChartCard(
                     rank = index + 1,
@@ -1450,7 +1455,7 @@ private fun GamesEventsShelfSection(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(items = events, key = { "event-${it.id}-${it.app.packageName}" }) { ev ->
+            items(items = events, key = { "event-${it.id}-${it.app.packageName}" }, contentType = { "games-event" }) { ev ->
                 GamesEventHorizontalCard(event = ev, onOpenApp = onAppClick)
             }
         }
@@ -1634,7 +1639,8 @@ private fun GamesThreeRowShelfSection(
                     items = columns,
                     key = { colIdx, colApps ->
                         "col-$colIdx-${colApps.firstOrNull()?.packageName.orEmpty()}"
-                    }
+                    },
+                    contentType = { _, _ -> "games-col" }
                 ) { _, colApps ->
                     Column(modifier = Modifier.width(columnWidth)) {
                         colApps.forEachIndexed { rowIdx, app ->

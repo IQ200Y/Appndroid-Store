@@ -230,10 +230,6 @@ internal fun DownloadSourcesScreen(
                 }
             }
         }
-
-        Spacer(Modifier.height(22.dp))
-
-        RepositoriesSourcesSections()
     }
 }
 

@@ -1488,9 +1488,14 @@ object InstallManager {
 
                     is ResolvedDownload.Unavailable -> {
                         if (!isCancelledFor(token)) {
-                            maybeTriggerGeoBlockAlertFromReason(app, target.reason)
+                            val handledByUnavailableSheet = maybeEmitGlobalUnavailableSheet(app, target.reason)
+                            if (!handledByUnavailableSheet) {
+                                maybeTriggerGeoBlockAlertFromReason(app, target.reason)
+                            }
                             publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, target.reason)
-                            notifyUser(target.reason)
+                            if (!handledByUnavailableSheet) {
+                                notifyUser(target.reason)
+                            }
                         }
                         null
                     }
@@ -1517,10 +1522,15 @@ object InstallManager {
             } else if (isCancelledFor(token)) {
                 publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
             } else {
-                maybeTriggerGeoBlockAlert(app, e)
                 val message = playErrorMessage(e)
+                val handledByUnavailableSheet = maybeEmitGlobalUnavailableSheet(app, message)
+                if (!handledByUnavailableSheet) {
+                    maybeTriggerGeoBlockAlert(app, e)
+                }
                 publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, message)
-                notifyUser(message)
+                if (!handledByUnavailableSheet) {
+                    notifyUser(message)
+                }
             }
         } finally {
             if (!wasPaused) {
@@ -1731,10 +1741,15 @@ object InstallManager {
             } else if (isCancelledFor(token)) {
                 publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
             } else {
-                maybeTriggerGeoBlockAlert(app, e)
                 val message = playErrorMessage(e)
+                val handledByUnavailableSheet = maybeEmitGlobalUnavailableSheet(app, message)
+                if (!handledByUnavailableSheet) {
+                    maybeTriggerGeoBlockAlert(app, e)
+                }
                 publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, message)
-                notifyUser(message)
+                if (!handledByUnavailableSheet) {
+                    notifyUser(message)
+                }
             }
         } finally {
             if (!wasPaused) {
@@ -2305,6 +2320,34 @@ object InstallManager {
     private fun isPlaySignedIn(): Boolean =
         GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
 
+    private fun maybeEmitGlobalUnavailableSheet(app: AppInfo, reason: String): Boolean {
+        val pkg = app.packageName.trim()
+        if (pkg.isEmpty()) return false
+        val isInstalled = app.isInstalled || pkg in InstalledPackageMonitor.launchablePackages.value
+        if (isInstalled) return false
+        if (app.source.startsWith("archive:", ignoreCase = true)) return false
+        if (!app.isFree && !app.formattedPrice.isNullOrBlank()) return false
+        if (!com.ios27.appstore.data.availability.AppUnavailableEventBus.isStrictlyApkUnavailableError(reason)) {
+            return false
+        }
+        if (_geoBlockAlert.value?.packageName == pkg) {
+            _geoBlockAlert.value = null
+        }
+        com.ios27.appstore.ui.components.LiquidGlassNotificationManager.dismiss()
+        com.ios27.appstore.data.availability.AppUnavailableEventBus.emit(
+            com.ios27.appstore.data.availability.WatchedAppEntry(
+                packageName = pkg,
+                appName = app.name.ifBlank { pkg },
+                developer = app.developer,
+                iconUrl = app.iconUrl.orEmpty(),
+                addedAtMs = System.currentTimeMillis(),
+                initialVersionCode = app.versionCode,
+                status = com.ios27.appstore.data.availability.WatchStatus.WAITING
+            )
+        )
+        return true
+    }
+
     private fun maybeTriggerGeoBlockAlert(app: AppInfo, error: Throwable) {
         if (error is PlayException.AppNotSupported ||
             (error is PlayException.AppNotPurchased && isPlaySignedIn())
@@ -2314,6 +2357,20 @@ object InstallManager {
     }
 
     private fun maybeTriggerGeoBlockAlertFromReason(app: AppInfo, reason: String) {
+        // When Mirror: Auto already tried Play + fallback mirrors and found no APK (e.g., unreleased /
+        // pre-registration apps like "Play:AppNotSupported | APKPure:HTTP 404 | ..."), let
+        // AppUnavailableSheet ("Notify When Available") handle the UX instead of hijacking with Region Restricted.
+        val lower = reason.lowercase(Locale.ROOT)
+        val isMultiSourceUnavailable = lower.contains(" | ") && (
+            lower.contains("404") ||
+                lower.contains("not found") ||
+                lower.contains("no match") ||
+                lower.contains("unavailable") ||
+                lower.contains("no file") ||
+                lower.contains("returned 0 files")
+            )
+        if (isMultiSourceUnavailable) return
+
         val notSupported = reason.contains("AppNotSupported", ignoreCase = true)
         val signedInNotPurchased = isPlaySignedIn() && (
             reason.contains("not purchased", ignoreCase = true) ||
@@ -2416,25 +2473,29 @@ object InstallManager {
             pendingInstallProvenance[app.packageName] = pending
             publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 0f, "Installing…")
             val allowDowngrade = pendingDowngradePackages.remove(app.packageName)
-            val submission = RootPackageInstaller.install(
+            val bypassLowTargetSdk = android.os.Build.VERSION.SDK_INT >= 34 &&
+                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(app.source)
+            val submission = InstallerEngine.install(
                 context = applicationContext(),
                 packageName = app.packageName,
                 apkFiles = apks,
-                allowDowngrade = allowDowngrade
-            ) { fraction ->
-                // Never overwrite a terminal result or a newer operation.
-                if (isCurrentFor(app.packageName, token) &&
-                    currentProgressFor(app.packageName)?.phase == InstallPhase.INSTALLING
-                ) {
-                    publishIfCurrent(
-                        token,
-                        app.packageName,
-                        InstallPhase.INSTALLING,
-                        fraction.coerceIn(0f, 1f),
-                        "Installing…"
-                    )
+                allowDowngrade = allowDowngrade,
+                bypassLowTargetSdk = bypassLowTargetSdk,
+                onProgress = { fraction ->
+                    // Never overwrite a terminal result or a newer operation.
+                    if (isCurrentFor(app.packageName, token) &&
+                        currentProgressFor(app.packageName)?.phase == InstallPhase.INSTALLING
+                    ) {
+                        publishIfCurrent(
+                            token,
+                            app.packageName,
+                            InstallPhase.INSTALLING,
+                            fraction.coerceIn(0f, 1f),
+                            "Installing…"
+                        )
+                    }
                 }
-            }
+            )
             if (!submission.accepted) {
                 pendingInstallProvenance.remove(app.packageName)
                 val failMsg = submission.message.ifBlank { "Installation failed" }

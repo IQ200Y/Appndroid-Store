@@ -1167,4 +1167,105 @@
     <string name="updates_installed_from_versions">Установлено из Версий</string>
     <string name="updates_warning_confirmed_modded">Модифицированное приложение — обновление может не установиться или заменить его</string>
     <string name="updates_warning_sideloaded_maybe_modded">Установлено вручную / мод — обновление может заменить его</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">Завершите настройку</string>
+    <string name="permissions_first_launch_subtitle">Предоставьте эти разрешения для стабильной загрузки, обновления и установки приложений.</string>
+    <string name="permissions_notifications_title">Уведомления</string>
+    <string name="permissions_notifications_subtitle">Ход загрузки и оповещения об обновлениях</string>
+    <string name="permissions_install_unknown_title">Установка неизвестных приложений</string>
+    <string name="permissions_install_unknown_subtitle">Необходимо для установки и обновления приложений из магазина</string>
+    <string name="permissions_action_allow">Разрешить</string>
+    <string name="permissions_status_allowed">Разрешено</string>
+    <string name="permissions_action_not_now">Не сейчас</string>
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">Расширенные настройки</string>
+    <string name="settings_advanced_subtitle">Для опытных пользователей</string>
+    <string name="settings_advanced_sources">Расширенные источники</string>
+    <string name="settings_advanced_sources_subtitle">Репозитории F-Droid и релизы GitHub</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">Быстрая кнопка GitHub</string>
+    <string name="settings_github_quick_button_sub_active">Показывать кнопку GitHub рядом с установленными приложениями</string>
+    <string name="settings_github_quick_button_sub_empty">Сначала добавьте репозиторий GitHub</string>
+    <string name="github_apps_sheet_title">Приложения GitHub</string>
+    <string name="github_apps_not_installed">Не установлено</string>
+    <string name="github_apps_empty_title">Нет отслеживаемых приложений GitHub</string>
+    <string name="github_apps_empty_subtitle">Добавьте репозиторий GitHub в Расширенных настройках, чтобы устанавливать и обновлять релизы здесь.</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">Поддержка и отзывы</string>
+    <string name="credits_email_support">Поддержка по эл. почте</string>
+    <string name="credits_github_issues">GitHub Issues</string>
+    <string name="support_composer_title">Связаться с поддержкой</string>
+    <string name="support_field_from">От:</string>
+    <string name="support_field_to">Кому:</string>
+    <string name="support_type_bug">Сообщить об ошибке</string>
+    <string name="support_type_suggestion">Предложение</string>
+    <string name="support_message_placeholder">Опишите проблему или ваше предложение…</string>
+    <string name="support_attachments_title">Фото / Видео (необязательно)</string>
+    <string name="support_attach_media_button">Прикрепить фото или видео</string>
+    <string name="support_attachments_optional_hint">Необязательно — можно прикрепить до 5 скриншотов или записей экрана.</string>
+    <string name="support_attachment_item_fmt">Файл #%1$d</string>
+    <string name="support_diagnostics_note">Версия приложения, данные устройства и аккаунт магазина добавляются автоматически. Если у вас несколько аккаунтов Gmail, отправителя можно переключить в Gmail.</string>
+    <string name="support_send_gmail">Продолжить в Gmail</string>
+    <string name="support_email_chooser_title">Отправить письмо через</string>
+    <string name="support_email_copied_fallback">Почтовое приложение не найдено. Адрес %1$s скопирован в буфер обмена.</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">Обращение разработчика</string>
+    <string name="dev_message_title">Обращение разработчика</string>
+    <string name="dev_message_intro">Привет, этот магазин был с гордостью создан в Ираке, спасибо каждому, кто скачал и пользуется им, для меня это действительно очень много значит, он задумывался как полноценная основная замена любому существующему магазину приложений со всеми по-настоящему полезными функциями, если вам кажется, что он пока не справляется с этой задачей, пожалуйста, напишите мне на почту и расскажите, с чем вы столкнулись, для меня главное, чтобы каждый пользователь был доволен.</string>
+    <string name="dev_message_support_header">Если вы хотите поддержать меня, самого факта использования магазина уже более чем достаточно, но вы также можете:</string>
+    <string name="dev_message_point_1">Подарить Звёзды в моём Telegram-канале, да, это единственный доступный способ поддержать меня финансово, так как другие способы пожертвований в моей стране недоступны.</string>
+    <string name="dev_message_point_2">Поставить звезду проекту на GitHub.</string>
+    <string name="dev_message_point_3">Поделиться магазином с другими или просто сообщить об ошибке либо предложить идею, это уже показывает ваш интерес к проекту, и для меня этого более чем достаточно.</string>
+    <string name="dev_message_closing">Ещё раз спасибо всем, кто пользуется магазином, впереди много отличных обновлений и новых проектов.</string>
+    <string name="cta_coming_soon">Скоро</string>
+    <string name="cta_try">Попробовать</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">Пока недоступно</string>
+    <string name="availability_sheet_message">Это приложение сейчас нельзя скачать. Возможно, оно находится на этапе предрегистрации, ещё не вышло или недоступно в вашем регионе.</string>
+    <string name="availability_notify_action">Уведомить о выходе</string>
+    <string name="availability_notifying_active">Уведомление включено</string>
+    <string name="availability_remove_watch">Удалить из списка</string>
+    <string name="availability_open_play">Открыть в Google Play</string>
+    <string name="settings_availability_alerts_title">Уведомления о доступности</string>
+    <string name="settings_availability_alerts_subtitle_empty">Отслеживание невышедших приложений</string>
+    <string name="settings_availability_alerts_subtitle_watching">Отслеживается: %1$d</string>
+    <string name="settings_availability_alerts_subtitle_available">Доступно сейчас: %1$d</string>
+    <string name="availability_screen_title">Уведомления о доступности</string>
+    <string name="availability_check_now">Проверить</string>
+    <string name="availability_checking">Проверка…</string>
+    <string name="availability_bg_toggle_title">Фоновая проверка доступности</string>
+    <string name="availability_bg_toggle_subtitle">Периодически проверять отслеживаемые приложения и уведомлять о выходе</string>
+    <string name="availability_status_waiting">Ожидание</string>
+    <string name="availability_status_available">Доступно сейчас</string>
+    <string name="availability_last_checked">Проверено %1$s</string>
+    <string name="availability_not_checked_yet">Ещё не проверялось</string>
+    <string name="availability_empty_title">Нет отслеживаемых приложений</string>
+    <string name="availability_empty_body">Если приложение пока недоступно для скачивания, нажмите Уведомить о выходе, чтобы отслеживать его здесь.</string>
+    <string name="availability_notif_perm_banner">Уведомления отключены. Включите их, чтобы узнавать о выходе отслеживаемых приложений.</string>
+    <string name="availability_notif_perm_enable">Включить</string>
+    <string name="availability_notif_channel_name">Уведомления о доступности</string>
+    <string name="availability_notif_title">%1$s теперь доступно</string>
+    <string name="availability_notif_body">Нажмите, чтобы открыть в Appndroid Store и скачать.</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">Архивные и региональные приложения</string>
+    <string name="archive_beta_badge">Beta (нестабильно)</string>
+    <string name="settings_archived_apps_subtitle">Показывать фильтр Архив и регионы в поиске для удалённых игр, версий других стран и внешних бета-сборок</string>
+    <string name="search_chip_relevant">Релевантные</string>
+    <string name="search_chip_archive">Архив и регионы</string>
+    <string name="search_archive_hint">Поиск удалённых приложений, региональных версий и сборок вне Google Play</string>
+    <string name="archive_badge_delisted">Архив • Удалено из Google Play</string>
+    <string name="archive_badge_mirror">Архивное зеркало</string>
+    <string name="archive_warning_title">Уведомление об архивном или региональном приложении</string>
+    <string name="archive_warning_delisted_base">Это приложение недоступно в Google Play в вашем регионе и загружается с внешнего зеркала (%1$s). Оно может быть удалено, доступно только в другой стране или быть бета-версией и может работать некорректно на вашем устройстве.</string>
+    <string name="archive_warning_64bit_only">• Ваше устройство поддерживает только 64-битные приложения. Старые 32-битные приложения нельзя установить на этом железе.</string>
+    <string name="archive_warning_android14_auto_bypass">• Обход блокировки старых приложений на Android 14+ будет применён автоматически через Shizuku/Root.</string>
+    <string name="archive_warning_android14_standard">• Android 14+ блокирует очень старые приложения в стандартном установщике. При ошибке переключитесь на Shizuku или Root в Настройках.</string>
+    <string name="archive_warning_download">Всё равно скачать</string>
+    <string name="archive_warning_cancel">Отмена</string>
+    <string name="archive_note_pill">Заметка</string>
+    <string name="archive_note_dialog_title">О заархивированном приложении</string>
+    <string name="archive_note_dialog_body">Это приложение или игра находится в архиве и навсегда удалено из Google Play (%1$s). Из-за устаревания оно может работать с ошибками или вообще не запускаться на вашем устройстве.</string>
+    <string name="archive_note_ok">ОК</string>
+    <string name="developer_archived_section_title">Архивные приложения</string>
 </resources>

@@ -29,10 +29,30 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
     }
 
     override fun createInstallSession(installerPackage: String?): String {
-        val raw = installerPackage?.trim().orEmpty()
-        val allowDowngrade = raw.startsWith("downgrade:")
-        val installer = if (allowDowngrade) raw.removePrefix("downgrade:").trim() else raw
-        val flags = if (allowDowngrade) arrayOf("-r", "-d") else arrayOf("-r")
+        var remaining = installerPackage?.trim().orEmpty()
+        var allowDowngrade = false
+        var bypassLowTargetSdk = false
+        while (true) {
+            when {
+                remaining.startsWith("downgrade:") -> {
+                    allowDowngrade = true
+                    remaining = remaining.removePrefix("downgrade:").trim()
+                }
+                remaining.startsWith("bypass_sdk:") -> {
+                    bypassLowTargetSdk = true
+                    remaining = remaining.removePrefix("bypass_sdk:").trim()
+                }
+                else -> break
+            }
+        }
+        val installer = remaining
+        val flags = buildList {
+            add("-r")
+            if (allowDowngrade) add("-d")
+            if (bypassLowTargetSdk && android.os.Build.VERSION.SDK_INT >= 34) {
+                add("--bypass-low-target-sdk-block")
+            }
+        }.toTypedArray()
         if (installer.isNotEmpty() && SAFE_TOKEN.matches(installer)) {
             val withInstaller = runPmCommand("pm", "install-create", "-i", installer, *flags)
             if (withInstaller.startsWith("OK:")) {

@@ -22,6 +22,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -234,7 +236,7 @@ fun SearchScreen(
     val tabletChromeState = LocalTabletChromeState.current
     val colors = LocalAppColors.current
     val canvasBackground = if (colors.isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
-    val browseListState = rememberLazyListState()
+    val browseListState = com.ios27.appstore.ui.components.rememberNestedPrefetchLazyListState(3)
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -515,7 +517,7 @@ fun SearchScreen(
                     },
                     onVoiceClick = launchVoiceSearch,
                     onOpenApp = onOpenApp,
-                    onSelectFdroidOnly = viewModel::setFdroidFilterOnly
+                    onSelectSourceFilter = viewModel::setSourceFilter
                 )
             }
 
@@ -1555,7 +1557,7 @@ private fun SearchResultsContent(
     onCancelSearch: () -> Unit,
     onVoiceClick: () -> Unit,
     onOpenApp: (AppInfo) -> Unit,
-    onSelectFdroidOnly: (Boolean) -> Unit = {}
+    onSelectSourceFilter: (SearchSourceFilter) -> Unit = {}
 ) {
     val layout = LocalAppWindowLayout.current
     val visibility by AppVisibilityManager.state.collectAsState()
@@ -1608,50 +1610,112 @@ private fun SearchResultsContent(
                     }
                 )
             ) {
-                if (uiState.hasFdroidReposEnabled) {
+                if (uiState.hasFdroidReposEnabled || uiState.archivedAppsEnabled) {
                     item(key = "search-source-filter", contentType = "search-source-filter") {
                         TabletCenteredContainer {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState())
                                     .padding(horizontal = layout.horizontalPadding, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val allSelected = !uiState.fdroidFilterOnly
+                                val relevantSelected = uiState.sourceFilter == SearchSourceFilter.RELEVANT
+                                val pillBgRelevant = if (relevantSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
+                                val pillFgRelevant = if (relevantSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(pillBgRelevant)
+                                        .clickable { onSelectSourceFilter(SearchSourceFilter.RELEVANT) }
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.search_chip_relevant),
+                                        color = pillFgRelevant,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                                val allSelected = uiState.sourceFilter == SearchSourceFilter.ALL_SOURCES
                                 val pillBgAll = if (allSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
                                 val pillFgAll = if (allSelected) Color.White else MaterialTheme.colorScheme.onSurface
-                                val pillBgFd = if (!allSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
-                                val pillFgFd = if (!allSelected) Color.White else MaterialTheme.colorScheme.onSurface
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(pillBgAll)
-                                        .clickable { onSelectFdroidOnly(false) }
+                                        .clickable { onSelectSourceFilter(SearchSourceFilter.ALL_SOURCES) }
                                         .padding(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = stringResource(R.string.search_filter_all_sources),
                                         color = pillFgAll,
                                         fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(pillBgFd)
-                                        .clickable { onSelectFdroidOnly(true) }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.search_filter_fdroid_only),
-                                        color = pillFgFd,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                if (uiState.hasFdroidReposEnabled) {
+                                    val fdSelected = uiState.sourceFilter == SearchSourceFilter.FDROID
+                                    val pillBgFd = if (fdSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
+                                    val pillFgFd = if (fdSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(pillBgFd)
+                                            .clickable { onSelectSourceFilter(SearchSourceFilter.FDROID) }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.search_filter_fdroid_only),
+                                            color = pillFgFd,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                                if (uiState.archivedAppsEnabled) {
+                                    val archSelected = uiState.sourceFilter == SearchSourceFilter.ARCHIVE
+                                    val pillBgArch = if (archSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
+                                    val pillFgArch = if (archSelected) Color.White else MaterialTheme.colorScheme.onSurface
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(pillBgArch)
+                                            .clickable { onSelectSourceFilter(SearchSourceFilter.ARCHIVE) }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.search_chip_archive),
+                                            color = pillFgArch,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
+                if (uiState.sourceFilter == SearchSourceFilter.ARCHIVE &&
+                    !uiState.isSearching &&
+                    visibleResults.isEmpty() &&
+                    activeQuery.isBlank()
+                ) {
+                    item(key = "search-archive-hint", contentType = "search-archive-hint") {
+                        TabletCenteredContainer {
+                            Text(
+                                text = stringResource(R.string.search_archive_hint),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 14.sp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = layout.horizontalPadding, vertical = 20.dp)
+                            )
                         }
                     }
                 }
@@ -1715,7 +1779,15 @@ private fun SearchResultsContent(
                                             TabletSearchResultCard(
                                                 item = item,
                                                 dividerColor = dividerColor,
-                                                onClick = { onOpenApp(item.app) },
+                                                onClick = {
+                                                    if (item.app.source.startsWith("archive:", ignoreCase = true)) {
+                                                        com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(item.app)
+                                                        com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.markPendingArchiveTap(item.app.packageName)
+                                                    } else {
+                                                        com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.clearPendingArchiveTap()
+                                                    }
+                                                    onOpenApp(item.app)
+                                                },
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .heightIn(min = if (rowHasScreenshots) 316.dp else 132.dp)
@@ -1737,7 +1809,15 @@ private fun SearchResultsContent(
                                     item = item,
                                     showDivider = index < visibleResults.lastIndex,
                                     dividerColor = dividerColor,
-                                    onClick = { onOpenApp(item.app) }
+                                    onClick = {
+                                        if (item.app.source.startsWith("archive:", ignoreCase = true)) {
+                                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(item.app)
+                                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.markPendingArchiveTap(item.app.packageName)
+                                        } else {
+                                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.clearPendingArchiveTap()
+                                        }
+                                        onOpenApp(item.app)
+                                    }
                                 )
                             }
                         }
@@ -1895,7 +1975,10 @@ private fun SearchResultBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val isArchivedItem = com.ios27.appstore.data.remote.archive.ArchiveAppsClient
+                    .isArchiveSource(item.app.source)
                 val localizedSubtitle = if (
+                    !isArchivedItem &&
                     item.metadataTags.firstOrNull()?.equals(item.subtitle, ignoreCase = true) == true
                 ) {
                     CategoryLocalizer.localizedCategoryName(item.subtitle)
@@ -1993,11 +2076,13 @@ private fun SearchResultBlock(
                     Spacer(Modifier.width(8.dp))
                 }
                 if (item.metadataTags.isNotEmpty()) {
+                    val isArchivedItem = com.ios27.appstore.data.remote.archive.ArchiveAppsClient
+                        .isArchiveSource(item.app.source)
                     val localizedTags = item.metadataTags.map { tag ->
-                        if (tag.equals("Free", ignoreCase = true)) {
-                            stringResource(R.string.common_free)
-                        } else {
-                            CategoryLocalizer.localizedCategoryName(tag)
+                        when {
+                            tag.equals("Free", ignoreCase = true) -> stringResource(R.string.common_free)
+                            isArchivedItem -> tag
+                            else -> CategoryLocalizer.localizedCategoryName(tag)
                         }
                     }
                     Text(
@@ -2264,7 +2349,10 @@ private fun TabletSearchResultCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val isArchivedItem = com.ios27.appstore.data.remote.archive.ArchiveAppsClient
+                    .isArchiveSource(item.app.source)
                 val localizedSubtitle = if (
+                    !isArchivedItem &&
                     item.metadataTags.firstOrNull()?.equals(item.subtitle, ignoreCase = true) == true
                 ) {
                     CategoryLocalizer.localizedCategoryName(item.subtitle)
@@ -2361,11 +2449,13 @@ private fun TabletSearchResultCard(
                     Spacer(Modifier.width(7.dp))
                 }
                 if (item.metadataTags.isNotEmpty()) {
+                    val isArchivedItem = com.ios27.appstore.data.remote.archive.ArchiveAppsClient
+                        .isArchiveSource(item.app.source)
                     val localizedTags = item.metadataTags.map { tag ->
-                        if (tag.equals("Free", ignoreCase = true)) {
-                            stringResource(R.string.common_free)
-                        } else {
-                            CategoryLocalizer.localizedCategoryName(tag)
+                        when {
+                            tag.equals("Free", ignoreCase = true) -> stringResource(R.string.common_free)
+                            isArchivedItem -> tag
+                            else -> CategoryLocalizer.localizedCategoryName(tag)
                         }
                     }
                     Text(

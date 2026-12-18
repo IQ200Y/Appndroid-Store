@@ -507,10 +507,17 @@ object InstallerEngine {
 
     internal fun buildCreateSessionCommand(
         installerPackage: String = VENDING_INSTALLER,
-        allowDowngrade: Boolean = false
+        allowDowngrade: Boolean = false,
+        bypassLowTargetSdk: Boolean = false
     ): String {
         val pkg = installerPackage.trim().ifEmpty { VENDING_INSTALLER }
-        val flags = if (allowDowngrade) "-r -d" else "-r"
+        val flags = buildList {
+            add("-r")
+            if (allowDowngrade) add("-d")
+            if (bypassLowTargetSdk && Build.VERSION.SDK_INT >= 34) {
+                add("--bypass-low-target-sdk-block")
+            }
+        }.joinToString(" ")
         return if (PACKAGE_NAME_REGEX.matches(pkg)) {
             "pm install-create -i $pkg $flags"
         } else {
@@ -540,7 +547,8 @@ object InstallerEngine {
         packageName: String,
         apkFiles: List<File>,
         allowDowngrade: Boolean = false,
-        onProgress: (Float) -> Unit = {}
+        onProgress: (Float) -> Unit = {},
+        bypassLowTargetSdk: Boolean = false
     ): InstallSubmission {
         if (apkFiles.isEmpty()) {
             return InstallSubmission(false, false, "No APK files to install")
@@ -563,7 +571,7 @@ object InstallerEngine {
                         message = "Root access not granted. Grant Superuser access or switch Installer Engine to Auto."
                     )
                 } else {
-                    installWithRootSession(ctx, apkFiles, allowDowngrade, onProgress)
+                    installWithRootSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
                 }
             }
 
@@ -582,7 +590,7 @@ object InstallerEngine {
                             message = "Shizuku permission needed — grant access in the prompt and retry."
                         )
                     }
-                    else -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, onProgress)
+                    else -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
                 }
             }
 
@@ -590,8 +598,8 @@ object InstallerEngine {
                 installViaStandard(ctx, packageName, apkFiles, onProgress)
 
             InstallerMode.AUTO -> when (snap.activeBackend) {
-                ResolvedBackend.ROOT -> installWithRootSession(ctx, apkFiles, allowDowngrade, onProgress)
-                ResolvedBackend.SHIZUKU -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, onProgress)
+                ResolvedBackend.ROOT -> installWithRootSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
+                ResolvedBackend.SHIZUKU -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
                 ResolvedBackend.STANDARD -> installViaStandard(ctx, packageName, apkFiles, onProgress)
             }
         }
@@ -725,18 +733,25 @@ object InstallerEngine {
         context: Context,
         apkFiles: List<File>,
         allowDowngrade: Boolean = false,
+        bypassLowTargetSdk: Boolean = false,
         onProgress: (Float) -> Unit
     ): InstallSubmission {
         requireBackgroundThread("Root install")
         ensureShellConfigured()
-        val createCmd = buildCreateSessionCommand(context.packageName, allowDowngrade)
-        val downgradeFlags = if (allowDowngrade) "-r -d" else "-r"
+        val createCmd = buildCreateSessionCommand(context.packageName, allowDowngrade, bypassLowTargetSdk)
+        val fallbackFlags = buildList {
+            add("-r")
+            if (allowDowngrade) add("-d")
+            if (bypassLowTargetSdk && Build.VERSION.SDK_INT >= 34) {
+                add("--bypass-low-target-sdk-block")
+            }
+        }.joinToString(" ")
         var createResult = Shell.cmd(createCmd).exec()
         var createText = (createResult.out + createResult.err).joinToString("\n")
         var sessionId = if (createResult.isSuccess) parseSessionId(createText) else null
         if (sessionId == null) {
             // Safe automatic fallback without -i if device rejects the installer package flag.
-            createResult = Shell.cmd("pm install-create $downgradeFlags").exec()
+            createResult = Shell.cmd("pm install-create $fallbackFlags").exec()
             createText = (createResult.out + createResult.err).joinToString("\n")
             sessionId = if (createResult.isSuccess) parseSessionId(createText) else null
         }
@@ -814,12 +829,17 @@ object InstallerEngine {
         context: Context,
         apkFiles: List<File>,
         allowDowngrade: Boolean = false,
+        bypassLowTargetSdk: Boolean = false,
         onProgress: (Float) -> Unit
     ): InstallSubmission {
         requireBackgroundThread("Shizuku install")
         return try {
             withShizukuService(context) { service ->
-                val installerArg = if (allowDowngrade) "downgrade:${context.packageName}" else context.packageName
+                val prefix = buildString {
+                    if (allowDowngrade) append("downgrade:")
+                    if (bypassLowTargetSdk && Build.VERSION.SDK_INT >= 34) append("bypass_sdk:")
+                }
+                val installerArg = "$prefix${context.packageName}"
                 val createResp = service.createInstallSession(installerArg).orEmpty()
                 if (!createResp.startsWith("OK:")) {
                     return@withShizukuService InstallSubmission(

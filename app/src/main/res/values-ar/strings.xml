@@ -1167,4 +1167,105 @@
     <string name="games_load_error">تعذّر تحميل الألعاب الآن</string>
     <string name="arcade_marquee_title">اكتشف جميع ألعاب الأركيد</string>
     <string name="arcade_see_all_games">عرض جميع الألعاب</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">إكمال الإعداد</string>
+    <string name="permissions_first_launch_subtitle">امنح هذه الأذونات لتعمل التنزيلات والتحديثات وتثبيت التطبيقات بسلاسة.</string>
+    <string name="permissions_notifications_title">الإشعارات</string>
+    <string name="permissions_notifications_subtitle">تقدّم التنزيلات وتنبيهات تحديثات التطبيقات</string>
+    <string name="permissions_install_unknown_title">تثبيت التطبيقات غير المعروفة</string>
+    <string name="permissions_install_unknown_subtitle">مطلوب لتثبيت التطبيقات وتحديثها من المتجر</string>
+    <string name="permissions_action_allow">سماح</string>
+    <string name="permissions_status_allowed">مسموح</string>
+    <string name="permissions_action_not_now">ليس الآن</string>
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">إعدادات متقدمة</string>
+    <string name="settings_advanced_subtitle">خيارات متقدمة للمستخدمين ذوي الخبرة</string>
+    <string name="settings_advanced_sources">مصادر متقدمة</string>
+    <string name="settings_advanced_sources_subtitle">مستودعات F-Droid وإصدارات GitHub</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">زر اختصار GitHub</string>
+    <string name="settings_github_quick_button_sub_active">إظهار زر تطبيقات GitHub بجانب التطبيقات المثبتة</string>
+    <string name="settings_github_quick_button_sub_empty">أضف مستودع GitHub أولاً لتفعيل الخيار</string>
+    <string name="github_apps_sheet_title">تطبيقات GitHub</string>
+    <string name="github_apps_not_installed">غير مثبت</string>
+    <string name="github_apps_empty_title">لا توجد تطبيقات GitHub متتبّعة</string>
+    <string name="github_apps_empty_subtitle">أضف مستودع GitHub من الإعدادات المتقدمة لتتبّع الإصدارات وتثبيتها من هنا.</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">الدعم والملاحظات</string>
+    <string name="credits_email_support">التواصل عبر البريد الإلكتروني</string>
+    <string name="credits_github_issues">مشكلات GitHub</string>
+    <string name="support_composer_title">التواصل مع الدعم</string>
+    <string name="support_field_from">من:</string>
+    <string name="support_field_to">إلى:</string>
+    <string name="support_type_bug">الإبلاغ عن مشكلة</string>
+    <string name="support_type_suggestion">اقتراح ميزة</string>
+    <string name="support_message_placeholder">اشرح المشكلة أو اكتب اقتراحك…</string>
+    <string name="support_attachments_title">صور / فيديوهات (اختياري)</string>
+    <string name="support_attach_media_button">إرفاق صور أو فيديوهات</string>
+    <string name="support_attachments_optional_hint">اختياري — يمكنك إرفاق حتى 5 لقطات شاشة أو مقاطع فيديو.</string>
+    <string name="support_attachment_item_fmt">وسائط #%1$d</string>
+    <string name="support_diagnostics_note">يتم إرفاق معلومات التطبيق والجهاز وحساب المتجر تلقائياً. إذا كنت تستخدم عدة حسابات Gmail، يمكنك تبديل حساب المُرسِل داخل تطبيق Gmail.</string>
+    <string name="support_send_gmail">المتابعة في Gmail</string>
+    <string name="support_email_chooser_title">إرسال البريد عبر</string>
+    <string name="support_email_copied_fallback">لم يتم العثور على تطبيق بريد. تم نسخ %1$s إلى الحافظة.</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">رسالة من المطور</string>
+    <string name="dev_message_title">رسالة من المطور</string>
+    <string name="dev_message_intro">أهلاً، صُنع هذا المتجر بأيدٍ عراقية، شكراً لكل من حمّل المتجر واستخدمه، فهذا يعني لي الكثير، صُمّم هذا المتجر ليكون بديلاً أساسياً لأي متجر آخر ويجمع كل ميزة مفيدة تحتاجها، إذا كنت ترى أنه لم يحقق ذلك بعد، فأخبرني عبر البريد الإلكتروني رجاءً بما واجهته، فالأهم عندي هو أن يكون كل مستخدم راضياً تماماً.</string>
+    <string name="dev_message_support_header">إذا أردت إظهار دعمك لي، فمجرد استخدامك للمتجر كافٍ جداً، ولكن يمكنك أيضاً:</string>
+    <string name="dev_message_point_1">التبرع بنجوم في قناتي على تيليغرام، نعم، هذه هي الطريقة الوحيدة المتاحة لدعمي مادياً لأن بلدي لا تتوفر فيه أي وسيلة دعم أخرى.</string>
+    <string name="dev_message_point_2">منح المشروع نجمة على GitHub.</string>
+    <string name="dev_message_point_3">مشاركته مع الآخرين، أو حتى الإبلاغ عن مشكلة أو اقتراح ميزة، فهذا وحده يدل على اهتمامك بالمتجر وهو أكثر من كافٍ بالنسبة لي.</string>
+    <string name="dev_message_closing">شكراً مجدداً لكل من استخدم المتجر، هناك الكثير من التحديثات الرائعة والمشاريع القادمة قريباً.</string>
+    <string name="cta_coming_soon">قريباً</string>
+    <string name="cta_try">تجربة</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">غير متاح للتحميل حالياً</string>
+    <string name="availability_sheet_message">هذا التطبيق غير متاح للتحميل في الوقت الحالي، قد يكون لا يزال في مرحلة التسجيل المسبق أو لم يُصدر بعد أو مقيّداً في منطقتك.</string>
+    <string name="availability_notify_action">نبّهني عند توفره</string>
+    <string name="availability_notifying_active">التنبيه مفعّل</string>
+    <string name="availability_remove_watch">إيقاف المراقبة</string>
+    <string name="availability_open_play">فتح في Google Play</string>
+    <string name="settings_availability_alerts_title">تنبيهات توفر التطبيقات</string>
+    <string name="settings_availability_alerts_subtitle_empty">مراقبة التطبيقات غير المتوفرة بعد</string>
+    <string name="settings_availability_alerts_subtitle_watching">قيد المراقبة: %1$d</string>
+    <string name="settings_availability_alerts_subtitle_available">متاح الآن: %1$d</string>
+    <string name="availability_screen_title">تنبيهات توفر التطبيقات</string>
+    <string name="availability_check_now">فحص الآن</string>
+    <string name="availability_checking">جارٍ الفحص…</string>
+    <string name="availability_bg_toggle_title">فحص التوفر في الخلفية</string>
+    <string name="availability_bg_toggle_subtitle">فحص التطبيقات المراقَبة دورياً وإشعارك فور توفرها</string>
+    <string name="availability_status_waiting">بانتظار التوفر</string>
+    <string name="availability_status_available">متاح الآن</string>
+    <string name="availability_last_checked">آخر فحص: %1$s</string>
+    <string name="availability_not_checked_yet">لم يُفحص بعد</string>
+    <string name="availability_empty_title">لا توجد تطبيقات مراقَبة</string>
+    <string name="availability_empty_body">عندما يكون تطبيق غير متاح للتحميل بعد، اضغط على نبّهني عند توفره لمتابعته هنا وتلقي إشعار فور صدوره.</string>
+    <string name="availability_notif_perm_banner">الإشعارات معطّلة، فعّلها لتلقي تنبيه فور توفر التطبيقات المراقَبة.</string>
+    <string name="availability_notif_perm_enable">تفعيل</string>
+    <string name="availability_notif_channel_name">تنبيهات توفر التطبيقات</string>
+    <string name="availability_notif_title">%1$s متاح الآن</string>
+    <string name="availability_notif_body">اضغط لفتحه في Appndroid Store وتحميله.</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">التطبيقات المؤرشفة والإقليمية</string>
+    <string name="archive_beta_badge">Beta (غير مستقر)</string>
+    <string name="settings_archived_apps_subtitle">إظهار فلتر الأرشيف والإقليمية في البحث للتطبيقات المحذوفة ونسخ الدول الأخرى والنسخ التجريبية</string>
+    <string name="search_chip_relevant">الأكثر صلة</string>
+    <string name="search_chip_archive">الأرشيف والإقليمية</string>
+    <string name="search_archive_hint">ابحث عن التطبيقات المحذوفة ونسخ الدول الأخرى والتطبيقات خارج Google Play</string>
+    <string name="archive_badge_delisted">أرشيف • محذوف من Google Play</string>
+    <string name="archive_badge_mirror">مرآة أرشيفية</string>
+    <string name="archive_warning_title">تنبيه تطبيق مؤرشف أو إقليمي</string>
+    <string name="archive_warning_delisted_base">هذا التطبيق غير متوفر على Google Play في منطقتك ويُوفَّر عبر مرآة خارجية (%1$s)، قد يكون محذوفاً نهائياً أو مخصّصاً لدولة أخرى أو نسخة تجريبية، وقد لا يعمل بشكل سليم على جهازك الحالي.</string>
+    <string name="archive_warning_64bit_only">• جهازك يدعم تطبيقات 64-bit فقط، وقد لا تتثبت التطبيقات القديمة (32-bit) على هذا المعالج.</string>
+    <string name="archive_warning_android14_auto_bypass">• سيتم تطبيق تجاوز حظر التطبيقات القديمة على Android 14+ تلقائياً عبر Shizuku أو Root.</string>
+    <string name="archive_warning_android14_standard">• يمنع نظام Android 14+ تثبيت التطبيقات القديمة جداً بالمثبّت العادي، وإذا فشل التثبيت فحوّل إلى Shizuku أو Root من الإعدادات.</string>
+    <string name="archive_warning_download">تحميل على أي حال</string>
+    <string name="archive_warning_cancel">إلغاء</string>
+    <string name="archive_note_pill">ملاحظة</string>
+    <string name="archive_note_dialog_title">ملاحظة حول التطبيق المؤرشف</string>
+    <string name="archive_note_dialog_body">هذا التطبيق أو اللعبة مؤرشف ومحذوف نهائياً من Google Play (%1$s)، وبسبب قدمه قد يواجه مشاكل أو لا يعمل إطلاقاً على جهازك الحالي.</string>
+    <string name="archive_note_ok">حسناً</string>
+    <string name="developer_archived_section_title">التطبيقات المؤرشفة</string>
 </resources>

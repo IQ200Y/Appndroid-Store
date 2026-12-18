@@ -359,17 +359,10 @@ object UpdatesRepository {
             GooglePlayAuthManager.accountChangeVersion
                 .drop(1)
                 .collect {
-                    if (GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn) {
-                        checkForUpdates(appContext, force = true)
-                    } else {
-                        val nonPlay = _availableUpdates.value.filter {
-                            !it.playApp.source.equals("play", ignoreCase = true)
-                        }
-                        if (nonPlay != _availableUpdates.value) {
-                            publishUpdates(nonPlay)
-                            saveCacheToDisk(appContext, nonPlay)
-                        }
+                    if (GooglePlayAuthManager.authState.value !is PlayAuthState.SignedIn) {
+                        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
                     }
+                    checkForUpdates(appContext, force = true)
                 }
         }
 
@@ -666,8 +659,8 @@ object UpdatesRepository {
             val unpurchasedPaidPackages = HashSet<String>()
             val isRealAccount = GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
             val ownedPackages = PurchasesRepository.ownedPackages.value
-            val hasAuthSession = GooglePlayAuthManager.currentAuthenticatedSession(appContext) != null
-            if (hasAuthSession || force) {
+            val noPlayPackagesToCheck = playQueryPackages.isEmpty()
+            if (!noPlayPackagesToCheck) {
                 val playClientProvider = PlayClientProvider.get(appContext)
                 val playGate = Semaphore(PLAY_BULK_CONCURRENCY)
                 val chunkResults = coroutineScope {
@@ -774,7 +767,7 @@ object UpdatesRepository {
                 )
             }
 
-            if (anyPlayChunkSucceeded || !hasAuthSession || mergedByPkg.isNotEmpty()) {
+            if (anyPlayChunkSucceeded || noPlayPackagesToCheck || mergedByPkg.isNotEmpty()) {
                 val conflictPackages = InstallSourceTracker.getSignatureConflictPackages(appContext)
                 val sorted = mergedByPkg.values
                     .filter { item ->
@@ -799,7 +792,7 @@ object UpdatesRepository {
                     .sortedBy { it.title.lowercase(Locale.ROOT) }
                 publishUpdates(sorted)
                 saveCacheToDisk(appContext, sorted)
-                if (anyPlayChunkSucceeded || !hasAuthSession) {
+                if (anyPlayChunkSucceeded || noPlayPackagesToCheck) {
                     lastCheckCompletedAtMs = System.currentTimeMillis()
                 }
                 runCatching { onUpdatesDiscoveredListener?.invoke(appContext, _availableUpdates.value) }

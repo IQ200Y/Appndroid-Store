@@ -24,7 +24,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.vectorResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,17 +56,20 @@ fun LiquidDropletCluster(
     onOpenAvailableUpdates: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onOpenAccount: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showGitHubQuickButton: Boolean = false,
+    onOpenGitHubApps: () -> Unit = {}
 ) {
     val colors = LocalAppColors.current
     val showUpdates = updatesCount > 0
+    val effectiveSpacing = if (showUpdates && showGitHubQuickButton) 7.dp else DROPLET_SPACING
 
     LiquidGlassMetaballGroup(
         backdrop = backdrop,
         isGlassActive = isGlassActive,
         mergeThreshold = 6.dp,
         maxDragDisplacement = DROPLET_MAX_DRAG,
-        spacing = DROPLET_SPACING,
+        spacing = effectiveSpacing,
         modifier = modifier
     ) {
         AnimatedVisibility(
@@ -104,6 +109,28 @@ fun LiquidDropletCluster(
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ArrowCircleDown,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(20.dp)
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showGitHubQuickButton,
+            enter = fadeIn() + expandHorizontally(clip = false),
+            exit = fadeOut() + shrinkHorizontally(clip = false)
+        ) {
+            CircleMember(
+                key = "droplet_github",
+                size = DROPLET_SIZE,
+                contentDescription = stringResource(R.string.github_apps_sheet_title),
+                onClick = onOpenGitHubApps
+            ) {
+                Icon(
+                    imageVector = ImageVector.vectorResource(R.drawable.ic_github_mark),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier

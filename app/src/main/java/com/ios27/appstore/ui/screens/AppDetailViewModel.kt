@@ -5,9 +5,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ios27.appstore.R
+import com.ios27.appstore.data.availability.WatchStatus
+import com.ios27.appstore.data.availability.WatchedAppEntry
 import com.ios27.appstore.data.model.rawPlayImageUrl
 import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
+import com.ios27.appstore.data.repos.PaidOwnershipState
 import com.ios27.appstore.data.repository.AppDetailRepository
 import com.ios27.appstore.data.repository.AppRepository
 import com.ios27.appstore.data.repository.PlayAppRepository
@@ -18,7 +21,9 @@ import com.ios27.appstore.data.settings.MirrorPingService
 import com.ios27.appstore.data.settings.MirrorPingStatus
 import com.ios27.appstore.data.settings.MirrorProbeResult
 import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.installer.root.InstallPhase
 import com.ios27.appstore.installer.root.InstalledPackageMonitor
+import com.ios27.appstore.installer.root.InstallerEngine
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -53,6 +58,11 @@ class AppDetailViewModel(
     private val userRatingPrefs by lazy {
         appCtx.getSharedPreferences(PREFS_USER_RATINGS, Context.MODE_PRIVATE)
     }
+
+    // Latched ONCE per AppDetailViewModel instance so rotation & Retry preserve it,
+    // while immediately clearing the global pending flag so other tabs NEVER inherit true.
+    private val isOpenedFromArchive: Boolean =
+        com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.consumePendingArchiveTap(packageName)
 
     init {
         SettingsRepository.init(appCtx)
@@ -173,10 +183,35 @@ class AppDetailViewModel(
 
     private fun createInitialUiState(): AppDetailUiState {
         val savedStars = readUserRating()
-        AppDetailRepository.peekCachedDetail(packageName, repository, savedStars)?.let { cached ->
+        if (isOpenedFromArchive) {
+            val archPreview = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache
+                .getArchivedApp(packageName)
+            if (archPreview != null) {
+                return AppDetailRepository.buildSeedState(
+                    packageName = packageName,
+                    app = archPreview,
+                    userStarRating = savedStars,
+                    isInitialLoading = false,
+                    isEnriching = true
+                ).copy(
+                    isArchivedSource = true,
+                    isArchivedDelisted = true
+                )
+            }
+            return AppDetailUiState(
+                packageName = packageName,
+                isInitialLoading = NetworkMonitor.isOnline.value,
+                isEnriching = false,
+                userStarRating = savedStars,
+                isArchivedSource = true,
+                isArchivedDelisted = true
+            )
+        }
+        AppDetailRepository.peekCachedDetail(packageName, repository, savedStars, fromArchive = false)?.let { cached ->
             return cached
         }
         val preview = repository.peekCachedApp(packageName)
+            ?.takeUnless { com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(it.source) }
         if (preview != null) {
             return AppDetailRepository.buildSeedState(
                 packageName = packageName,
@@ -542,7 +577,8 @@ class AppDetailViewModel(
                     repository = repository,
                     userStarRating = readUserRating(),
                     forceRefresh = forceRefresh,
-                    hasSeededState = hasSeededState
+                    hasSeededState = hasSeededState,
+                    fromArchive = isOpenedFromArchive
                 ) { nextState ->
                     val latestStars = readUserRating()
                     val failed = _failedScreenshotUrls.value

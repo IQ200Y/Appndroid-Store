@@ -1167,4 +1167,105 @@
     <string name="updates_installed_from_versions">从历史版本安装</string>
     <string name="updates_warning_confirmed_modded">已修改的应用 — 更新可能失败或覆盖该应用</string>
     <string name="updates_warning_sideloaded_maybe_modded">侧载 / 已修改 — 更新可能会覆盖该应用</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">完成设置</string>
+    <string name="permissions_first_launch_subtitle">授予以下权限，确保应用下载、更新和安装顺畅运行。</string>
+    <string name="permissions_notifications_title">通知</string>
+    <string name="permissions_notifications_subtitle">下载进度与应用更新提醒</string>
+    <string name="permissions_install_unknown_title">安装未知应用</string>
+    <string name="permissions_install_unknown_subtitle">从商店安装和更新应用所必需</string>
+    <string name="permissions_action_allow">允许</string>
+    <string name="permissions_status_allowed">已允许</string>
+    <string name="permissions_action_not_now">暂不</string>
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">高级设置</string>
+    <string name="settings_advanced_subtitle">面向高级用户</string>
+    <string name="settings_advanced_sources">高级来源</string>
+    <string name="settings_advanced_sources_subtitle">F-Droid 仓库与 GitHub Releases</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">GitHub 快捷按钮</string>
+    <string name="settings_github_quick_button_sub_active">在已安装应用旁显示 GitHub 按钮</string>
+    <string name="settings_github_quick_button_sub_empty">请先添加 GitHub 仓库</string>
+    <string name="github_apps_sheet_title">GitHub 应用</string>
+    <string name="github_apps_not_installed">未安装</string>
+    <string name="github_apps_empty_title">暂无跟踪的 GitHub 应用</string>
+    <string name="github_apps_empty_subtitle">在高级设置中添加 GitHub 仓库后，即可在此管理并安装最新版本。</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">支持与反馈</string>
+    <string name="credits_email_support">邮件支持</string>
+    <string name="credits_github_issues">GitHub Issues</string>
+    <string name="support_composer_title">联系支持</string>
+    <string name="support_field_from">发件人：</string>
+    <string name="support_field_to">收件人：</string>
+    <string name="support_type_bug">错误反馈</string>
+    <string name="support_type_suggestion">功能建议</string>
+    <string name="support_message_placeholder">请描述遇到的问题或您的建议…</string>
+    <string name="support_attachments_title">照片 / 视频（可选）</string>
+    <string name="support_attach_media_button">添加照片或视频</string>
+    <string name="support_attachments_optional_hint">可选 — 最多可附加 5 张截图或录屏视频。</string>
+    <string name="support_attachment_item_fmt">媒体 #%1$d</string>
+    <string name="support_diagnostics_note">应用版本、设备信息和商店账号将自动附上。如果您使用多个 Gmail 账号，可在 Gmail 内切换发件人。</string>
+    <string name="support_send_gmail">在 Gmail 中继续</string>
+    <string name="support_email_chooser_title">通过以下应用发送邮件</string>
+    <string name="support_email_copied_fallback">未找到邮件应用，已将 %1$s 复制到剪贴板。</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">开发者寄语</string>
+    <string name="dev_message_title">开发者寄语</string>
+    <string name="dev_message_intro">你好，这款应用商店诞生于伊拉克，由我用心打造，感谢每一位下载并使用它的朋友，这对我意义重大，它的设计初衷，是凭借真正实用的各项功能，成为现有应用商店的理想主力替代品，如果你觉得它目前还没有达到这个目标，请通过电子邮件告诉我你遇到的问题，对我而言，最重要的是让每一位用户都感到满意。</string>
+    <string name="dev_message_support_header">如果你想支持我，使用这款商店本身就已经足够了，当然，你也可以：</string>
+    <string name="dev_message_point_1">在我的 Telegram 频道赠送星标（Stars），没错，因为我所在的国家没有其他可用的赞赏渠道，这是目前唯一能给予资金支持的方式。</string>
+    <string name="dev_message_point_2">在 GitHub 上为本项目点一颗星（Star）。</string>
+    <string name="dev_message_point_3">将它分享给身边的朋友，或者反馈问题、提出建议，这本身就说明你在乎这款商店，对我来说已经弥足珍贵。</string>
+    <string name="dev_message_closing">再次感谢所有使用本商店的朋友，未来还会有更多精彩更新与全新项目陆续到来。</string>
+    <string name="cta_coming_soon">即将推出</string>
+    <string name="cta_try">试玩</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">暂不可下载</string>
+    <string name="availability_sheet_message">此应用目前无法下载，可能仍处于预注册阶段、尚未正式发布，或在您所在的地区受限。</string>
+    <string name="availability_notify_action">上线时通知我</string>
+    <string name="availability_notifying_active">已开启提醒</string>
+    <string name="availability_remove_watch">取消关注</string>
+    <string name="availability_open_play">在 Google Play 中打开</string>
+    <string name="settings_availability_alerts_title">应用上线提醒</string>
+    <string name="settings_availability_alerts_subtitle_empty">监控尚未发布的应用</string>
+    <string name="settings_availability_alerts_subtitle_watching">正在关注 %1$d 款</string>
+    <string name="settings_availability_alerts_subtitle_available">%1$d 款现已上线</string>
+    <string name="availability_screen_title">应用上线提醒</string>
+    <string name="availability_check_now">立即检查</string>
+    <string name="availability_checking">检查中…</string>
+    <string name="availability_bg_toggle_title">后台自动检查上线状态</string>
+    <string name="availability_bg_toggle_subtitle">定期检查关注的应用并在可下载时发送通知</string>
+    <string name="availability_status_waiting">等待上线</string>
+    <string name="availability_status_available">现已可下载</string>
+    <string name="availability_last_checked">上次检查：%1$s</string>
+    <string name="availability_not_checked_yet">尚未检查</string>
+    <string name="availability_empty_title">暂无关注的应用</string>
+    <string name="availability_empty_body">当应用暂无法下载时，点击“上线时通知我”即可在此跟踪并在发布后第一时间收到通知。</string>
+    <string name="availability_notif_perm_banner">通知权限已关闭，请开启以便在关注的应用上线时收到提醒。</string>
+    <string name="availability_notif_perm_enable">开启</string>
+    <string name="availability_notif_channel_name">应用上线提醒</string>
+    <string name="availability_notif_title">%1$s 现已上线</string>
+    <string name="availability_notif_body">点击前往 Appndroid Store 打开并下载。</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">归档与地区限定应用</string>
+    <string name="archive_beta_badge">Beta（不稳定）</string>
+    <string name="settings_archived_apps_subtitle">在搜索中显示归档与地区版筛选器，查找已下架经典、其他地区版本和商店外测试版</string>
+    <string name="search_chip_relevant">相关推荐</string>
+    <string name="search_chip_archive">归档与地区版</string>
+    <string name="search_archive_hint">搜索已下架经典、其他地区版本和 Google Play 以外的应用</string>
+    <string name="archive_badge_delisted">归档 • 已从 Google Play 下架</string>
+    <string name="archive_badge_mirror">归档镜像</string>
+    <string name="archive_warning_title">归档 / 地区版应用提示</string>
+    <string name="archive_warning_delisted_base">此应用在您所在地区的 Google Play 不可用，由外部镜像（%1$s）提供。它可能已永久下架、仅限其他地区或为外部测试版，在您的设备上可能无法正常运行。</string>
+    <string name="archive_warning_64bit_only">• 您的设备仅支持 64 位应用，无法在此硬件上安装旧版 32 位应用。</string>
+    <string name="archive_warning_android14_auto_bypass">• 系统将通过 Shizuku/Root 自动绕过 Android 14+ 旧版应用安装限制。</string>
+    <string name="archive_warning_android14_standard">• Android 14+ 会通过标准安装器拦截非常老旧的应用。如安装失败，请在设置中切换为 Shizuku 或 Root。</string>
+    <string name="archive_warning_download">仍然下载</string>
+    <string name="archive_warning_cancel">取消</string>
+    <string name="archive_note_pill">说明</string>
+    <string name="archive_note_dialog_title">归档应用说明</string>
+    <string name="archive_note_dialog_body">此应用或游戏已归档并从 Google Play 永久下架（%1$s）。由于版本较旧，在您当前的设备上可能出现异常或完全无法运行。</string>
+    <string name="archive_note_ok">好</string>
+    <string name="developer_archived_section_title">已归档应用</string>
 </resources>

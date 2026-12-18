@@ -166,6 +166,9 @@ internal enum class SettingsRoute(val depth: Int, val titleRes: Int) {
     DownloadQueue(1, R.string.download_queue_title),
     ApkStorage(1, R.string.settings_apk_storage),
     AppPageButtons(1, R.string.settings_app_page_buttons),
+    AdvancedSettings(1, R.string.settings_advanced),
+    AdvancedSources(2, R.string.settings_advanced_sources),
+    AvailabilityAlerts(1, R.string.availability_screen_title),
     Credits(1, R.string.settings_credits)
 }
 
@@ -316,6 +319,7 @@ fun AccountSettingsSheet(
             activeInfoMode != null -> activeInfoMode = null
             morphController.isActive -> morphController.dismissActive()
             currentRoute == SettingsRoute.LimitDownloadSpeed -> currentRoute = SettingsRoute.DownloadPreferences
+            currentRoute == SettingsRoute.AdvancedSources -> currentRoute = SettingsRoute.AdvancedSettings
             currentRoute != SettingsRoute.Main -> currentRoute = SettingsRoute.Main
             else -> onDismiss()
         }
@@ -498,7 +502,12 @@ fun AccountSettingsSheet(
         val downloadQueueScrollState = rememberScrollState()
         val apkStorageScrollState = rememberScrollState()
         val appPageButtonsScrollState = rememberScrollState()
+        val advancedSettingsScrollState = rememberScrollState()
+        val advancedSourcesScrollState = rememberScrollState()
+        val availabilityAlertsScrollState = rememberScrollState()
         val creditsScrollState = rememberScrollState()
+        var isCheckingAvailabilityNow by remember { mutableStateOf(false) }
+        val availabilityCheckScope = rememberCoroutineScope()
 
         val mainScrolled by remember {
             derivedStateOf {
@@ -607,6 +616,9 @@ fun AccountSettingsSheet(
                                     SettingsRoute.DownloadQueue -> downloadQueueScrollState.value > 2
                                     SettingsRoute.ApkStorage -> apkStorageScrollState.value > 2
                                     SettingsRoute.AppPageButtons -> appPageButtonsScrollState.value > 2
+                                    SettingsRoute.AdvancedSettings -> advancedSettingsScrollState.value > 2
+                                    SettingsRoute.AdvancedSources -> advancedSourcesScrollState.value > 2
+                                    SettingsRoute.AvailabilityAlerts -> availabilityAlertsScrollState.value > 2
                                     SettingsRoute.Credits -> creditsScrollState.value > 2
                                 }
                             }
@@ -648,7 +660,7 @@ fun AccountSettingsSheet(
                                 )
                             }
 
-                            SettingsRoute.HiddenApps -> { _ ->
+                                    SettingsRoute.HiddenApps -> { _ ->
                                 if (hiddenAppsTab == HiddenAppsTab.IGNORED && ignoredUpdates.isNotEmpty()) {
                                     Box(
                                         modifier = Modifier
@@ -669,6 +681,53 @@ fun AccountSettingsSheet(
                                             softWrap = false
                                         )
                                     }
+                                }
+                            }
+
+                            SettingsRoute.AvailabilityAlerts -> { _ ->
+                                val checkInteraction = remember { MutableInteractionSource() }
+                                val checkPressed by checkInteraction.collectIsPressedAsState()
+                                val checkTint = if (LocalAppColors.current.isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+                                Row(
+                                    modifier = Modifier
+                                        .clickable(
+                                            interactionSource = checkInteraction,
+                                            indication = null,
+                                            enabled = !isCheckingAvailabilityNow
+                                        ) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            availabilityCheckScope.launch {
+                                                isCheckingAvailabilityNow = true
+                                                try {
+                                                    com.ios27.appstore.data.availability.AppAvailabilityChecker
+                                                        .checkAllNow(context)
+                                                } finally {
+                                                    isCheckingAvailabilityNow = false
+                                                }
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isCheckingAvailabilityNow) {
+                                        androidx.compose.material3.CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = checkTint
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = stringResource(
+                                            if (isCheckingAvailabilityNow) R.string.availability_checking
+                                            else R.string.availability_check_now
+                                        ),
+                                        color = checkTint.copy(alpha = if (checkPressed) 0.52f else 1f),
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
 
@@ -726,10 +785,10 @@ fun AccountSettingsSheet(
                             isSheetVisible = visible,
                             showBackButton = route != SettingsRoute.Main,
                             onBackClick = {
-                                currentRoute = if (currentRoute == SettingsRoute.LimitDownloadSpeed) {
-                                    SettingsRoute.DownloadPreferences
-                                } else {
-                                    SettingsRoute.Main
+                                currentRoute = when (currentRoute) {
+                                    SettingsRoute.LimitDownloadSpeed -> SettingsRoute.DownloadPreferences
+                                    SettingsRoute.AdvancedSources -> SettingsRoute.AdvancedSettings
+                                    else -> SettingsRoute.Main
                                 }
                             },
                             isScrolled = isScrolled,
@@ -987,6 +1046,36 @@ fun AccountSettingsSheet(
                                         onSetShowAppMirrorSelector = { viewModel.setShowAppMirrorSelector(it) },
                                         onSetShowVersionsButton = { viewModel.setShowVersionsButton(it) },
                                         scrollState = appPageButtonsScrollState
+                                    )
+                                }
+
+                                SettingsRoute.AdvancedSettings -> {
+                                    AdvancedSettingsSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        onOpenAdvancedSources = { currentRoute = SettingsRoute.AdvancedSources },
+                                        scrollState = advancedSettingsScrollState
+                                    )
+                                }
+
+                                SettingsRoute.AdvancedSources -> {
+                                    AdvancedSourcesSubPage(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        scrollState = advancedSourcesScrollState
+                                    )
+                                }
+
+                                SettingsRoute.AvailabilityAlerts -> {
+                                    AvailabilityAlertsScreen(
+                                        topContentPadding = topContentPadding,
+                                        bottomContentPadding = effectiveBottomContentPadding,
+                                        scrollState = availabilityAlertsScrollState,
+                                        isCheckingNow = isCheckingAvailabilityNow,
+                                        onOpenApp = { app ->
+                                            onDismiss()
+                                            onOpenApp(app)
+                                        }
                                     )
                                 }
 
@@ -2121,6 +2210,58 @@ private fun AccountSettingsMainContent(
                     checked = settingsState.recommendationNotificationsEnabled,
                     onCheckedChange = toggleRecommendationNotifications
                 )
+
+                IosSettingsDivider()
+
+                LaunchedEffect(Unit) {
+                    com.ios27.appstore.data.availability.AppAvailabilityWatchlistStore.init(context)
+                }
+                val watchedApps by com.ios27.appstore.data.availability.AppAvailabilityWatchlistStore.entries.collectAsState()
+                val availableCount = remember(watchedApps) {
+                    watchedApps.count { it.status == com.ios27.appstore.data.availability.WatchStatus.AVAILABLE }
+                }
+                val waitingCount = remember(watchedApps) {
+                    watchedApps.count { it.status == com.ios27.appstore.data.availability.WatchStatus.WAITING }
+                }
+                val availabilitySubtitle = when {
+                    availableCount > 0 -> stringResource(
+                        R.string.settings_availability_alerts_subtitle_available,
+                        availableCount
+                    )
+                    waitingCount > 0 -> stringResource(
+                        R.string.settings_availability_alerts_subtitle_watching,
+                        waitingCount
+                    )
+                    else -> stringResource(R.string.settings_availability_alerts_subtitle_empty)
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onNavigate(SettingsRoute.AvailabilityAlerts) }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.settings_availability_alerts_title),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = availabilitySubtitle,
+                            color = if (availableCount > 0) IosGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            fontWeight = if (availableCount > 0) FontWeight.SemiBold else FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    IosSettingsChevron()
+                }
             }
             IosSettingsSectionFooter(
                 text = stringResource(R.string.settings_notifications_footer)
@@ -2182,6 +2323,19 @@ private fun AccountSettingsMainContent(
                 )
             }
             IosSettingsSectionFooter(stringResource(R.string.backup_section_footer))
+            Spacer(Modifier.height(22.dp))
+        }
+
+        // ---- Section 5c: Advanced Settings ----
+        item(key = "sec-advanced", contentType = "settings-section") {
+            IosSettingsCard {
+                IosSettingsRow(
+                    title = stringResource(R.string.settings_advanced),
+                    subtitle = stringResource(R.string.settings_advanced_subtitle),
+                    showChevron = true,
+                    onClick = { onNavigate(SettingsRoute.AdvancedSettings) }
+                )
+            }
             Spacer(Modifier.height(22.dp))
         }
 
@@ -2633,6 +2787,56 @@ private fun formatApkCacheBytes(bytes: Long): String = when {
     else -> {
         val mb = bytes.toDouble() / (1024.0 * 1024.0)
         String.format(java.util.Locale.US, "%.1f MB", mb)
+    }
+}
+
+@Composable
+private fun AdvancedSettingsSubPage(
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    onOpenAdvancedSources: () -> Unit,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState()
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(
+                top = topContentPadding + 6.dp,
+                start = 16.dp,
+                end = 16.dp,
+                bottom = bottomContentPadding
+            )
+    ) {
+        IosSettingsCard {
+            IosSettingsRow(
+                title = stringResource(R.string.settings_advanced_sources),
+                subtitle = stringResource(R.string.settings_advanced_sources_subtitle),
+                showChevron = true,
+                onClick = onOpenAdvancedSources
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdvancedSourcesSubPage(
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState()
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(scrollState)
+            .padding(
+                top = topContentPadding + 6.dp,
+                start = 16.dp,
+                end = 16.dp,
+                bottom = bottomContentPadding
+            )
+    ) {
+        RepositoriesSourcesSections()
     }
 }
 

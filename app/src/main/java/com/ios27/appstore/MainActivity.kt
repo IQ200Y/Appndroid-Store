@@ -174,6 +174,7 @@ class MainActivity : ComponentActivity() {
                             searchDeepLinkVersion = searchDeepLinkToken,
                             openUpdatesSheetVersion = openUpdatesSheetToken,
                         )
+                        com.ios27.appstore.ui.components.FirstLaunchPermissionsDialog()
                     }
                 }
             }

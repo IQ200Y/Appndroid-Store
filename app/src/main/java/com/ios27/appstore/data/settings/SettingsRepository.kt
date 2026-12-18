@@ -89,6 +89,8 @@ object SettingsRepository {
     private const val KEY_SHOW_GO_TO_PLAY_BUTTON = "show_go_to_play_button"
     private const val KEY_SHOW_APP_MIRROR_SELECTOR = "show_app_mirror_selector"
     private const val KEY_SHOW_VERSIONS_BUTTON = "show_versions_button"
+    private const val KEY_SHOW_GITHUB_QUICK_BUTTON = "show_github_quick_button"
+    private const val KEY_ENABLE_ARCHIVED_APPS = "enable_archived_apps"
     private const val KEY_DOWNLOAD_NOTIFICATIONS_ENABLED = "download_notifications_enabled"
     private const val KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED = "recommendation_notifications_enabled"
     private const val KEY_UPDATE_NOTIFICATIONS_ENABLED = "update_notifications_enabled"
@@ -412,6 +414,8 @@ object SettingsRepository {
         val showGoToPlayButton = prefs.getBoolean(KEY_SHOW_GO_TO_PLAY_BUTTON, true)
         val showAppMirrorSelector = prefs.getBoolean(KEY_SHOW_APP_MIRROR_SELECTOR, true)
         val showVersionsButton = prefs.getBoolean(KEY_SHOW_VERSIONS_BUTTON, true)
+        val showGitHubQuickButton = prefs.getBoolean(KEY_SHOW_GITHUB_QUICK_BUTTON, false)
+        val enableArchivedApps = prefs.getBoolean(KEY_ENABLE_ARCHIVED_APPS, true)
         val downloadNotificationsEnabled = prefs.getBoolean(KEY_DOWNLOAD_NOTIFICATIONS_ENABLED, true)
         val recommendationNotificationsEnabled =
             prefs.getBoolean(KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED, true)
@@ -451,6 +455,8 @@ object SettingsRepository {
                     showGoToPlayButton = showGoToPlayButton,
                     showAppMirrorSelector = showAppMirrorSelector,
                     showVersionsButton = showVersionsButton,
+                    showGitHubQuickButton = showGitHubQuickButton,
+                    enableArchivedApps = enableArchivedApps,
                     downloadNotificationsEnabled = downloadNotificationsEnabled,
                     recommendationNotificationsEnabled = recommendationNotificationsEnabled,
                     updateNotificationsEnabled = updateNotificationsEnabled,
@@ -940,6 +946,34 @@ object SettingsRepository {
             if (_settings.value.showVersionsButton == enabled) return
             updateSettings { it.copy(showVersionsButton = enabled) }
             prefs.edit().putBoolean(KEY_SHOW_VERSIONS_BUTTON, enabled).apply()
+        }
+    }
+
+    fun setShowGitHubQuickButton(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setShowGitHubQuickButtonInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setShowGitHubQuickButtonInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.showGitHubQuickButton == enabled) return
+            updateSettings { it.copy(showGitHubQuickButton = enabled) }
+            prefs.edit().putBoolean(KEY_SHOW_GITHUB_QUICK_BUTTON, enabled).apply()
+        }
+    }
+
+    fun setEnableArchivedApps(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setEnableArchivedAppsInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setEnableArchivedAppsInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.enableArchivedApps == enabled) return
+            updateSettings { it.copy(enableArchivedApps = enabled) }
+            prefs.edit().putBoolean(KEY_ENABLE_ARCHIVED_APPS, enabled).apply()
         }
     }
 

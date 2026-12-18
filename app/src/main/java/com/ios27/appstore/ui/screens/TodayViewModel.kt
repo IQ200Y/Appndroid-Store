@@ -685,14 +685,6 @@ internal class TodayViewModel(
                         (repository as? PlayAppRepository)?.cacheTodayState(wave0AUi)
                         warmVisibleIcons(wave0AUi)
                         launchPaletteWarmup(wave0AUi)
-                        com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
-                            context = appContext,
-                            repository = repository,
-                            contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
-                                activeStorefront,
-                                activeLang
-                            )
-                        )
                     }
 
                     // Wave 0B: Remaining cards of Shelf 1 (appended cleanly after first 3 cards)
@@ -730,16 +722,6 @@ internal class TodayViewModel(
                             (repository as? PlayAppRepository)?.cacheTodayState(wave0BUi)
                             warmVisibleIcons(wave0BUi)
                             launchPaletteWarmup(wave0BUi)
-                            if (wave0AMatched.isEmpty()) {
-                                com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
-                                    context = appContext,
-                                    repository = repository,
-                                    contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
-                                        activeStorefront,
-                                        activeLang
-                                    )
-                                )
-                            }
                         }
                     }
                 }
@@ -762,7 +744,8 @@ internal class TodayViewModel(
 
                 var wave1Matched = mergeMatchedShelves(wave0Matched, wave1DeltaMatched)
 
-                // Safe regional fallback: if non-US storefront yields fewer than 4 Android-matched cards, fall back to US.
+                // Safe regional fallback: if non-US storefront yields fewer than 4 Android-matched cards,
+                // preserve any already-emitted local cards stably at the top and append deduplicated US shelves below.
                 val wave1MatchedCount = wave1Matched.sumOf { it.cards.size }
                 if (wave1MatchedCount < 4 && activeStorefront != "us") {
                     val usFeed = withContext(Dispatchers.IO) {
@@ -781,16 +764,34 @@ internal class TodayViewModel(
                     ensureActive()
                     val usShelves = usFeed?.shelves.orEmpty()
                     if (usShelves.isNotEmpty()) {
-                        rawShelves = usShelves
-                        wave1DeltaRaw = rawShelves.take(4)
-                        wave2Raw = rawShelves.drop(4)
-                        wave1Matched = todayFeedRepository.crossMatchShelves(
+                        val preservedLocal = wave1Matched
+                        val baseShelfIndex = if (preservedLocal.isEmpty()) {
+                            0
+                        } else {
+                            (preservedLocal.maxOfOrNull { it.shelfIndex } ?: 0) + 1
+                        }
+                        val offsetUsShelves = if (baseShelfIndex == 0) {
+                            usShelves
+                        } else {
+                            usShelves.mapIndexed { idx, shelf ->
+                                shelf.copy(shelfIndex = baseShelfIndex + idx)
+                            }
+                        }
+                        rawShelves = offsetUsShelves
+                        wave1DeltaRaw = offsetUsShelves.take(4)
+                        wave2Raw = offsetUsShelves.drop(4)
+                        val usMatched = todayFeedRepository.crossMatchShelves(
                             shelves = wave1DeltaRaw,
                             existingPool = existingPool,
                             listCandidateLimit = 12,
                             riverCandidateLimit = 14
                         )
                         ensureActive()
+                        wave1Matched = if (preservedLocal.isEmpty()) {
+                            usMatched
+                        } else {
+                            mergeMatchedShelves(preservedLocal, usMatched)
+                        }
                     }
                 }
 
@@ -823,6 +824,14 @@ internal class TodayViewModel(
                         (repository as? PlayAppRepository)?.cacheTodayState(wave1Ui)
                         warmVisibleIcons(wave1Ui)
                         launchPaletteWarmup(wave1Ui)
+                        com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.onTodayFirstCardsReady(
+                            context = appContext,
+                            repository = repository,
+                            contextKey = com.ios27.appstore.data.repository.BackgroundTabPrefetchCoordinator.currentContextKey(
+                                activeStorefront,
+                                activeLang
+                            )
+                        )
                         if (wave2Raw.isEmpty()) {
                             val nowMs = System.currentTimeMillis()
                             lastDiskSavedAtMs = nowMs

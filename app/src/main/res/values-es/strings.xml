@@ -1167,4 +1167,105 @@
     <string name="updates_installed_from_versions">Instalada desde Versiones</string>
     <string name="updates_warning_confirmed_modded">App modificada — la actualización puede fallar o reemplazarla</string>
     <string name="updates_warning_sideloaded_maybe_modded">Instalada externamente / modificada — la actualización puede reemplazarla</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">Completar configuración</string>
+    <string name="permissions_first_launch_subtitle">Permite estos permisos para que las descargas, actualizaciones e instalaciones funcionen sin problemas.</string>
+    <string name="permissions_notifications_title">Notificaciones</string>
+    <string name="permissions_notifications_subtitle">Progreso de descargas y avisos de actualizaciones</string>
+    <string name="permissions_install_unknown_title">Instalar apps desconocidas</string>
+    <string name="permissions_install_unknown_subtitle">Necesario para instalar y actualizar apps desde la tienda</string>
+    <string name="permissions_action_allow">Permitir</string>
+    <string name="permissions_status_allowed">Permitido</string>
+    <string name="permissions_action_not_now">Ahora no</string>
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">Ajustes avanzados</string>
+    <string name="settings_advanced_subtitle">Para usuarios avanzados</string>
+    <string name="settings_advanced_sources">Fuentes avanzadas</string>
+    <string name="settings_advanced_sources_subtitle">Repositorios de F-Droid y lanzamientos de GitHub</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">Botón rápido de GitHub</string>
+    <string name="settings_github_quick_button_sub_active">Mostrar botón de GitHub junto a Apps instaladas</string>
+    <string name="settings_github_quick_button_sub_empty">Añade primero un repositorio de GitHub</string>
+    <string name="github_apps_sheet_title">Apps de GitHub</string>
+    <string name="github_apps_not_installed">No instalada</string>
+    <string name="github_apps_empty_title">Sin apps de GitHub seguidas</string>
+    <string name="github_apps_empty_subtitle">Añade un repositorio de GitHub en Ajustes avanzados para instalar y actualizar lanzamientos aquí.</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">Soporte y comentarios</string>
+    <string name="credits_email_support">Soporte por correo</string>
+    <string name="credits_github_issues">GitHub Issues</string>
+    <string name="support_composer_title">Contactar con soporte</string>
+    <string name="support_field_from">De:</string>
+    <string name="support_field_to">Para:</string>
+    <string name="support_type_bug">Reportar error</string>
+    <string name="support_type_suggestion">Sugerencia</string>
+    <string name="support_message_placeholder">Describe el problema o tu sugerencia…</string>
+    <string name="support_attachments_title">Fotos / Videos (Opcional)</string>
+    <string name="support_attach_media_button">Adjuntar fotos o videos</string>
+    <string name="support_attachments_optional_hint">Opcional — adjunta hasta 5 capturas de pantalla o videos.</string>
+    <string name="support_attachment_item_fmt">Archivo #%1$d</string>
+    <string name="support_diagnostics_note">La versión de la app, los datos del dispositivo y tu cuenta se incluyen automáticamente. Si usas varias cuentas de Gmail, puedes cambiar el remitente en Gmail.</string>
+    <string name="support_send_gmail">Continuar en Gmail</string>
+    <string name="support_email_chooser_title">Enviar correo con</string>
+    <string name="support_email_copied_fallback">No se encontró app de correo. %1$s copiado al portapapeles.</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">Mensaje del desarrollador</string>
+    <string name="dev_message_title">Mensaje del desarrollador</string>
+    <string name="dev_message_intro">Hola, esta tienda fue creada con orgullo por manos iraquíes, gracias a todos los que la han descargado y la usan, significa muchísimo para mí, fue diseñada para ser una alternativa principal real a cualquier tienda existente, reuniendo todas las funciones realmente útiles, si sientes que aún no lo logra, por favor avísame por correo electrónico y cuéntame qué encontraste, lo más importante para mí es que cada usuario esté satisfecho.</string>
+    <string name="dev_message_support_header">Si deseas mostrarme tu apoyo, el simple hecho de usar la tienda ya es más que suficiente, pero también puedes:</string>
+    <string name="dev_message_point_1">Donar Estrellas en mi canal de Telegram, sí, esta es la única forma disponible de apoyarme económicamente, ya que en mi país no existen otros métodos de donación.</string>
+    <string name="dev_message_point_2">Darle una estrella al proyecto en GitHub.</string>
+    <string name="dev_message_point_3">Compartirla con otras personas, o incluso reportar un problema o sugerir una función, eso demuestra tu interés por la tienda y es más que suficiente para mí.</string>
+    <string name="dev_message_closing">Gracias de nuevo a todos los que usan la tienda, vienen muchas actualizaciones increíbles y nuevos proyectos muy pronto.</string>
+    <string name="cta_coming_soon">Próximamente</string>
+    <string name="cta_try">Probar</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">Aún no disponible</string>
+    <string name="availability_sheet_message">Esta aplicación no está disponible para descargar ahora mismo. Puede estar en registro previo, aún sin publicar o restringida en tu región.</string>
+    <string name="availability_notify_action">Avisarme cuando esté disponible</string>
+    <string name="availability_notifying_active">Alerta activa</string>
+    <string name="availability_remove_watch">Dejar de seguir</string>
+    <string name="availability_open_play">Abrir en Google Play</string>
+    <string name="settings_availability_alerts_title">Alertas de disponibilidad</string>
+    <string name="settings_availability_alerts_subtitle_empty">Seguir aplicaciones aún no publicadas</string>
+    <string name="settings_availability_alerts_subtitle_watching">%1$d en seguimiento</string>
+    <string name="settings_availability_alerts_subtitle_available">%1$d disponibles ahora</string>
+    <string name="availability_screen_title">Alertas de disponibilidad</string>
+    <string name="availability_check_now">Comprobar ahora</string>
+    <string name="availability_checking">Comprobando…</string>
+    <string name="availability_bg_toggle_title">Comprobación en segundo plano</string>
+    <string name="availability_bg_toggle_subtitle">Comprobar periódicamente las apps seguidas y avisar al estar listas</string>
+    <string name="availability_status_waiting">Esperando</string>
+    <string name="availability_status_available">Disponible ahora</string>
+    <string name="availability_last_checked">Comprobado %1$s</string>
+    <string name="availability_not_checked_yet">Aún sin comprobar</string>
+    <string name="availability_empty_title">Sin aplicaciones en seguimiento</string>
+    <string name="availability_empty_body">Cuando una app aún no esté disponible para descargar, pulsa Avisarme cuando esté disponible para seguirla aquí.</string>
+    <string name="availability_notif_perm_banner">Las notificaciones están desactivadas. Actívalas para recibir alertas cuando las apps estén disponibles.</string>
+    <string name="availability_notif_perm_enable">Activar</string>
+    <string name="availability_notif_channel_name">Alertas de disponibilidad</string>
+    <string name="availability_notif_title">%1$s ya está disponible</string>
+    <string name="availability_notif_body">Toca para abrir en Appndroid Store y descargar.</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">Apps archivadas y regionales</string>
+    <string name="archive_beta_badge">Beta (no estable)</string>
+    <string name="settings_archived_apps_subtitle">Mostrar el filtro Archivo y regional en la búsqueda para clásicos eliminados, versiones de otros países y betas externas</string>
+    <string name="search_chip_relevant">Relevantes</string>
+    <string name="search_chip_archive">Archivo y regional</string>
+    <string name="search_archive_hint">Busca clásicos eliminados, versiones regionales y apps fuera de Google Play</string>
+    <string name="archive_badge_delisted">Archivada • Eliminada de Google Play</string>
+    <string name="archive_badge_mirror">Espejo de archivo</string>
+    <string name="archive_warning_title">Aviso de app archivada o regional</string>
+    <string name="archive_warning_delisted_base">Esta app no está disponible en Google Play en tu región y proviene de un espejo externo (%1$s). Puede estar eliminada, ser exclusiva de otro país o una versión beta, y podría no funcionar bien en tu dispositivo.</string>
+    <string name="archive_warning_64bit_only">• Tu dispositivo solo admite apps de 64 bits. Las apps antiguas de 32 bits no pueden instalarse en este hardware.</string>
+    <string name="archive_warning_android14_auto_bypass">• Se aplicará automáticamente la omisión de apps antiguas de Android 14+ mediante Shizuku/Root.</string>
+    <string name="archive_warning_android14_standard">• Android 14+ bloquea apps muy antiguas en el instalador estándar. Si falla, cambia a Shizuku o Root en Ajustes.</string>
+    <string name="archive_warning_download">Descargar de todos modos</string>
+    <string name="archive_warning_cancel">Cancelar</string>
+    <string name="archive_note_pill">Nota</string>
+    <string name="archive_note_dialog_title">Nota de app archivada</string>
+    <string name="archive_note_dialog_body">Esta app o juego está archivado y eliminado permanentemente de Google Play (%1$s). Al ser antiguo, puede presentar fallos o no funcionar en absoluto en tu dispositivo actual.</string>
+    <string name="archive_note_ok">Aceptar</string>
+    <string name="developer_archived_section_title">Apps archivadas</string>
 </resources>

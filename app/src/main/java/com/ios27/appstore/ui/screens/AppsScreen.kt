@@ -91,8 +91,25 @@ internal fun AppsScreenContent(
     val isOnline by NetworkMonitor.isOnline.collectAsState()
     val visibility by AppVisibilityManager.state.collectAsState()
     val layout = LocalAppWindowLayout.current
-    val listState = rememberLazyListState()
+    val listState = com.ios27.appstore.ui.components.rememberNestedPrefetchLazyListState(3)
     val density = LocalDensity.current
+    val catIconSizePx = remember(density) { with(density) { 70.dp.roundToPx() }.coerceAtLeast(1) }
+    LaunchedEffect(context, catIconSizePx) {
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val loader = coil.Coil.imageLoader(context)
+            APPS_CATEGORY_TILES.forEach { tile ->
+                loader.enqueue(
+                    coil.request.ImageRequest.Builder(context)
+                        .data(tile.iconRes)
+                        .size(catIconSizePx, catIconSizePx)
+                        .precision(coil.size.Precision.INEXACT)
+                        .scale(coil.size.Scale.FIT)
+                        .memoryCacheKey("apps-cat-icon|${tile.iconRes}|$catIconSizePx")
+                        .build()
+                )
+            }
+        }
+    }
     val screenHaze = rememberHazeState()
     val colors = LocalAppColors.current
     val canvasBackground = if (colors.isDark) Color(0xFF000000) else Color(0xFFFFFFFF)

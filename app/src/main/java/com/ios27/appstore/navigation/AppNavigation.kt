@@ -8,6 +8,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -63,6 +64,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -102,6 +106,7 @@ import com.ios27.appstore.data.updates.StoreSelfUpdateManager
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.ui.components.AccountSettingsSheet
 import com.ios27.appstore.ui.components.AvailableUpdatesSheet
+import com.ios27.appstore.ui.components.GitHubTrackedAppsSheet
 import com.ios27.appstore.ui.components.InstalledAppsSheet
 import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenu
 import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenuHost
@@ -343,7 +348,19 @@ fun AppNavigation(
         }
     }
 
-    val areOverlaysOpen = showAccount || showInstalledSheet || showUpdatesSheet
+    var showGitHubSheet by rememberSaveable { mutableStateOf(false) }
+    var renderGitHubSheet by remember { mutableStateOf(showGitHubSheet) }
+    LaunchedEffect(showGitHubSheet) {
+        if (showGitHubSheet) renderGitHubSheet = true
+    }
+    LaunchedEffect(renderGitHubSheet, showGitHubSheet) {
+        if (renderGitHubSheet && !showGitHubSheet) {
+            delay(600L)
+            if (!showGitHubSheet) renderGitHubSheet = false
+        }
+    }
+
+    val areOverlaysOpen = showAccount || showInstalledSheet || showUpdatesSheet || showGitHubSheet
     val updatesState = remember { mutableStateOf<List<AppInfo>>(emptyList()) }
     val avatarModel by SettingsRepository.avatarModelFlow.collectAsState()
     val effectiveGlass = LocalLiquidGlassConfig.current
@@ -430,6 +447,7 @@ fun AppNavigation(
     val openAccountCallback: () -> Unit = remember { { showAccount = true } }
     val openInstalledAppsCallback: () -> Unit = remember { { showInstalledSheet = true } }
     val openAvailableUpdatesCallback: () -> Unit = remember { { showUpdatesSheet = true } }
+    val openGitHubAppsCallback: () -> Unit = remember { { showGitHubSheet = true } }
     val popBackStackCallback: () -> Unit = remember(navController) { { navController.popBackStack() } }
     val openDeveloperCallback: (String) -> Unit = remember(navController) {
         { name -> navController.navigate(Routes.developer(name)) }
@@ -442,6 +460,7 @@ fun AppNavigation(
             showAccount = false
             showInstalledSheet = false
             showUpdatesSheet = false
+            showGitHubSheet = false
             runCatching {
                 navController.navigate(Routes.detail(pkg)) {
                     launchSingleTop = true
@@ -459,6 +478,7 @@ fun AppNavigation(
             showAccount = false
             showInstalledSheet = false
             showUpdatesSheet = false
+            showGitHubSheet = false
             if (currentRoute != Routes.TODAY) {
                 runCatching { navController.popBackStack(Routes.TODAY, inclusive = false) }
             }
@@ -564,11 +584,12 @@ fun AppNavigation(
                                 .fillMaxSize()
                                 .nestedScroll(nestedScrollConnection),
                         ) {
-                    // A quiet moving field sits behind the screens as a second
-                    // refraction source. Haze 2 supports nested glass, so the
-                    // screens themselves are registered as the primary source:
-                    // glass refracts the real scrolling content, not a flat fill.
-                    if (effectiveGlass.needsScreenHazeSource) {
+                    // Only attach the root Haze source + background field when a root Haze consumer
+                    // (notification pill, store update card, morph menu/dialog, or modal sheet) is
+                    // actually visible — eliminating 1 full-screen Haze GPU capture on every scroll frame.
+                    val rootHazeActive = effectiveGlass.needsScreenHazeSource &&
+                        (isNotificationVisible || navMorphController.isActive || areOverlaysOpen)
+                    if (rootHazeActive) {
                         Box(
                             Modifier
                                 .fillMaxSize()
@@ -670,6 +691,7 @@ fun AppNavigation(
                                     onOpenAccount = openAccountCallback,
                                     onOpenInstalledApps = openInstalledAppsCallback,
                                     onOpenAvailableUpdates = openAvailableUpdatesCallback,
+                                    onOpenGitHubApps = openGitHubAppsCallback,
                                     onPhoneSearchActiveChanged = phoneSearchActiveChangedCallback,
                                     deepLinkSearchQuery = initialSearchQuery,
                                     deepLinkSearchVersion = searchDeepLinkVersion,
@@ -1008,6 +1030,17 @@ fun AppNavigation(
                         )
                     }
 
+                    if (renderGitHubSheet) {
+                        GitHubTrackedAppsSheet(
+                            visible = showGitHubSheet,
+                            onDismiss = { showGitHubSheet = false },
+                            onExitAnimationFinished = {
+                                if (!showGitHubSheet) renderGitHubSheet = false
+                            },
+                            modifier = Modifier.zIndex(10f)
+                        )
+                    }
+
                     AppContextMenuHost(
                         controller = appContextMenuController,
                         modifier = Modifier
@@ -1016,6 +1049,7 @@ fun AppNavigation(
                     )
 
                     GeoBlockAlertHost()
+                    AppUnavailableAlertHost()
                     DownloadNetworkRestrictionHost()
                     SignatureConflictAlertHost()
                     DowngradeFallbackAlertHost()
@@ -1137,60 +1171,45 @@ private fun GeoBlockAlertHost() {
     }
 
     val alert = geoBlockAlert ?: lastAlert ?: return
-    val isDark = LocalAppColors.current.isDark
-    val primaryText = if (isDark) Color.White else Color(0xFF000000)
-    val secondaryText = if (isDark) Color(0xFFD0D0D6) else Color(0xFF48484A)
-    val iosBlue = if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
 
-    IosLiquidGlassMorphMenu(
+    com.ios27.appstore.ui.components.Ios26LiquidGlassAlert(
         expanded = geoBlockAlert != null,
-        onDismissRequest = { InstallManager.dismissGeoBlockAlert() },
-        anchor = null,
-        targetCornerRadiusDp = 26.dp,
-        edgeMarginDp = 24.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 260.dp, max = 332.dp)
-                .padding(horizontal = 22.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = stringResource(R.string.settings_region_restricted),
-                color = primaryText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+        title = stringResource(R.string.settings_region_restricted),
+        message = alert.message,
+        actions = listOf(
+            com.ios27.appstore.ui.components.Ios26AlertAction(
+                label = stringResource(R.string.common_ok),
+                role = com.ios27.appstore.ui.components.Ios26AlertActionRole.DEFAULT,
+                onClick = { InstallManager.dismissGeoBlockAlert() }
             )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = alert.message,
-                color = secondaryText,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(iosBlue)
-                    .clickable(role = Role.Button) {
-                        InstallManager.dismissGeoBlockAlert()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.common_ok),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
+        ),
+        onDismissRequest = { InstallManager.dismissGeoBlockAlert() }
+    )
+}
+
+@Composable
+private fun AppUnavailableAlertHost() {
+    val context = LocalContext.current
+    val pendingEntry by com.ios27.appstore.data.availability.AppUnavailableEventBus
+        .pendingUnavailableApp
+        .collectAsState()
+
+    com.ios27.appstore.ui.components.AppUnavailableSheet(
+        entry = pendingEntry,
+        onDismiss = {
+            com.ios27.appstore.data.availability.AppUnavailableEventBus.dismiss()
+        },
+        onOpenPlayStore = {
+            val pkg = pendingEntry?.packageName?.trim().orEmpty()
+            if (pkg.isNotEmpty()) {
+                val playIntent = android.content.Intent(
+                    android.content.Intent.ACTION_VIEW,
+                    android.net.Uri.parse("https://play.google.com/store/apps/details?id=$pkg")
+                ).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { context.startActivity(playIntent) }
             }
         }
-    }
+    )
 }
 
 @Composable
@@ -1209,11 +1228,6 @@ private fun DownloadNetworkRestrictionHost() {
     }
 
     val activePrompt = prompt ?: lastPrompt ?: return
-    val isDark = LocalAppColors.current.isDark
-    val primaryText = if (isDark) Color.White else Color(0xFF000000)
-    val secondaryText = if (isDark) Color(0xFFD0D0D6) else Color(0xFF48484A)
-    val cancelBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val iosBlue = if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
 
     val titleRes = when (activePrompt.mode) {
         DownloadNetworkMode.WIFI_ONLY -> R.string.download_network_wifi_only_title
@@ -1226,76 +1240,24 @@ private fun DownloadNetworkRestrictionHost() {
         DownloadNetworkMode.ANY_NETWORK -> R.string.download_network_wifi_only_message
     }
 
-    IosLiquidGlassMorphMenu(
+    com.ios27.appstore.ui.components.Ios26LiquidGlassAlert(
         expanded = prompt != null,
-        onDismissRequest = { InstallManager.dismissNetworkRestrictionPrompt() },
-        anchor = null,
-        targetCornerRadiusDp = 26.dp,
-        edgeMarginDp = 24.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 260.dp, max = 332.dp)
-                .padding(horizontal = 22.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = stringResource(titleRes),
-                color = primaryText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+        title = stringResource(titleRes),
+        message = stringResource(messageRes),
+        actions = listOf(
+            com.ios27.appstore.ui.components.Ios26AlertAction(
+                label = stringResource(R.string.download_network_download_anyway),
+                role = com.ios27.appstore.ui.components.Ios26AlertActionRole.PRIMARY,
+                onClick = { InstallManager.confirmNetworkRestrictionBypass() }
+            ),
+            com.ios27.appstore.ui.components.Ios26AlertAction(
+                label = stringResource(R.string.action_cancel),
+                role = com.ios27.appstore.ui.components.Ios26AlertActionRole.DEFAULT,
+                onClick = { InstallManager.dismissNetworkRestrictionPrompt() }
             )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = stringResource(messageRes),
-                color = secondaryText,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(iosBlue)
-                    .clickable(role = Role.Button) {
-                        InstallManager.confirmNetworkRestrictionBypass()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.download_network_download_anyway),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(cancelBg)
-                    .clickable(role = Role.Button) {
-                        InstallManager.dismissNetworkRestrictionPrompt()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.action_cancel),
-                    color = primaryText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-        }
-    }
+        ),
+        onDismissRequest = { InstallManager.dismissNetworkRestrictionPrompt() }
+    )
 }
 
 @Composable
@@ -1315,88 +1277,33 @@ private fun SignatureConflictAlertHost() {
     }
 
     val alert = conflictAlert ?: lastAlert ?: return
-    val isDark = LocalAppColors.current.isDark
-    val primaryText = if (isDark) Color.White else Color(0xFF000000)
-    val secondaryText = if (isDark) Color(0xFFD0D0D6) else Color(0xFF48484A)
-    val cancelBg = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
-    val iosRed = Color(0xFFFF3B30)
 
-    IosLiquidGlassMorphMenu(
+    com.ios27.appstore.ui.components.Ios26LiquidGlassAlert(
         expanded = conflictAlert != null,
-        onDismissRequest = { InstallManager.dismissSignatureConflictAlert() },
-        anchor = null,
-        targetCornerRadiusDp = 26.dp,
-        edgeMarginDp = 24.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .widthIn(min = 260.dp, max = 336.dp)
-                .padding(horizontal = 22.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = stringResource(R.string.signature_conflict_title, alert.appName),
-                color = primaryText,
-                fontSize = 17.5.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+        title = stringResource(R.string.signature_conflict_title, alert.appName),
+        message = alert.message,
+        actions = listOf(
+            com.ios27.appstore.ui.components.Ios26AlertAction(
+                label = stringResource(R.string.updates_ignore_action),
+                role = com.ios27.appstore.ui.components.Ios26AlertActionRole.DESTRUCTIVE,
+                onClick = {
+                    UpdatesRepository.ignoreUpdate(
+                        context = context,
+                        packageName = alert.packageName,
+                        title = alert.appName,
+                        iconUrl = alert.iconUrl
+                    )
+                    InstallManager.dismissSignatureConflictAlert()
+                }
+            ),
+            com.ios27.appstore.ui.components.Ios26AlertAction(
+                label = stringResource(R.string.common_close),
+                role = com.ios27.appstore.ui.components.Ios26AlertActionRole.DEFAULT,
+                onClick = { InstallManager.dismissSignatureConflictAlert() }
             )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = alert.message,
-                color = secondaryText,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(iosRed)
-                    .clickable(role = Role.Button) {
-                        UpdatesRepository.ignoreUpdate(
-                            context = context,
-                            packageName = alert.packageName,
-                            title = alert.appName,
-                            iconUrl = alert.iconUrl
-                        )
-                        InstallManager.dismissSignatureConflictAlert()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.updates_ignore_action),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1
-                )
-            }
-            Spacer(Modifier.height(8.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(cancelBg)
-                    .clickable(role = Role.Button) {
-                        InstallManager.dismissSignatureConflictAlert()
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.common_close),
-                    color = primaryText,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
-                )
-            }
-        }
-    }
+        ),
+        onDismissRequest = { InstallManager.dismissSignatureConflictAlert() }
+    )
 }
 
 @Composable
@@ -1861,6 +1768,7 @@ private fun TabKeepAliveContainer(
     onOpenAccount: () -> Unit,
     onOpenInstalledApps: () -> Unit,
     onOpenAvailableUpdates: () -> Unit,
+    onOpenGitHubApps: () -> Unit = {},
     onPhoneSearchActiveChanged: (Boolean) -> Unit = {},
     deepLinkSearchQuery: String? = null,
     deepLinkSearchVersion: Long = 0L,
@@ -1868,11 +1776,50 @@ private fun TabKeepAliveContainer(
     val activeTab = selectedTab.coerceIn(0, 4)
     val effectiveMountedMask = mountedTabsMask or (1 shl activeTab)
     val tabInteractable = isTabDestination
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current ==
+        androidx.compose.ui.unit.LayoutDirection.Rtl
+    val tabOpaqueBg = MaterialTheme.colorScheme.background
+
+    var settledTargetTab by remember { mutableIntStateOf(activeTab) }
+    var outgoingTab by remember { mutableStateOf<Int?>(null) }
+    val slideProgress = remember { Animatable(1f) }
+
+    // Synchronous Frame-1 guard: on the exact composition frame selectedTab changes (before
+    // LaunchedEffect executes), force p = 0f so the incoming tab starts off-screen with ZERO flash.
+    val isPendingStart = activeTab != settledTargetTab
+    val activeIncoming = activeTab
+    val activeOutgoing = if (isPendingStart) settledTargetTab else outgoingTab
+    val visualDir = remember(activeOutgoing, activeIncoming, isRtl) {
+        val logicalDir = if (activeOutgoing == null || activeIncoming >= activeOutgoing) 1 else -1
+        if (isRtl) -logicalDir else logicalDir
+    }
+
+    LaunchedEffect(activeTab) {
+        if (activeTab == settledTargetTab) return@LaunchedEffect
+        val prev = settledTargetTab
+        slideProgress.snapTo(0f)
+        outgoingTab = prev
+        settledTargetTab = activeTab
+        try {
+            slideProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = 200,
+                    easing = CubicBezierEasing(0.2f, 0.9f, 0.25f, 1f)
+                )
+            )
+        } finally {
+            if (settledTargetTab == activeTab) {
+                outgoingTab = null
+            }
+        }
+    }
 
     Layout(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background),
+            .clipToBounds()
+            .background(tabOpaqueBg),
         content = {
             if ((effectiveMountedMask and (1 shl 0)) != 0) {
                 val isActive = activeTab == 0
@@ -1880,6 +1827,7 @@ private fun TabKeepAliveContainer(
                     tabIndex = 0,
                     tabKey = "tab-today",
                     active = isActive,
+                    opaqueBackground = tabOpaqueBg,
                     tabStateHolder = tabStateHolder,
                 ) {
                     TodayScreen(
@@ -1891,6 +1839,7 @@ private fun TabKeepAliveContainer(
                         onOpenAccount = onOpenAccount,
                         onOpenInstalledApps = onOpenInstalledApps,
                         onOpenAvailableUpdates = onOpenAvailableUpdates,
+                        onOpenGitHubApps = onOpenGitHubApps,
                         isTabActive = tabInteractable && isActive,
                         areOverlaysOpen = areOverlaysOpen,
                     )
@@ -1903,6 +1852,7 @@ private fun TabKeepAliveContainer(
                     tabIndex = 1,
                     tabKey = "tab-games",
                     active = isActive,
+                    opaqueBackground = tabOpaqueBg,
                     tabStateHolder = tabStateHolder,
                 ) {
                     GamesScreen(
@@ -1924,6 +1874,7 @@ private fun TabKeepAliveContainer(
                     tabIndex = 2,
                     tabKey = "tab-apps",
                     active = isActive,
+                    opaqueBackground = tabOpaqueBg,
                     tabStateHolder = tabStateHolder,
                 ) {
                     AppsScreen(
@@ -1943,6 +1894,7 @@ private fun TabKeepAliveContainer(
                     tabIndex = 3,
                     tabKey = "tab-arcade",
                     active = isActive,
+                    opaqueBackground = tabOpaqueBg,
                     tabStateHolder = tabStateHolder,
                 ) {
                     ArcadeScreen(
@@ -1964,6 +1916,7 @@ private fun TabKeepAliveContainer(
                     tabIndex = 4,
                     tabKey = "tab-search",
                     active = isActive,
+                    opaqueBackground = tabOpaqueBg,
                     tabStateHolder = tabStateHolder,
                 ) {
                     SearchScreen(
@@ -1980,15 +1933,30 @@ private fun TabKeepAliveContainer(
             }
         }
     ) { measurables, constraints ->
-        // Strictly measure & place ONLY activeTab (never fall back to Today / index 0).
-        val activeMeasurable = measurables.firstOrNull { it.layoutId == activeTab }
+        // Strictly measure & place ONLY activeIncoming (plus activeOutgoing during the 200ms slide).
+        val activeMeasurable = measurables.firstOrNull { it.layoutId == activeIncoming }
+        val outgoingMeasurable = if (activeOutgoing != null && activeOutgoing != activeIncoming) {
+            measurables.firstOrNull { it.layoutId == activeOutgoing }
+        } else {
+            null
+        }
         val activePlaceable = activeMeasurable?.measure(constraints)
+        val outgoingPlaceable = outgoingMeasurable?.measure(constraints)
         val width = activePlaceable?.width
             ?: if (constraints.hasBoundedWidth) constraints.maxWidth else constraints.minWidth
         val height = activePlaceable?.height
             ?: if (constraints.hasBoundedHeight) constraints.maxHeight else constraints.minHeight
         layout(width, height) {
-            activePlaceable?.placeRelative(0, 0)
+            outgoingPlaceable?.placeWithLayer(0, 0, zIndex = 1f) {
+                val p = if (isPendingStart) 0f else slideProgress.value.coerceIn(0f, 1f)
+                alpha = 1f
+                translationX = -p * visualDir * (size.width * 0.20f)
+            }
+            activePlaceable?.placeWithLayer(0, 0, zIndex = 2f) {
+                val p = if (isPendingStart) 0f else slideProgress.value.coerceIn(0f, 1f)
+                alpha = 1f
+                translationX = (1f - p) * visualDir * size.width
+            }
         }
     }
 }
@@ -1998,6 +1966,7 @@ private fun TabKeepAliveSlot(
     tabIndex: Int,
     tabKey: String,
     active: Boolean,
+    opaqueBackground: Color,
     tabStateHolder: SaveableStateHolder,
     content: @Composable () -> Unit
 ) {
@@ -2007,7 +1976,23 @@ private fun TabKeepAliveSlot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
+                        .background(opaqueBackground)
                         .layoutId(tabIndex)
+                        .then(
+                            if (!active) {
+                                Modifier.pointerInput(Unit) {
+                                    awaitPointerEventScope {
+                                        while (true) {
+                                            awaitPointerEvent(PointerEventPass.Initial)
+                                                .changes
+                                                .forEach { it.consume() }
+                                        }
+                                    }
+                                }
+                            } else {
+                                Modifier
+                            }
+                        )
                 ) {
                     content()
                 }

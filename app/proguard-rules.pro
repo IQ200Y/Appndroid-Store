@@ -138,7 +138,40 @@
 -keep interface com.ios27.appstore.data.repos.** { *; }
 -keep class com.ios27.appstore.data.updates.** { *; }
 -keep class com.ios27.appstore.data.settings.** { *; }
+-keep class com.ios27.appstore.data.availability.** { *; }
+-keep class com.ios27.appstore.data.local.** { *; }
 -keep class com.ios27.appstore.data.repository.AppUpdateItem { *; }
 -keep class com.ios27.appstore.installer.root.ApkCompatibilityValidator** { *; }
 -keep class com.ios27.appstore.notifications.AutoUpdateWorker { *; }
 -keep class com.ios27.appstore.notifications.UpdateNotificationWorker { *; }
+-keep class com.ios27.appstore.notifications.SmartRecommendationWorker { *; }
+-keep class * extends androidx.work.CoroutineWorker {
+    public <init>(...);
+}
+
+# -----------------------------------------------------------------------------
+# Protobuf, Gson @SerializedName, AIDL/Binder, Media3, Security Crypto & ML Kit
+# -----------------------------------------------------------------------------
+-keep class com.google.protobuf.** { *; }
+-keep class * extends com.google.protobuf.GeneratedMessageLite { *; }
+-keepclassmembers class * {
+    @com.google.gson.annotations.SerializedName <fields>;
+}
+-keep class * implements android.os.IInterface { *; }
+-keep class * extends android.os.Binder { *; }
+-keep class androidx.media3.** { *; }
+-dontwarn androidx.media3.**
+-keep class androidx.security.crypto.** { *; }
+-keep class com.google.crypto.tink.** { *; }
+-dontwarn com.google.crypto.tink.**
+-keep class com.google.mlkit.** { *; }
+-dontwarn com.google.mlkit.**
+
+# -----------------------------------------------------------------------------
+# Strip verbose debug logging in Release builds (keep Log.w and Log.e intact)
+# -----------------------------------------------------------------------------
+-assumenosideeffects class android.util.Log {
+    public static int v(...);
+    public static int d(...);
+    public static int i(...);
+}

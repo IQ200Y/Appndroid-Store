@@ -296,6 +296,7 @@ private fun AppsEditorialBackdrop(
             showShimmer = true,
             targetWidth = 400.dp,
             targetHeight = 232.dp,
+            opaque = true,
             modifier = modifier.fillMaxSize()
         )
     } else {
@@ -1103,6 +1104,10 @@ fun AppsBrowseCategoriesGrid(
 ) {
     val layout = LocalAppWindowLayout.current
     val hPad = if (layout.isTablet) layout.horizontalPadding else 20.dp
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val iconSizePx = remember(density) { with(density) { 70.dp.roundToPx() }.coerceAtLeast(1) }
+
     LazyHorizontalGrid(
         rows = GridCells.Fixed(2),
         modifier = modifier
@@ -1123,6 +1128,16 @@ fun AppsBrowseCategoriesGrid(
                     start = Offset(0f, 0f),
                     end = Offset(420f, 260f)
                 )
+            }
+            val iconRequest = remember(context, tile.iconRes, iconSizePx) {
+                coil.request.ImageRequest.Builder(context)
+                    .data(tile.iconRes)
+                    .size(iconSizePx, iconSizePx)
+                    .precision(coil.size.Precision.INEXACT)
+                    .scale(coil.size.Scale.FIT)
+                    .memoryCacheKey("apps-cat-icon|${tile.iconRes}|$iconSizePx")
+                    .crossfade(false)
+                    .build()
             }
             Box(
                 modifier = Modifier
@@ -1146,8 +1161,8 @@ fun AppsBrowseCategoriesGrid(
                 val localizedTileTitle = com.ios27.appstore.data.settings.CategoryLocalizer
                     .localizedCategoryName(tile.title)
 
-                Image(
-                    painter = painterResource(id = tile.iconRes),
+                coil.compose.AsyncImage(
+                    model = iconRequest,
                     contentDescription = localizedTileTitle,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier

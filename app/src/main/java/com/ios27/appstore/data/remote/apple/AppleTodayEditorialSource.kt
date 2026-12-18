@@ -3234,9 +3234,9 @@ class TodayCrossMatchResolver internal constructor(
     companion object {
         private const val TAG = "AppleTodayEditorial"
         private const val META_SCHEMA_KEY = "__schemaVersion"
-        private const val CACHE_SCHEMA_VERSION = 3
+        private const val CACHE_SCHEMA_VERSION = 4
         private const val META_LOCALE_KEY = "__localeContext"
-        private const val CACHE_FILE_NAME = "apple_today_crossmatch_v3.json"
+        private const val CACHE_FILE_NAME = "apple_today_crossmatch_v4.json"
         const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
         const val MISS_TTL_MS = 6L * 60L * 60L * 1000L
         const val MISS_SENTINEL = "__MISS__"
@@ -3335,7 +3335,7 @@ class TodayCrossMatchResolver internal constructor(
                     }
                 }
                 isNonGameAppEligible(candidate) -> {
-                    if (genreKind == AppleTodayGenreKind.GAME) {
+                    if (genreKind == AppleTodayGenreKind.GAME || isGameHint) {
                         false
                     } else if (isExactTitle) {
                         true
@@ -3407,12 +3407,10 @@ class TodayCrossMatchResolver internal constructor(
                 .maxByOrNull { showcasePopularityScore(it) }
 
             return when {
-                genreKind == AppleTodayGenreKind.GAME || (isGameHint && gamePool.isNotEmpty()) ->
+                genreKind == AppleTodayGenreKind.GAME || isGameHint ->
                     GameCrossMatchResolver.findBestMatch(appleTitle, appleDeveloper, iosBundleId, gamePool)
                         ?: gamePool.filter { isExactNormalizedOrBaseTitleMatch(appleTitle, it.name) }
                             .maxByOrNull { showcasePopularityScore(it) }
-                        ?: CrossMatchResolver.findBestMatch(appleTitle, appleDeveloper, iosBundleId, appPool)
-                        ?: exactVerifiedFallback
                 genreKind == AppleTodayGenreKind.NON_GAME_APP ->
                     CrossMatchResolver.findBestMatch(appleTitle, appleDeveloper, iosBundleId, appPool)
                         ?: exactVerifiedFallback

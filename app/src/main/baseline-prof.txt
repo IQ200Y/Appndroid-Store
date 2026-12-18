@@ -1,0 +1,23 @@
+# Startup & hot scroll AOT Baseline Profile for Appndroid Store
+# Compiled by AGP into assets/dexopt/baseline.prof and installed by androidx.profileinstaller.
+
+# Core app startup & navigation
+HSPLcom/ios27/appstore/AppApplication;->**(**)**
+HSPLcom/ios27/appstore/MainActivity;->**(**)**
+HSPLcom/ios27/appstore/navigation/AppNavigationKt;->**(**)**
+
+# Primary 5 tabs & AppDetail hot scroll paths
+HSPLcom/ios27/appstore/ui/screens/TodayScreenKt;->**(**)**
+HSPLcom/ios27/appstore/ui/screens/GamesScreenKt;->**(**)**
+HSPLcom/ios27/appstore/ui/screens/AppsScreenKt;->**(**)**
+HSPLcom/ios27/appstore/ui/screens/ArcadeScreenKt;->**(**)**
+HSPLcom/ios27/appstore/ui/screens/SearchScreenKt;->**(**)**
+HSPLcom/ios27/appstore/ui/screens/AppDetailScreenKt;->**(**)**
+
+# Compose runtime, UI, and Lazy list hot loops
+HSPLandroidx/compose/runtime/**;->**(**)**
+HSPLandroidx/compose/ui/**;->**(**)**
+HSPLandroidx/compose/foundation/lazy/**;->**(**)**
+
+# Coil image loading pipeline
+HSPLcoil/**;->**(**)**

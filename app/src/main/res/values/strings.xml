@@ -594,7 +594,7 @@
     <string name="credits_made_by">Made by IQ200Y (YunsFarqed)</string>
     <string name="credits_source_github">Source Code on GitHub</string>
     <string name="credits_follow_instagram">Follow me on Instagram</string>
-    <string name="credits_join_telegram">Support us by joining to my channel for latest updates</string>
+    <string name="credits_join_telegram">Join my channel for the latest updates</string>
     <string name="preview_game_spotlight_caps">GAME SPOTLIGHT</string>
     <string name="preview_adventure_free">Adventure · Free</string>
     <string name="preview_music_editors_pick">Music · Editor\'s Pick</string>
@@ -1206,4 +1206,106 @@
     <string name="games_load_error">Couldn\'t load Games right now</string>
     <string name="arcade_marquee_title">Play the Best of Arcade</string>
     <string name="arcade_see_all_games">See All Games</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">Finish Setting Up</string>
+    <string name="permissions_first_launch_subtitle">Allow these permissions so downloads, updates, and app installs work smoothly.</string>
+    <string name="permissions_notifications_title">Notifications</string>
+    <string name="permissions_notifications_subtitle">Download progress and app update alerts</string>
+    <string name="permissions_install_unknown_title">Install Unknown Apps</string>
+    <string name="permissions_install_unknown_subtitle">Required to install and update apps from the store</string>
+    <string name="permissions_action_allow">Allow</string>
+    <string name="permissions_status_allowed">Allowed</string>
+    <string name="permissions_action_not_now">Not Now</string>
+
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">Advanced Settings</string>
+    <string name="settings_advanced_subtitle">For power users</string>
+    <string name="settings_advanced_sources">Advanced Sources</string>
+    <string name="settings_advanced_sources_subtitle">F-Droid repositories &amp; GitHub Releases</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">GitHub Quick Button</string>
+    <string name="settings_github_quick_button_sub_active">Show GitHub button beside Installed Apps</string>
+    <string name="settings_github_quick_button_sub_empty">Add a GitHub repository first</string>
+    <string name="github_apps_sheet_title">GitHub Apps</string>
+    <string name="github_apps_not_installed">Not installed</string>
+    <string name="github_apps_empty_title">No Tracked GitHub Apps</string>
+    <string name="github_apps_empty_subtitle">Add a GitHub repository in Advanced Settings to track and install releases here.</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">Support &amp; Feedback</string>
+    <string name="credits_email_support">Email Support</string>
+    <string name="credits_github_issues">GitHub Issues</string>
+    <string name="support_composer_title">Contact Support</string>
+    <string name="support_field_from">From:</string>
+    <string name="support_field_to">To:</string>
+    <string name="support_type_bug">Bug Report</string>
+    <string name="support_type_suggestion">Suggestion</string>
+    <string name="support_message_placeholder">Describe the issue or your suggestion…</string>
+    <string name="support_attachments_title">Photos / Videos (Optional)</string>
+    <string name="support_attach_media_button">Attach Photos or Videos</string>
+    <string name="support_attachments_optional_hint">Optional — attach up to 5 screenshots or screen recordings.</string>
+    <string name="support_attachment_item_fmt">Media #%1$d</string>
+    <string name="support_diagnostics_note">App version, device info, and your store account are included automatically. If you use multiple Gmail accounts, you can switch the sender inside Gmail.</string>
+    <string name="support_send_gmail">Continue in Gmail</string>
+    <string name="support_email_chooser_title">Send email via</string>
+    <string name="support_email_copied_fallback">No email app found. Copied %1$s to clipboard.</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">Message from the Developer</string>
+    <string name="dev_message_title">Message from the Developer</string>
+    <string name="dev_message_intro">Hello, this store was proudly built in Iraq, thank you to everyone who downloaded and uses it, it truly means a lot to me, this store was designed to be a true primary replacement for any existing app store, packed with every genuinely useful feature, if you feel it hasn\'t lived up to that yet, please let me know by email and tell me what you ran into, what matters most to me is that every user is happy.</string>
+    <string name="dev_message_support_header">If you\'d like to support me, simply using the store is already more than enough, but you can also:</string>
+    <string name="dev_message_point_1">Send Telegram Stars on my Telegram channel, yes, this is the only way to support me financially, as no other donation methods are available in my country.</string>
+    <string name="dev_message_point_2">Give the project a star on GitHub.</string>
+    <string name="dev_message_point_3">Share it with others, or simply report a bug or suggest a feature, that alone shows you care about the store, and it means more than enough to me.</string>
+    <string name="dev_message_closing">Thank you again to everyone using the store, many exciting updates and new projects are on the way.</string>
+    <string name="cta_coming_soon">Coming Soon</string>
+    <string name="cta_try">Try</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">Not Available Yet</string>
+    <string name="availability_sheet_message">This app isn\'t available to download right now. It may still be in pre-registration, unreleased, or restricted in your region.</string>
+    <string name="availability_notify_action">Notify When Available</string>
+    <string name="availability_notifying_active">Notification Active</string>
+    <string name="availability_remove_watch">Stop Watching</string>
+    <string name="availability_open_play">Open in Google Play</string>
+    <string name="settings_availability_alerts_title">App Availability Alerts</string>
+    <string name="settings_availability_alerts_subtitle_empty">Monitor unreleased apps</string>
+    <string name="settings_availability_alerts_subtitle_watching">%1$d watching</string>
+    <string name="settings_availability_alerts_subtitle_available">%1$d available now</string>
+    <string name="availability_screen_title">App Availability Alerts</string>
+    <string name="availability_check_now">Check Now</string>
+    <string name="availability_checking">Checking…</string>
+    <string name="availability_bg_toggle_title">Background Availability Checks</string>
+    <string name="availability_bg_toggle_subtitle">Periodically check watched apps and notify when ready</string>
+    <string name="availability_status_waiting">Waiting</string>
+    <string name="availability_status_available">Available Now</string>
+    <string name="availability_last_checked">Checked %1$s</string>
+    <string name="availability_not_checked_yet">Not checked yet</string>
+    <string name="availability_empty_title">No Watched Apps</string>
+    <string name="availability_empty_body">When an app isn\'t available to download yet, tap Notify When Available to track it here and get alerted once it releases.</string>
+    <string name="availability_notif_perm_banner">Notifications are turned off. Enable them to receive alerts when watched apps become available.</string>
+    <string name="availability_notif_perm_enable">Enable</string>
+    <string name="availability_notif_channel_name">App Availability Alerts</string>
+    <string name="availability_notif_title">%1$s is now available</string>
+    <string name="availability_notif_body">Tap to open in Appndroid Store and download.</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">Archived &amp; Regional Apps</string>
+    <string name="archive_beta_badge">Beta (not stable)</string>
+    <string name="settings_archived_apps_subtitle">Show an Archive &amp; Regional filter in Search for delisted classics, region-exclusive apps, and off-Play builds</string>
+    <string name="search_chip_relevant">Relevant</string>
+    <string name="search_chip_archive">Archive &amp; Regional</string>
+    <string name="search_archive_hint">Search delisted classics, regional versions, and off-Play apps</string>
+    <string name="archive_badge_delisted">Archived • Removed from Google Play</string>
+    <string name="archive_badge_mirror">Archived Mirror</string>
+    <string name="archive_warning_title">Archived / Regional App Notice</string>
+    <string name="archive_warning_delisted_base">This app is not available on Google Play in your region and is provided from an external mirror (%1$s). It may be permanently removed, region-exclusive, or an external/beta build, and may not work properly on your device.</string>
+    <string name="archive_warning_64bit_only">• Your device is 64-bit only. Legacy 32-bit apps cannot be installed on this hardware.</string>
+    <string name="archive_warning_android14_auto_bypass">• Android 14+ legacy install bypass will be applied automatically via Shizuku/Root.</string>
+    <string name="archive_warning_android14_standard">• Android 14+ blocks very old apps on the Standard installer. If installation fails, switch to Shizuku or Root in Settings.</string>
+    <string name="archive_warning_download">Download Anyway</string>
+    <string name="archive_warning_cancel">Cancel</string>
+    <string name="archive_note_pill">Note</string>
+    <string name="archive_note_dialog_title">Archived App Note</string>
+    <string name="archive_note_dialog_body">This app or game is archived and permanently removed from Google Play (%1$s). Because it is outdated, it may have issues or may not work at all on your current device.</string>
+    <string name="archive_note_ok">OK</string>
+    <string name="developer_archived_section_title">Archived Apps</string>
 </resources>

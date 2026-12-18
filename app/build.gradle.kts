@@ -39,11 +39,11 @@ android {
             isMinifyEnabled = false
         }
         release {
-            // Non-debuggable AOT-optimized release build signed with the debug
+            // Non-debuggable AOT-optimized R8 release build signed with the debug
             // keystore so app-release.apk installs directly on devices for full
-            // 120Hz fluidity without R8 breaking gplayapi Protobuf/Gson reflection.
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // 120Hz fluidity with full reflection/Protobuf/AIDL keep protection.
+            isMinifyEnabled = true
+            isShrinkResources = true
             isDebuggable = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -67,7 +67,7 @@ android {
     composeCompiler {
         // StrongSkipping, IntrinsicRemember, and OptimizeNonSkippingGroups are all enabled
         // by default in Kotlin 2.4.21's Compose compiler plugin.
-        includeSourceInformation.set(true)
+        includeSourceInformation.set(false)
     }
 
     packaging {

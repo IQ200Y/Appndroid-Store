@@ -164,6 +164,23 @@ private class BitmapBlurTransformation(private val radiusPx: Int) : Transformati
  * downsampling (`Precision.INEXACT`), optional one-shot background bitmap blur, and automatic
  * single retry against the raw un-suffixed Play CDN URL if a resized token returns 400/404.
  */
+/**
+ * Shared `LazyListState` with nested prefetching enabled so horizontal carousels and grids
+ * inside vertical tab feeds pre-compose smoothly between frames.
+ */
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+@Composable
+fun rememberNestedPrefetchLazyListState(
+    nestedPrefetchItemCount: Int = 3
+): androidx.compose.foundation.lazy.LazyListState {
+    val strategy = remember(nestedPrefetchItemCount) {
+        androidx.compose.foundation.lazy.LazyListPrefetchStrategy(
+            nestedPrefetchItemCount = nestedPrefetchItemCount
+        )
+    }
+    return androidx.compose.foundation.lazy.rememberLazyListState(prefetchStrategy = strategy)
+}
+
 @Composable
 fun CrossfadeAsyncImage(
     url: String?,
@@ -175,7 +192,8 @@ fun CrossfadeAsyncImage(
     showShimmer: Boolean = true,
     targetWidth: Dp = Dp.Unspecified,
     targetHeight: Dp = Dp.Unspecified,
-    blurRadius: Dp = 0.dp
+    blurRadius: Dp = 0.dp,
+    opaque: Boolean = false
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -202,10 +220,13 @@ fun CrossfadeAsyncImage(
     val effectiveW = (widthPx * downScale).roundToInt().coerceAtLeast(1)
     val effectiveH = (heightPx * downScale).roundToInt().coerceAtLeast(1)
     val effectiveBlurPx = if (blurBucket > 0) (blurRadiusPx * downScale).roundToInt().coerceIn(1, 24) else 0
+    val useRgb565 = opaque && effectiveBlurPx == 0
     val cacheKey = if (activeUrl.isNullOrBlank()) {
         ""
     } else if (effectiveBlurPx > 0) {
         "blurred|$activeUrl|${effectiveW}x${effectiveH}|r$effectiveBlurPx"
+    } else if (useRgb565) {
+        "$activeUrl|${effectiveW}x${effectiveH}|rgb565"
     } else {
         "$activeUrl|${effectiveW}x${effectiveH}"
     }
@@ -227,7 +248,8 @@ fun CrossfadeAsyncImage(
         contentScale,
         cacheKey,
         inMemoryCache,
-        isSmallListIcon
+        isSmallListIcon,
+        useRgb565
     ) {
         ImageRequest.Builder(context)
             .data(activeUrl)
@@ -239,6 +261,9 @@ fun CrossfadeAsyncImage(
                 if (effectiveBlurPx > 0) {
                     allowHardware(false)
                     transformations(BitmapBlurTransformation(effectiveBlurPx))
+                } else if (useRgb565) {
+                    bitmapConfig(Bitmap.Config.RGB_565)
+                    allowHardware(true)
                 }
             }
             .crossfade(if (isSmallListIcon || inMemoryCache) 0 else 100)

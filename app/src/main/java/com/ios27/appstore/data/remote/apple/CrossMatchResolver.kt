@@ -717,9 +717,30 @@ class CrossMatchResolver internal constructor(
             val playNorm = normalizeTitle(candidate.name)
             val appleDevTokens = normalizeDeveloperTokens(appleDeveloper)
             val playDevTokens = normalizeDeveloperTokens(candidate.developer)
-            val combinedDevTokens = appleDevTokens + playDevTokens
-            val appleCore = coreBrandTokens(appleNorm, combinedDevTokens)
-            val playCore = coreBrandTokens(playNorm, combinedDevTokens)
+            val iosSegments = extractBrandSegments(iosBundleId)
+            val playSegments = extractBrandSegments(candidate.packageName)
+
+            val appleFullVocab = normalizePlainWords(appleTitle).toSet() + appleDevTokens + iosSegments
+            val playFullVocab = normalizePlainWords(candidate.name).toSet() + playDevTokens + playSegments
+
+            // Reject when Play's developer introduces an unshared non-generic company/product word
+            // (e.g. "Hinge Health, Inc." vs "Hinge, Inc.") unless already present in Apple's title/dev/bundle.
+            val sharedDevToken = appleDevTokens.intersect(playDevTokens).isNotEmpty() &&
+                playDevTokens.all { it in appleFullVocab }
+
+            val bundleOrDevBrandMatch =
+                iosSegments.any { seg -> seg in playSegments || seg in playDevTokens } ||
+                    appleDevTokens.any { tok -> tok.length >= 4 && tok in playSegments }
+
+            val sameDeveloper = sharedDevToken || bundleOrDevBrandMatch
+            // Only strip Play's developer tokens from Play's title when the developer matches Apple's;
+            // never strip a foreign brand like "Google" from "Google Flow" when Apple's dev is "Big Duck Games".
+            val appleCore = coreBrandTokens(appleNorm, appleDevTokens)
+            val playCore = if (sameDeveloper) {
+                coreBrandTokens(playNorm, appleDevTokens + playDevTokens)
+            } else {
+                coreBrandTokens(playNorm, appleDevTokens)
+            }
 
             val exactNormMatch = appleNorm.isNotEmpty() && appleNorm == playNorm
             val exactCoreMatch = appleCore.isNotEmpty() && appleCore == playCore
@@ -732,27 +753,12 @@ class CrossMatchResolver internal constructor(
                 return appleNoApple == playNoApple
             }
 
-            val iosSegments = extractBrandSegments(iosBundleId)
-            val playSegments = extractBrandSegments(candidate.packageName)
-
-            val appleFullVocab = normalizePlainWords(appleTitle).toSet() + appleDevTokens + iosSegments
-            val playFullVocab = normalizePlainWords(candidate.name).toSet() + playDevTokens + playSegments
-
             // Reject candidates whose core title introduces unshared non-generic product words
             // (e.g. "Hinge Health" vs "Hinge Dating App", or "TikTok Notes" vs "TikTok").
             if (!exactNormMatch) {
                 if (playCore.any { it !in appleFullVocab }) return false
                 if (appleCore.any { it !in playFullVocab }) return false
             }
-
-            // Reject when Play's developer introduces an unshared non-generic company/product word
-            // (e.g. "Hinge Health, Inc." vs "Hinge, Inc.") unless already present in Apple's title/dev/bundle.
-            val sharedDevToken = appleDevTokens.intersect(playDevTokens).isNotEmpty() &&
-                playDevTokens.all { it in appleFullVocab }
-
-            val bundleOrDevBrandMatch =
-                iosSegments.any { seg -> seg in playSegments || seg in playDevTokens } ||
-                    appleDevTokens.any { tok -> tok.length >= 4 && tok in playSegments }
 
             val coreJoinedLength = maxOf(
                 appleCore.joinToString("").length,
@@ -761,10 +767,28 @@ class CrossMatchResolver internal constructor(
             val mainstreamSignal = candidate.downloadCount >= 1_000_000L ||
                 candidate.ratingCount >= 50_000L ||
                 candidate.chartRank in 1..40
+            val missingDistinguishingSubtitle = !exactNormMatch && run {
+                val sepIdx = appleTitle.indexOfAny(charArrayOf(':', '–', '—'))
+                if (sepIdx > 0 && sepIdx < appleTitle.lastIndex) {
+                    val subTokens = normalizePlainWords(appleTitle.substring(sepIdx + 1))
+                        .filter { it !in GENERIC_TITLE_DESCRIPTORS && it.length >= 2 }
+                    subTokens.size in 1..3 && subTokens.none { it in playFullVocab }
+                } else {
+                    false
+                }
+            }
+            val collapsedSingleShortWord = !exactNormMatch &&
+                appleCore.size == 1 &&
+                coreJoinedLength < 6 &&
+                normalizePlainWords(appleTitle).count { it.length >= 2 } >= 2
             val mainstreamExactBrand =
-                (exactNormMatch || exactCoreMatch) && coreJoinedLength >= 4 && mainstreamSignal
+                (exactNormMatch || exactCoreMatch) &&
+                    coreJoinedLength >= 4 &&
+                    mainstreamSignal &&
+                    !missingDistinguishingSubtitle &&
+                    !collapsedSingleShortWord
 
-            return sharedDevToken || bundleOrDevBrandMatch || mainstreamExactBrand
+            return sameDeveloper || mainstreamExactBrand
         }
 
         /**
@@ -801,10 +825,15 @@ class CrossMatchResolver internal constructor(
             if (appleNorm.isEmpty() || playNorm.isEmpty()) return false
             if (appleNorm == playNorm) return true
 
-            val combinedDevTokens = normalizeDeveloperTokens(appleDeveloper) +
-                normalizeDeveloperTokens(candidate.developer)
-            val appleCore = coreBrandTokens(appleNorm, combinedDevTokens)
-            val playCore = coreBrandTokens(playNorm, combinedDevTokens)
+            val appleDevTokens = normalizeDeveloperTokens(appleDeveloper)
+            val playDevTokens = normalizeDeveloperTokens(candidate.developer)
+            val playStripTokens = if (appleDevTokens.intersect(playDevTokens).isNotEmpty()) {
+                appleDevTokens + playDevTokens
+            } else {
+                appleDevTokens
+            }
+            val appleCore = coreBrandTokens(appleNorm, appleDevTokens)
+            val playCore = coreBrandTokens(playNorm, playStripTokens)
             if (appleCore.isEmpty() || playCore.isEmpty()) return false
             if (appleCore == playCore) return true
 
@@ -858,10 +887,15 @@ class CrossMatchResolver internal constructor(
             val playNorm = normalizeTitle(candidate.name)
             val appleTokens = appleNorm.split(' ').filter { it.isNotEmpty() }
             val playTokens = playNorm.split(' ').filter { it.isNotEmpty() }
-            val combinedDevTokens = normalizeDeveloperTokens(appleDeveloper) +
-                normalizeDeveloperTokens(candidate.developer)
-            val appleCore = coreBrandTokens(appleNorm, combinedDevTokens)
-            val playCore = coreBrandTokens(playNorm, combinedDevTokens)
+            val appleDevTokens = normalizeDeveloperTokens(appleDeveloper)
+            val playDevTokens = normalizeDeveloperTokens(candidate.developer)
+            val playStripTokens = if (appleDevTokens.intersect(playDevTokens).isNotEmpty()) {
+                appleDevTokens + playDevTokens
+            } else {
+                appleDevTokens
+            }
+            val appleCore = coreBrandTokens(appleNorm, appleDevTokens)
+            val playCore = coreBrandTokens(playNorm, playStripTokens)
 
             var score = showcasePopularityScore(candidate)
             if (appleNorm == playNorm) score += 10_000.0

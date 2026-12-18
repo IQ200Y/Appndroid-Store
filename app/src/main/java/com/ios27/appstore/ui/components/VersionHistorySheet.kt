@@ -189,14 +189,20 @@ fun VersionHistoryPopup(
     val serverCutoffYear = remember { LocalDate.now().year - 2 }
     var resolvingKey by remember(app.packageName) { mutableStateOf<String?>(null) }
 
-    val installedInfo = remember(app.packageName, expanded) {
-        runCatching {
-            val info = context.packageManager.getPackageInfo(app.packageName, 0)
-            val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
-            else @Suppress("DEPRECATION") info.versionCode.toLong()
-            vc to info.versionName.orEmpty()
-        }.getOrNull()
-    }
+    val installedInfo = androidx.compose.runtime.produceState<Pair<Long, String>?>(
+        initialValue = null,
+        key1 = app.packageName,
+        key2 = expanded
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val info = context.packageManager.getPackageInfo(app.packageName, 0)
+                val vc = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode
+                else @Suppress("DEPRECATION") info.versionCode.toLong()
+                vc to info.versionName.orEmpty()
+            }.getOrNull()
+        }
+    }.value
 
     fun itemStableKey(item: AppVersionHistoryItem): String =
         "${item.sourceLabel}|${item.versionName}|${item.versionCode}|${item.downloadUrl}|${item.pageUrl}"

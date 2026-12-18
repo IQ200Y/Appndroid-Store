@@ -42,6 +42,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BatterySaver
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -74,7 +75,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -531,89 +536,117 @@ internal fun LiquidGlassEffectsHubSubPage(
         IosSettingsSectionFooter("${capabilities.formatHardwareSummary(context)} · $hardwareStatusText")
         }
 
-        // Single live interactive Navigation Bar preview: sits in-flow at scroll 0, compacts & pins
-        // below the top header while scrolling Navigation Bar settings, and pushes up smoothly when
-        // lower sections scroll into view.
+        // Single live interactive Navigation Bar preview: isolated in its own composable scope so
+        // scrollState.value reads never recompose the surrounding LiquidGlassSettingsPage.
         if (previewSlotTopInScrollPx >= 0f) {
-            val scrollY = scrollState.value.toFloat()
-            val topPadPx = with(density) { (topContentPadding + 6.dp).toPx() }
-            val pinnedTopPx = with(density) { (topContentPadding + 2.dp).toPx() }
-            val unpinnedTopPx = topPadPx + previewSlotTopInScrollPx - scrollY
-            val transitionDistPx = with(density) { 48.dp.toPx() }
-            val pinProgress = ((pinnedTopPx - unpinnedTopPx) / transitionDistPx).coerceIn(0f, 1f)
-            val previewHeightDp = lerp(156.dp, 114.dp, pinProgress)
-            val pinnedHeightPx = with(density) { (previewHeightDp + 14.dp).toPx() }
-            val sectionEndScreenY = if (navSectionEndInScrollPx >= 0f) {
-                topPadPx + navSectionEndInScrollPx - scrollY
-            } else {
-                Float.MAX_VALUE
-            }
-            val pushUpPx = ((pinnedTopPx + pinnedHeightPx) - sectionEndScreenY).coerceAtLeast(0f)
-            val finalTopPx = maxOf(unpinnedTopPx, pinnedTopPx) - pushUpPx
-            val captionAlpha = (1f - pinProgress * 1.45f).coerceIn(0f, 1f)
+            val previewNavBarConfig = effectiveConfig.navBarConfig.copy(
+                blurRadiusDp = liveNavBarConfig.blurRadiusDp,
+                refractionHeightDp = liveNavBarConfig.refractionHeightDp,
+                refractionAmountDp = liveNavBarConfig.refractionAmountDp,
+                tintOpacity = liveNavBarConfig.tintOpacity
+            )
+            PinnedNavPreviewOverlay(
+                scrollState = scrollState,
+                topContentPadding = topContentPadding,
+                previewSlotTopInScrollPx = previewSlotTopInScrollPx,
+                navSectionEndInScrollPx = navSectionEndInScrollPx,
+                canvasBackground = canvasBackground,
+                previewNavBarConfig = previewNavBarConfig,
+                safeTabOrder = safeTabOrder
+            )
+        }
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .offset { IntOffset(0, finalTopPx.roundToInt()) }
-                    .zIndex(2f)
-            ) {
-                if (pinProgress > 0.01f) {
-                    Column(modifier = Modifier.matchParentSize()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .background(canvasBackground.copy(alpha = 0.96f * pinProgress))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(16.dp)
-                                .background(
-                                    Brush.verticalGradient(
-                                        colors = listOf(
-                                            canvasBackground.copy(alpha = 0.96f * pinProgress),
-                                            Color.Transparent
-                                        )
-                                    )
-                                )
-                        )
-                    }
+@Composable
+private fun PinnedNavPreviewOverlay(
+    scrollState: ScrollState,
+    topContentPadding: Dp,
+    previewSlotTopInScrollPx: Float,
+    navSectionEndInScrollPx: Float,
+    canvasBackground: Color,
+    previewNavBarConfig: com.ios27.appstore.data.settings.LiquidGlassNavBarConfig,
+    safeTabOrder: List<AppTab>
+) {
+    val density = LocalDensity.current
+    val topPadPx = with(density) { (topContentPadding + 6.dp).toPx() }
+    val pinnedTopPx = with(density) { (topContentPadding + 2.dp).toPx() }
+    val transitionDistPx = with(density) { 48.dp.toPx() }
+    val pinProgress by remember(scrollState, topPadPx, pinnedTopPx, previewSlotTopInScrollPx, transitionDistPx) {
+        androidx.compose.runtime.derivedStateOf {
+            val unpinnedTopPx = topPadPx + previewSlotTopInScrollPx - scrollState.value.toFloat()
+            ((pinnedTopPx - unpinnedTopPx) / transitionDistPx).coerceIn(0f, 1f)
+        }
+    }
+    val previewHeightDp = lerp(156.dp, 114.dp, pinProgress)
+    val pinnedHeightPx = with(density) { (previewHeightDp + 14.dp).toPx() }
+    val captionAlpha = (1f - pinProgress * 1.45f).coerceIn(0f, 1f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset {
+                val scrollY = scrollState.value.toFloat()
+                val unpinnedTopPx = topPadPx + previewSlotTopInScrollPx - scrollY
+                val sectionEndScreenY = if (navSectionEndInScrollPx >= 0f) {
+                    topPadPx + navSectionEndInScrollPx - scrollY
+                } else {
+                    Float.MAX_VALUE
                 }
-
-                Column(
+                val pushUpPx = ((pinnedTopPx + pinnedHeightPx) - sectionEndScreenY).coerceAtLeast(0f)
+                val finalTopPx = maxOf(unpinnedTopPx, pinnedTopPx) - pushUpPx
+                IntOffset(0, finalTopPx.roundToInt())
+            }
+            .zIndex(2f)
+    ) {
+        if (pinProgress > 0.01f) {
+            Column(modifier = Modifier.matchParentSize()) {
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = if (pinProgress > 0.01f) 10.dp else 0.dp)
-                ) {
-                    val previewNavBarConfig = effectiveConfig.navBarConfig.copy(
-                        blurRadiusDp = liveNavBarConfig.blurRadiusDp,
-                        refractionHeightDp = liveNavBarConfig.refractionHeightDp,
-                        refractionAmountDp = liveNavBarConfig.refractionAmountDp,
-                        tintOpacity = liveNavBarConfig.tintOpacity
-                    )
-                    RealisticLiquidGlassNavBarPreview(
-                        navBarConfig = previewNavBarConfig,
-                        tabOrder = safeTabOrder,
-                        interactive = true,
-                        previewHeight = previewHeightDp
-                    )
-                    if (captionAlpha > 0.01f) {
-                        Spacer(Modifier.height(6.dp * captionAlpha))
-                        Text(
-                            text = stringResource(R.string.glass_tap_or_drag_try),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .graphicsLayer { alpha = captionAlpha }
+                        .weight(1f)
+                        .background(canvasBackground.copy(alpha = 0.96f * pinProgress))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(16.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    canvasBackground.copy(alpha = 0.96f * pinProgress),
+                                    Color.Transparent
+                                )
+                            )
                         )
-                    }
-                }
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = if (pinProgress > 0.01f) 10.dp else 0.dp)
+        ) {
+            RealisticLiquidGlassNavBarPreview(
+                navBarConfig = previewNavBarConfig,
+                tabOrder = safeTabOrder,
+                interactive = true,
+                previewHeight = previewHeightDp
+            )
+            if (captionAlpha > 0.01f) {
+                Spacer(Modifier.height(6.dp * captionAlpha))
+                Text(
+                    text = stringResource(R.string.glass_tap_or_drag_try),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { alpha = captionAlpha }
+                )
             }
         }
     }
@@ -2086,6 +2119,13 @@ internal fun CreditsSubPage(
     val context = LocalContext.current
     val isDark = LocalAppColors.current.isDark
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val authState by com.ios27.appstore.data.remote.play.GooglePlayAuthManager.authState.collectAsState()
+    val signedInEmail = (authState as? com.ios27.appstore.data.remote.play.PlayAuthState.SignedIn)
+        ?.email
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+    var showSupportComposer by remember { mutableStateOf(false) }
+    var showDeveloperMessage by remember { mutableStateOf(false) }
 
     fun openExternalUrl(url: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
@@ -2251,7 +2291,190 @@ internal fun CreditsSubPage(
                 IosSettingsChevron()
             }
         }
+
+        Spacer(Modifier.height(22.dp))
+
+        IosSettingsSectionTitle(stringResource(R.string.settings_support_feedback))
+        IosSettingsCard {
+            // Row 1: Email Support
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        if (!signedInEmail.isNullOrBlank()) {
+                            showSupportComposer = true
+                        } else {
+                            val subject = "[Appndroid Store v${com.ios27.appstore.BuildConfig.VERSION_NAME}] Support / Feedback"
+                            val body = "\n\n${buildSupportDiagnosticsBlock()}"
+                            launchSupportEmailIntent(
+                                context = context,
+                                subject = subject,
+                                body = body
+                            )
+                        }
+                    }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_gmail_support),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(25.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.credits_email_support),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "\u2066$SUPPORT_EMAIL_ADDRESS\u2069",
+                        color = mutedColor,
+                        fontSize = 12.5.sp,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                IosSettingsChevron()
+            }
+
+            IosSettingsDivider(indented = true)
+
+            // Row 2: GitHub Issues
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { openExternalUrl("https://github.com/IQ200Y/Appndroid-Store/issues") }
+                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier.size(28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = StandaloneOctocatIcon,
+                        contentDescription = null,
+                        tint = if (isDark) Color.White else Color(0xFF181717),
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.credits_github_issues),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                    Text(
+                        text = "\u2066github.com/IQ200Y/Appndroid-Store/issues\u2069",
+                        color = mutedColor,
+                        fontSize = 12.5.sp,
+                        style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                IosSettingsChevron()
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+
+        val devPillBg = if (isDark) Color(0xFF1C1C1E) else Color.White
+        val devPillBorder = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(devPillBg)
+                    .border(0.5.dp, devPillBorder, CircleShape)
+                    .clickable(role = Role.Button) { showDeveloperMessage = true }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChatBubbleOutline,
+                    contentDescription = null,
+                    tint = Color(0xFF0A84FF),
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = stringResource(R.string.dev_message_button),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
     }
+
+    if (showSupportComposer && !signedInEmail.isNullOrBlank()) {
+        SupportEmailComposerSheet(
+            signedInEmail = signedInEmail,
+            onDismiss = { showSupportComposer = false }
+        )
+    }
+
+    if (showDeveloperMessage) {
+        DeveloperMessageSheet(
+            onDismiss = { showDeveloperMessage = false }
+        )
+    }
+}
+
+private val StandaloneOctocatIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "StandaloneOctocat",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 20f,
+        viewportHeight = 20f
+    ).apply {
+        group(translationX = -1.4f, translationY = -4.1f) {
+            addPath(
+                pathData = PathParser().parsePathString(
+                    "M9.025,23.105 L9.01,21.065 " +
+                        "c-3.338,0.724 -4.042,-1.61 -4.042,-1.61 " +
+                        "C4.422,18.07 3.633,17.7 3.633,17.7 " +
+                        "c-1.087,-0.744 0.084,-0.729 0.084,-0.729 " +
+                        "c1.205,0.084 1.838,1.236 1.838,1.236 " +
+                        "c1.07,1.835 2.809,1.305 3.495,0.998 " +
+                        "c0.108,-0.776 0.417,-1.305 0.76,-1.605 " +
+                        "c-2.665,-0.3 -5.466,-1.332 -5.466,-5.93 " +
+                        "c0,-1.31 0.465,-2.38 1.235,-3.22 " +
+                        "c-0.135,-0.303 -0.54,-1.523 0.105,-3.176 " +
+                        "c0,0 1.005,-0.322 3.3,1.23 " +
+                        "c0.96,-0.267 1.98,-0.399 3,-0.405 " +
+                        "c1.02,0.006 2.04,0.138 3,0.405 " +
+                        "c2.28,-1.552 3.285,-1.23 3.285,-1.23 " +
+                        "c0.645,1.653 0.24,2.873 0.12,3.176 " +
+                        "c0.765,0.84 1.23,1.91 1.23,3.22 " +
+                        "c0,4.61 -2.805,5.625 -5.475,5.92 " +
+                        "c0.42,0.36 0.81,1.096 0.81,2.22 " +
+                        "c0,1.606 -0.015,2.896 -0.015,3.286 Z"
+                ).toNodes(),
+                fill = SolidColor(Color.White)
+            )
+        }
+    }.build()
 }
 
 /* -------------------------------------------------------------------------- *
@@ -2263,57 +2486,19 @@ fun GeoBlockAlertDialog(
     alert: GeoBlockAlert,
     onDismiss: () -> Unit
 ) {
-    IosLiquidGlassMorphMenu(
+    Ios26LiquidGlassAlert(
         expanded = true,
-        onDismissRequest = onDismiss,
-        anchor = null,
-        targetCornerRadiusDp = 26.dp
-    ) {
-        val isDark = LocalAppColors.current.isDark
-        val primaryText = if (isDark) Color.White else Color(0xFF000000)
-        val secondaryText = if (isDark) Color(0xFFB4B4BC) else Color(0xFF6E6E73)
-
-        Column(
-            modifier = Modifier
-                .widthIn(min = 272.dp, max = 336.dp)
-                .padding(22.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = stringResource(R.string.settings_region_restricted),
-                color = primaryText,
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
+        title = stringResource(R.string.settings_region_restricted),
+        message = alert.message,
+        actions = listOf(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_ok),
+                role = Ios26AlertActionRole.DEFAULT,
+                onClick = onDismiss
             )
-            Spacer(Modifier.height(8.dp))
-            Text(
-                text = alert.message,
-                color = secondaryText,
-                fontSize = 14.sp,
-                lineHeight = 19.sp,
-                textAlign = TextAlign.Center
-            )
-            Spacer(Modifier.height(18.dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(44.dp)
-                    .clip(CircleShape)
-                    .background(IosBlue)
-                    .pressScale()
-                    .clickable(role = Role.Button) { onDismiss() },
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = stringResource(R.string.common_ok),
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-    }
+        ),
+        onDismissRequest = onDismiss
+    )
 }
 
 /* -------------------------------------------------------------------------- *

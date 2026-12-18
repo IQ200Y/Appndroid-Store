@@ -2134,7 +2134,7 @@ private class TodayMultiShelfDiskStore(private val storageDir: File) {
     }
 
     companion object {
-        private const val SCHEMA_VERSION = 4
+        private const val SCHEMA_VERSION = 5
         const val FRESH_TTL_MS = 4L * 60L * 60L * 1000L
         const val STALE_TTL_MS = 48L * 60L * 60L * 1000L
     }

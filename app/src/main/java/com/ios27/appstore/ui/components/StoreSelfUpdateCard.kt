@@ -296,11 +296,16 @@ fun StoreSelfUpdateCardHost(
         }
     }
 
-    val appIconBitmap = remember(context) {
-        runCatching {
-            context.packageManager.getApplicationIcon(context.packageName).toBitmap(128, 128).asImageBitmap()
-        }.getOrNull()
-    }
+    val appIconBitmap = androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(
+        initialValue = null,
+        key1 = context
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                context.packageManager.getApplicationIcon(context.packageName).toBitmap(128, 128).asImageBitmap()
+            }.getOrNull()
+        }
+    }.value
     val formattedNotes = remember(release.releaseNotes) {
         formatGitHubReleaseNotes(release.releaseNotes)
     }

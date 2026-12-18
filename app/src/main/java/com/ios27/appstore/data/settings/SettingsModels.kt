@@ -223,6 +223,8 @@ data class AppSettingsState(
     val showGoToPlayButton: Boolean = true,
     val showAppMirrorSelector: Boolean = true,
     val showVersionsButton: Boolean = true,
+    val showGitHubQuickButton: Boolean = false,
+    val enableArchivedApps: Boolean = true,
     val downloadNotificationsEnabled: Boolean = true,
     val recommendationNotificationsEnabled: Boolean = true,
     val updateNotificationsEnabled: Boolean = true,

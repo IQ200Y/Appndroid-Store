@@ -162,6 +162,37 @@ class ApkDownloadRepository private constructor() {
             )
         }
 
+        // Source-locked Archived / Delisted Apps direct mirror resolution (Uptodown / clean Aptoide).
+        if (com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(app.source)) {
+            val cachedMeta = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(pkg)
+            val enrichedApp = if (app.apkUrl.isNullOrBlank()) {
+                runCatching {
+                    com.ios27.appstore.data.remote.archive.ArchiveAppsClient.fetchFullArchiveDetails(app)
+                }.getOrNull()
+            } else {
+                null
+            }
+            val candidateUrl = app.apkUrl?.takeIf { it.isNotBlank() }
+                ?: enrichedApp?.apkUrl?.takeIf { it.isNotBlank() }
+                ?: cachedMeta?.fallbackApkUrl?.takeIf { it.isNotBlank() }
+            if (!candidateUrl.isNullOrBlank()) {
+                val directUrl = normalizeUrl(candidateUrl)
+                return@withContext ResolvedDownload.DirectApk(
+                    url = directUrl,
+                    fileName = app.apkName.ifBlank { "$pkg.apk" },
+                    extraUrls = emptyList(),
+                    sourcePlatform = app.source,
+                    displayName = app.name.ifBlank { cachedMeta?.mirrorName ?: "Archive" }
+                )
+            }
+            // Fallback to existing Uptodown / Aptoide resolvers when direct URL wasn't cached.
+            resolveUptodown(app, failures, config)?.let { return@withContext it }
+            resolveAptoide(pkg, failures, config)?.let { return@withContext it }
+            return@withContext ResolvedDownload.Unavailable(
+                "Download failed: archive mirror returned no APK"
+            )
+        }
+
         if (forcedSource != null) {
             logD(TAG, "resolve() strict forcedSource=$forcedSource pkg=$pkg")
             return@withContext resolveStrictMirror(app, forcedSource, failures, config)

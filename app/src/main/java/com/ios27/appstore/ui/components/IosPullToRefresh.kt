@@ -82,14 +82,15 @@ fun IosRadialActivitySpinner(
         }
     }
 
-    val showSpinner by remember(isRefreshing) {
-        derivedStateOf { isRefreshing || pullFraction() > 0.04f }
+    val isTabActive = LocalTabActive.current
+    val showSpinner by remember(isRefreshing, isTabActive) {
+        derivedStateOf { isTabActive && (isRefreshing || pullFraction() > 0.04f) }
     }
     if (!showSpinner) return
 
     var stepIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(isRefreshing) {
-        if (!isRefreshing) {
+    LaunchedEffect(isRefreshing, isTabActive) {
+        if (!isRefreshing || !isTabActive) {
             stepIndex = 0
             return@LaunchedEffect
         }

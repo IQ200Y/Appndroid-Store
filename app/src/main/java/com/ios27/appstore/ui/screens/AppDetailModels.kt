@@ -160,5 +160,7 @@ data class AppDetailUiState(
     val moreByDeveloper: List<AppInfo> = emptyList(),
     val youMightAlsoLike: List<AppInfo> = emptyList(),
     val youMightAlsoLikeFeedKey: String? = null,
-    val paidOwnershipState: PaidOwnershipState = PaidOwnershipState.FREE
+    val paidOwnershipState: PaidOwnershipState = PaidOwnershipState.FREE,
+    val isArchivedSource: Boolean = false,
+    val isArchivedDelisted: Boolean = false
 )

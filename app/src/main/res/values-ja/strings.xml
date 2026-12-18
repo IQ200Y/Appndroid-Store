@@ -1167,4 +1167,105 @@
     <string name="updates_installed_from_versions">バージョン履歴からインストール済み</string>
     <string name="updates_warning_confirmed_modded">改変されたアプリ — 更新に失敗するか置き換わる可能性があります</string>
     <string name="updates_warning_sideloaded_maybe_modded">サイドロード / 改変済み — 更新で置き換わる可能性があります</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">セットアップを完了</string>
+    <string name="permissions_first_launch_subtitle">ダウンロード、アップデート、アプリのインストールをスムーズに行うために権限を許可してください。</string>
+    <string name="permissions_notifications_title">通知</string>
+    <string name="permissions_notifications_subtitle">ダウンロード状況やアプリのアップデート通知</string>
+    <string name="permissions_install_unknown_title">不明なアプリのインストール</string>
+    <string name="permissions_install_unknown_subtitle">ストアからアプリをインストール・更新するために必要です</string>
+    <string name="permissions_action_allow">許可</string>
+    <string name="permissions_status_allowed">許可済み</string>
+    <string name="permissions_action_not_now">今はしない</string>
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">詳細設定</string>
+    <string name="settings_advanced_subtitle">上級ユーザー向け</string>
+    <string name="settings_advanced_sources">詳細ソース</string>
+    <string name="settings_advanced_sources_subtitle">F-DroidリポジトリとGitHub Releases</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">GitHubクイックボタン</string>
+    <string name="settings_github_quick_button_sub_active">インストール済みアプリの横にGitHubボタンを表示</string>
+    <string name="settings_github_quick_button_sub_empty">先にGitHubリポジトリを追加してください</string>
+    <string name="github_apps_sheet_title">GitHubアプリ</string>
+    <string name="github_apps_not_installed">未インストール</string>
+    <string name="github_apps_empty_title">追跡中のGitHubアプリはありません</string>
+    <string name="github_apps_empty_subtitle">詳細設定からGitHubリポジトリを追加すると、ここからリリースを管理・インストールできます。</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">サポートとフィードバック</string>
+    <string name="credits_email_support">メールサポート</string>
+    <string name="credits_github_issues">GitHub Issues</string>
+    <string name="support_composer_title">サポートに問い合わせ</string>
+    <string name="support_field_from">差出人:</string>
+    <string name="support_field_to">宛先:</string>
+    <string name="support_type_bug">バグ報告</string>
+    <string name="support_type_suggestion">機能提案</string>
+    <string name="support_message_placeholder">問題の詳細や提案を入力してください…</string>
+    <string name="support_attachments_title">写真 / 動画（任意）</string>
+    <string name="support_attach_media_button">写真または動画を添付</string>
+    <string name="support_attachments_optional_hint">任意 — スクリーンショットや録画を最大5件まで添付できます。</string>
+    <string name="support_attachment_item_fmt">メディア #%1$d</string>
+    <string name="support_diagnostics_note">アプリバージョン、端末情報、ストアアカウントは自動で添付されます。複数のGmailアカウントがある場合はGmail内で差出人を切り替えられます。</string>
+    <string name="support_send_gmail">Gmailで続ける</string>
+    <string name="support_email_chooser_title">メールを送信</string>
+    <string name="support_email_copied_fallback">メールアプリが見つかりません。%1$s をクリップボードにコピーしました。</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">開発者からのメッセージ</string>
+    <string name="dev_message_title">開発者からのメッセージ</string>
+    <string name="dev_message_intro">こんにちは、このストアはイラクで心を込めて開発されました、ダウンロードして使ってくださっている皆さま、本当にありがとうございます、私にとって大きな励みになっています、このストアは、本当に便利な機能を備え、既存のどのアプリストアの代わりにもなるメインストアを目指して作られました、もし期待に応えられていないと感じる点があれば、ぜひメールでお知らせください、すべてのユーザーに満足していただくことが私の一番の願いです。</string>
+    <string name="dev_message_support_header">応援していただける場合、このストアを使ってくださるだけで十分ですが、次の方法でもご支援いただけます：</string>
+    <string name="dev_message_point_1">私のTelegramチャンネルでスターを送る、はい、私の国では他に利用できる支援方法がないため、これが唯一の金銭的な支援方法になります。</string>
+    <string name="dev_message_point_2">GitHubでプロジェクトにスターを付ける。</string>
+    <string name="dev_message_point_3">他の人にシェアしたり、不具合の報告や機能の提案をしていただくこと、それだけでもストアへの関心が伝わり、私には十分すぎるほど嬉しいです。</string>
+    <string name="dev_message_closing">ご利用いただいている皆さまに改めて感謝します、これからも素晴らしいアップデートや新しいプロジェクトをたくさんお届けしますので、ぜひご期待ください。</string>
+    <string name="cta_coming_soon">近日公開</string>
+    <string name="cta_try">試す</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">まだダウンロードできません</string>
+    <string name="availability_sheet_message">このアプリは現在ダウンロードできません。事前登録中、未公開、またはお住まいの地域で制限されている可能性があります。</string>
+    <string name="availability_notify_action">公開時に通知する</string>
+    <string name="availability_notifying_active">通知オン</string>
+    <string name="availability_remove_watch">監視を解除</string>
+    <string name="availability_open_play">Google Play で開く</string>
+    <string name="settings_availability_alerts_title">アプリ公開通知</string>
+    <string name="settings_availability_alerts_subtitle_empty">未公開アプリを監視する</string>
+    <string name="settings_availability_alerts_subtitle_watching">%1$d 件を監視中</string>
+    <string name="settings_availability_alerts_subtitle_available">%1$d 件が公開済み</string>
+    <string name="availability_screen_title">アプリ公開通知</string>
+    <string name="availability_check_now">今すぐ確認</string>
+    <string name="availability_checking">確認中…</string>
+    <string name="availability_bg_toggle_title">バックグラウンド確認</string>
+    <string name="availability_bg_toggle_subtitle">監視中のアプリを定期的に確認し、公開時に通知します</string>
+    <string name="availability_status_waiting">待機中</string>
+    <string name="availability_status_available">ダウンロード可能</string>
+    <string name="availability_last_checked">最終確認: %1$s</string>
+    <string name="availability_not_checked_yet">未確認</string>
+    <string name="availability_empty_title">監視中のアプリはありません</string>
+    <string name="availability_empty_body">まだダウンロードできないアプリで「公開時に通知する」をタップすると、ここで状態を確認でき、公開時に通知が届きます。</string>
+    <string name="availability_notif_perm_banner">通知がオフになっています。監視中のアプリが公開されたときに受け取るには通知を有効にしてください。</string>
+    <string name="availability_notif_perm_enable">有効にする</string>
+    <string name="availability_notif_channel_name">アプリ公開通知</string>
+    <string name="availability_notif_title">%1$s が利用可能になりました</string>
+    <string name="availability_notif_body">タップして Appndroid Store で開き、ダウンロードできます。</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">アーカイブ・地域限定アプリ</string>
+    <string name="archive_beta_badge">Beta（不安定）</string>
+    <string name="settings_archived_apps_subtitle">配信終了アプリ、他地域限定版、外部ベータ版を検索できるフィルターを表示</string>
+    <string name="search_chip_relevant">関連度順</string>
+    <string name="search_chip_archive">アーカイブ・地域限定</string>
+    <string name="search_archive_hint">配信終了アプリ、海外版、Google Play 外のアプリを検索</string>
+    <string name="archive_badge_delisted">アーカイブ • Google Play 配信終了</string>
+    <string name="archive_badge_mirror">アーカイブミラー</string>
+    <string name="archive_warning_title">アーカイブ・地域限定アプリの注意</string>
+    <string name="archive_warning_delisted_base">このアプリはお住まいの地域の Google Play では提供されておらず、外部ミラー（%1$s）から取得されます。配信終了、地域限定、またはベータ版のため、端末で正常に動作しない場合があります。</string>
+    <string name="archive_warning_64bit_only">• お使いの端末は 64 ビット専用です。古い 32 ビットアプリはインストールできません。</string>
+    <string name="archive_warning_android14_auto_bypass">• Android 14+ の古いアプリ制限は Shizuku/Root 経由で自動的に回避されます。</string>
+    <string name="archive_warning_android14_standard">• Android 14+ では標準インストーラーで非常に古いアプリがブロックされます。失敗する場合は設定から Shizuku または Root に切り替えてください。</string>
+    <string name="archive_warning_download">このままダウンロード</string>
+    <string name="archive_warning_cancel">キャンセル</string>
+    <string name="archive_note_pill">注意</string>
+    <string name="archive_note_dialog_title">アーカイブアプリの注意</string>
+    <string name="archive_note_dialog_body">このアプリまたはゲームはアーカイブされており、Google Play から完全に削除されています（%1$s）。古いため、現在の端末では不具合が起きるか、まったく動作しない場合があります。</string>
+    <string name="archive_note_ok">OK</string>
+    <string name="developer_archived_section_title">アーカイブされたアプリ</string>
 </resources>

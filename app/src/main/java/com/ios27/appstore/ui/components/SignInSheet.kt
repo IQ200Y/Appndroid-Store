@@ -587,6 +587,9 @@ fun SignInSheet(
             }
 
             // Draggable top grabber + Liquid Glass Close button
+            val headerScrolled by remember(scrollState) {
+                androidx.compose.runtime.derivedStateOf { scrollState.value > 8 }
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -595,7 +598,7 @@ fun SignInSheet(
                         Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.00f to canvasBackground.copy(alpha = 0.96f),
-                                0.72f to canvasBackground.copy(alpha = if (scrollState.value > 8) 0.86f else 0.45f),
+                                0.72f to canvasBackground.copy(alpha = if (headerScrolled) 0.86f else 0.45f),
                                 1.00f to Color.Transparent
                             )
                         )

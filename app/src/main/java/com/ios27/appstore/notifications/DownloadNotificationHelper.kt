@@ -144,7 +144,7 @@ class DownloadNotificationThrottler(
 object DownloadNotificationHelper {
     const val FALLBACK_FOREGROUND_NOTIFICATION_ID = 27_000
     const val MULTI_DOWNLOAD_NOTIFICATION_ID = 27_099
-    private const val MAX_ICON_CACHE_ENTRIES = 24
+    private const val MAX_ICON_CACHE_ENTRIES = 48
     private const val ICON_BITMAP_SIZE_PX = 192
     private const val KB_BYTES = 1024L
     private const val MB_BYTES = 1024L * 1024L
@@ -291,16 +291,18 @@ object DownloadNotificationHelper {
         val key = iconCacheKey(packageName, iconUrl)
         val cleanUrl = iconUrl?.trim()?.takeIf { it.isNotBlank() }
 
-        val bitmap = if (cleanUrl != null) {
-            fetchViaCoil(appContext, cleanUrl)
-                ?: rawPlayImageUrl(cleanUrl).takeIf { it != cleanUrl }?.let { fetchViaCoil(appContext, it) }
-                ?: fetchViaOkHttp(cleanUrl)
-                ?: loadFromPackageManager(appContext, packageName)
-        } else {
-            loadFromPackageManager(appContext, packageName)
-        }
+        // Check local PackageManager FIRST (0ms, zero network dependency for already-installed apps & updates),
+        // then Coil (allowHardware(false)) + raw URL + OkHttp fallback for brand-new uninstalled apps.
+        val bitmap = loadFromPackageManager(appContext, packageName)
+            ?: if (cleanUrl != null) {
+                fetchViaCoil(appContext, cleanUrl)
+                    ?: rawPlayImageUrl(cleanUrl).takeIf { it != cleanUrl }?.let { fetchViaCoil(appContext, it) }
+                    ?: fetchViaOkHttp(cleanUrl)
+            } else {
+                null
+            }
 
-        if (bitmap != null && !bitmap.isRecycled) {
+        if (bitmap != null && !bitmap.isRecycled && bitmap.config != Bitmap.Config.HARDWARE) {
             iconBitmapCache.put(key, bitmap)
             iconBitmapCache.put(packageName, bitmap)
         }
@@ -645,15 +647,23 @@ object DownloadNotificationHelper {
             return
         }
         NotificationChannels.ensureCreated(context)
+        val appContext = context.applicationContext
         val notifId = completionNotificationId(pkg)
-        val cachedIcon = cachedIconBitmap(pkg, app.iconUrl)
-        notifyDirect(context, notifId, buildCompletionNotification(context, app, cachedIcon))
-        if (cachedIcon == null) {
-            ensureIconLoadedAsync(context, pkg, app.iconUrl) { loadedBitmap ->
+        // Because the APK just finished installing, PackageManager is guaranteed to have the
+        // exact local app icon (0ms, zero network dependency — fixes Google apps & batch updates).
+        val immediateIcon = cachedIconBitmap(pkg, app.iconUrl)
+            ?: loadFromPackageManager(appContext, pkg)?.also { bmp ->
+                iconBitmapCache.put(iconCacheKey(pkg, app.iconUrl), bmp)
+                iconBitmapCache.put(pkg, bmp)
+            }
+        notifyDirect(appContext, notifId, buildCompletionNotification(appContext, app, immediateIcon, alertOnce = false))
+        if (immediateIcon == null) {
+            iconScope.launch {
+                val resolved = resolveNotificationAppIcon(appContext, pkg, app.iconUrl) ?: return@launch
                 if (SettingsRepository.settings.value.downloadNotificationsEnabled &&
-                    NotificationPermissionHelper.isPermissionGranted(context)
+                    NotificationPermissionHelper.isPermissionGranted(appContext)
                 ) {
-                    notifyDirect(context, notifId, buildCompletionNotification(context, app, loadedBitmap))
+                    notifyDirect(appContext, notifId, buildCompletionNotification(appContext, app, resolved, alertOnce = true))
                 }
             }
         }
@@ -666,39 +676,69 @@ object DownloadNotificationHelper {
     fun showPendingUserActionNotification(
         context: Context,
         packageName: String,
-        confirmationIntent: Intent
+        confirmationIntent: Intent,
+        apkPath: String? = null
     ) {
         if (packageName.isBlank()) return
-        AppDownloadForegroundService.stopForPendingConfirmation(context, packageName)
-        cancelActiveDownloadNotification(context, packageName)
-        if (!NotificationPermissionHelper.isPermissionGranted(context)) return
+        val appContext = context.applicationContext
+        AppDownloadForegroundService.stopForPendingConfirmation(appContext, packageName)
+        cancelActiveDownloadNotification(appContext, packageName)
+        if (!NotificationPermissionHelper.isPermissionGranted(appContext)) return
 
-        NotificationChannels.ensureCreated(context)
+        NotificationChannels.ensureCreated(appContext)
         val app = InstallManager.appMetadataFor(packageName)
-        val appName = resolveAppDisplayName(context, packageName, app)
+        val iconUrl = app?.iconUrl
+        val appName = resolveAppDisplayName(appContext, packageName, app)
         val notifId = completionNotificationId(packageName)
         val pendingConfirm = PendingIntent.getActivity(
-            context.applicationContext,
+            appContext,
             notifId,
             confirmationIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val locCtx = AppLanguageManager.createLocalizedContext(context)
-        val notification = buildBaseNotification(
-            context = context,
-            channelId = NotificationChannels.CHANNEL_DOWNLOADS_COMPLETE,
-            smallIconRes = R.drawable.ic_stat_android_head,
-            title = appName,
-            body = locCtx.getString(R.string.notif_tap_confirm_install),
-            largeIcon = cachedIconBitmap(packageName, app?.iconUrl),
-            ongoing = false,
-            autoCancel = true,
-            silent = false,
-            contentIntent = pendingConfirm
-        )
-            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-            .build()
-        notifyDirect(context, notifId, notification)
+        val locCtx = AppLanguageManager.createLocalizedContext(appContext)
+        val bodyText = locCtx.getString(R.string.notif_tap_confirm_install)
+
+        // Immediate synchronous icon: in-memory cache -> Tier 2 installed PackageManager -> Tier 3 APK archive
+        val immediateIcon = cachedIconBitmap(packageName, iconUrl)
+            ?: loadFromPackageManager(appContext, packageName)?.also { bmp ->
+                iconBitmapCache.put(iconCacheKey(packageName, iconUrl), bmp)
+            }
+            ?: loadFromApkArchive(appContext, apkPath)?.also { bmp ->
+                iconBitmapCache.put(iconCacheKey(packageName, iconUrl), bmp)
+            }
+
+        fun buildConfirmNotification(icon: Bitmap?, alertOnce: Boolean): Notification =
+            buildBaseNotification(
+                context = appContext,
+                channelId = NotificationChannels.CHANNEL_DOWNLOADS_COMPLETE,
+                smallIconRes = R.drawable.ic_stat_android_head,
+                title = appName,
+                body = bodyText,
+                largeIcon = icon,
+                ongoing = false,
+                autoCancel = true,
+                silent = false,
+                contentIntent = pendingConfirm
+            )
+                .setOnlyAlertOnce(alertOnce)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .build()
+
+        notifyDirect(appContext, notifId, buildConfirmNotification(immediateIcon, alertOnce = false))
+
+        // If no local icon was available yet, resolve asynchronously via 3-tier resolver and silently update
+        if (immediateIcon == null) {
+            iconScope.launch {
+                val resolved = resolveNotificationAppIcon(
+                    context = appContext,
+                    packageName = packageName,
+                    iconUrl = iconUrl,
+                    apkPath = apkPath
+                ) ?: return@launch
+                notifyDirect(appContext, notifId, buildConfirmNotification(resolved, alertOnce = true))
+            }
+        }
     }
 
     /** Cancels any active or paused progress notification for [packageName]. */
@@ -828,7 +868,8 @@ object DownloadNotificationHelper {
     private fun buildCompletionNotification(
         context: Context,
         app: AppInfo,
-        largeIcon: Bitmap?
+        largeIcon: Bitmap?,
+        alertOnce: Boolean = false
     ): Notification {
         val pkg = app.packageName
         val appContext = context.applicationContext
@@ -858,6 +899,7 @@ object DownloadNotificationHelper {
             silent = false,
             contentIntent = launchPendingIntent
         )
+            .setOnlyAlertOnce(alertOnce)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .build()
     }
@@ -887,6 +929,47 @@ object DownloadNotificationHelper {
     private fun iconCacheKey(packageName: String, iconUrl: String?): String =
         if (iconUrl.isNullOrBlank()) packageName else "$packageName|${iconUrl.trim()}"
 
+    /**
+     * 3-tier notification icon resolver strictly returning a software `ARGB_8888` bitmap
+     * capped to `192 x 192` px (never `HARDWARE`, never oversized):
+     * 1. Coil (memory/disk/network, `allowHardware(false)`, 3s timeout) + OkHttp fallback
+     * 2. Installed app icon via `PackageManager.getApplicationIcon`
+     * 3. Local downloaded APK archive icon via `PackageManager.getPackageArchiveInfo`
+     */
+    suspend fun resolveNotificationAppIcon(
+        context: Context,
+        packageName: String?,
+        iconUrl: String?,
+        apkPath: String? = null
+    ): Bitmap? = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val appCtx = context.applicationContext
+        val pkg = packageName?.trim().orEmpty()
+        val cacheKey = if (pkg.isNotEmpty()) iconCacheKey(pkg, iconUrl) else null
+        if (cacheKey != null) {
+            iconBitmapCache.get(cacheKey)?.takeIf { !it.isRecycled && it.config != Bitmap.Config.HARDWARE }?.let {
+                return@withContext it
+            }
+        }
+        val cleanUrl = iconUrl?.trim().orEmpty()
+        val resolved = (if (pkg.isNotEmpty()) loadFromPackageManager(appCtx, pkg) else null)
+            ?: (if (cleanUrl.isNotEmpty()) {
+                kotlinx.coroutines.withTimeoutOrNull(3_000L) {
+                    fetchViaCoil(appCtx, cleanUrl)
+                        ?: rawPlayImageUrl(cleanUrl).takeIf { it != cleanUrl }?.let { fetchViaCoil(appCtx, it) }
+                        ?: fetchViaOkHttp(cleanUrl)
+                }
+            } else {
+                null
+            })
+            ?: loadFromApkArchive(appCtx, apkPath)
+
+        if (resolved != null && !resolved.isRecycled && resolved.config != Bitmap.Config.HARDWARE) {
+            if (cacheKey != null) iconBitmapCache.put(cacheKey, resolved)
+            if (pkg.isNotEmpty()) iconBitmapCache.put(pkg, resolved)
+        }
+        resolved
+    }
+
     private suspend fun fetchViaCoil(context: Context, url: String): Bitmap? = runCatching {
         val request = ImageRequest.Builder(context)
             .data(url)
@@ -902,29 +985,68 @@ object DownloadNotificationHelper {
         NetworkModule.okHttpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return@use null
             val bytes = resp.body.bytes()
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return@use null
+            toSafeNotificationBitmap(decoded)
         }
     }.getOrNull()
 
     private fun loadFromPackageManager(context: Context, packageName: String): Bitmap? = runCatching {
-        val drawable = context.packageManager.getApplicationIcon(packageName)
+        val drawable = context.applicationContext.packageManager.getApplicationIcon(packageName)
         drawableToBitmap(drawable)
     }.getOrNull()
 
-    private fun drawableToBitmap(drawable: Drawable): Bitmap? {
+    private fun loadFromApkArchive(context: Context, apkPath: String?): Bitmap? {
+        val path = apkPath?.trim().orEmpty()
+        if (path.isEmpty()) return null
+        val file = java.io.File(path)
+        if (!file.exists() || !file.isFile) return null
+        return runCatching {
+            val pm = context.applicationContext.packageManager
+            val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageArchiveInfo(path, PackageManager.PackageInfoFlags.of(0L))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(path, 0)
+            } ?: return@runCatching null
+            val appInfo = pkgInfo.applicationInfo ?: return@runCatching null
+            appInfo.sourceDir = path
+            appInfo.publicSourceDir = path
+            val drawable = appInfo.loadIcon(pm) ?: return@runCatching null
+            drawableToBitmap(drawable)
+        }.getOrNull()
+    }
+
+    private fun toSafeNotificationBitmap(source: Bitmap): Bitmap? = runCatching {
+        if (source.isRecycled) return@runCatching null
+        val soft = if (source.config == Bitmap.Config.HARDWARE || source.config != Bitmap.Config.ARGB_8888) {
+            source.copy(Bitmap.Config.ARGB_8888, false) ?: return@runCatching null
+        } else {
+            source
+        }
+        if (soft.width <= ICON_BITMAP_SIZE_PX && soft.height <= ICON_BITMAP_SIZE_PX) {
+            soft
+        } else {
+            Bitmap.createScaledBitmap(soft, ICON_BITMAP_SIZE_PX, ICON_BITMAP_SIZE_PX, true)
+        }
+    }.getOrNull()
+
+    private fun drawableToBitmap(drawable: Drawable, sizePx: Int = ICON_BITMAP_SIZE_PX): Bitmap? {
         if (drawable is BitmapDrawable) {
             val bmp = drawable.bitmap
-            if (bmp != null && !bmp.isRecycled && bmp.config != Bitmap.Config.HARDWARE) {
-                return bmp
+            if (bmp != null && !bmp.isRecycled) {
+                return toSafeNotificationBitmap(bmp)
             }
         }
         return runCatching {
-            val width = drawable.intrinsicWidth.takeIf { it in 16..512 } ?: ICON_BITMAP_SIZE_PX
-            val height = drawable.intrinsicHeight.takeIf { it in 16..512 } ?: ICON_BITMAP_SIZE_PX
-            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            val safeDrawable = drawable.constantState?.newDrawable()?.mutate() ?: drawable
+            val bitmap = Bitmap.createBitmap(
+                sizePx,
+                sizePx,
+                Bitmap.Config.ARGB_8888
+            )
             val canvas = Canvas(bitmap)
-            drawable.setBounds(0, 0, width, height)
-            drawable.draw(canvas)
+            safeDrawable.setBounds(0, 0, sizePx, sizePx)
+            safeDrawable.draw(canvas)
             bitmap
         }.getOrNull()
     }

@@ -44,7 +44,8 @@ class InstallResultReceiver : BroadcastReceiver() {
                     DownloadNotificationHelper.showPendingUserActionNotification(
                         context = context,
                         packageName = packageName,
-                        confirmationIntent = confirmation
+                        confirmationIntent = confirmation,
+                        apkPath = intent.getStringExtra(EXTRA_APK_PATH)
                     )
                     return
                 }
@@ -91,5 +92,6 @@ class InstallResultReceiver : BroadcastReceiver() {
         const val EXTRA_PACKAGE_NAME = "com.ios27.appstore.installer.root.EXTRA_PACKAGE_NAME"
         const val EXTRA_REQUEST_CODE = "com.ios27.appstore.installer.root.EXTRA_REQUEST_CODE"
         const val EXTRA_IS_UNINSTALL = "com.ios27.appstore.installer.root.EXTRA_IS_UNINSTALL"
+        const val EXTRA_APK_PATH = "com.ios27.appstore.installer.root.EXTRA_APK_PATH"
     }
 }

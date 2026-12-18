@@ -53,9 +53,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -318,6 +320,7 @@ fun AppDetailScreen(
     val selectedMirrorOverride by viewModel.selectedMirrorOverride.collectAsState()
     val mirrorProbes by viewModel.mirrorProbes.collectAsState()
     val isProbingMirrors by viewModel.isProbingMirrors.collectAsState()
+    var showArchiveWarningPopup by remember(packageName) { mutableStateOf(false) }
 
     val visibleScreenshots = remember(uiState.screenshots, failedScreenshotUrls) {
         uiState.screenshots
@@ -543,6 +546,20 @@ fun AppDetailScreen(
                                             context = context,
                                             packageName = packageName,
                                             appTitle = uiState.title.ifBlank { uiState.appInfo.name }
+                                        )
+                                    },
+                                    showArchiveWarningPopup = showArchiveWarningPopup,
+                                    onRequestArchiveDownload = {
+                                        showArchiveWarningPopup = true
+                                    },
+                                    onDismissArchiveWarning = {
+                                        showArchiveWarningPopup = false
+                                    },
+                                    onConfirmArchiveDownload = {
+                                        showArchiveWarningPopup = false
+                                        com.ios27.appstore.installer.root.InstallerEngine.startDownload(
+                                            uiState.appInfo,
+                                            forcedSource = selectedMirrorOverride
                                         )
                                     }
                                 )
@@ -1232,7 +1249,11 @@ private fun DetailHeroHeader(
     onRefreshMirrorProbes: () -> Unit,
     onDismissMirrorPicker: () -> Unit,
     onOpenPlayStore: () -> Unit,
-    onShare: () -> Unit
+    onShare: () -> Unit,
+    showArchiveWarningPopup: Boolean = false,
+    onRequestArchiveDownload: () -> Unit = {},
+    onDismissArchiveWarning: () -> Unit = {},
+    onConfirmArchiveDownload: () -> Unit = {}
 ) {
     val isTablet = LocalAppWindowLayout.current.isTablet
     val hPad = detailHorizontalPadding()
@@ -1322,15 +1343,174 @@ private fun DetailHeroHeader(
                 ) {
                     Row(
                         modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(modifier = Modifier.sharedAppElement(SharedKeys.appGet(packageName))) {
-                            IosAppActionButton(
-                                app = uiState.appInfo,
-                                variant = IosActionButtonVariant.PRIMARY_BLUE,
-                                forcedMirror = selectedMirrorOverride,
-                                enableMicroDrag = true
-                            )
+                        val activeArchiveTransfer by remember(packageName) {
+                            com.ios27.appstore.installer.root.InstallerEngine.observePackageTransfer(packageName)
+                        }.collectAsState(initial = null)
+                        val interceptArchiveGet = uiState.isArchivedSource &&
+                            !uiState.appInfo.isInstalled &&
+                            (activeArchiveTransfer == null ||
+                                activeArchiveTransfer?.phase == com.ios27.appstore.installer.root.InstallPhase.IDLE ||
+                                activeArchiveTransfer?.phase == com.ios27.appstore.installer.root.InstallPhase.FAILED ||
+                                activeArchiveTransfer?.phase == com.ios27.appstore.installer.root.InstallPhase.CANCELLED)
+
+                        val archiveGetAnchor = rememberIosMorphMenuAnchor()
+                        Box(
+                            modifier = Modifier
+                                .sharedAppElement(SharedKeys.appGet(packageName))
+                                .morphMenuAnchor(archiveGetAnchor)
+                        ) {
+                            if (interceptArchiveGet) {
+                                Box(
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFF007AFF))
+                                        .clickable(role = Role.Button, onClick = onRequestArchiveDownload)
+                                        .padding(horizontal = 22.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.action_get),
+                                        color = Color.White,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            } else {
+                                IosAppActionButton(
+                                    app = uiState.appInfo,
+                                    variant = IosActionButtonVariant.PRIMARY_BLUE,
+                                    forcedMirror = selectedMirrorOverride,
+                                    enableMicroDrag = true
+                                )
+                            }
+
+                            // Anchored Mirror-style Liquid Glass morph popover for Archived GET notice.
+                            if (uiState.isArchivedSource) {
+                                val isDarkPopup = LocalAppColors.current.isDark
+                                val popupPrimaryText = if (isDarkPopup) Color.White else Color(0xFF000000)
+                                val popupSecondaryText = if (isDarkPopup) Color(0xFFB4B4BC) else Color(0xFF6E6E73)
+                                val popupHairline = if (isDarkPopup) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                                val archiveMeta = remember(packageName, showArchiveWarningPopup) {
+                                    com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(packageName)
+                                }
+                                val installerStatus by com.ios27.appstore.installer.root.InstallerEngine.status.collectAsState()
+                                val mirrorLabel = archiveMeta?.mirrorName
+                                    ?: if (uiState.appInfo.source.contains("uptodown", ignoreCase = true)) "Uptodown" else "Aptoide"
+                                val warningBase = stringResource(R.string.archive_warning_delisted_base, mirrorLabel)
+                                val warning64Bit = if (Build.SUPPORTED_32_BIT_ABIS.isEmpty() &&
+                                    (archiveMeta?.supportedAbis.isNullOrEmpty() ||
+                                        archiveMeta.supportedAbis.none { it.contains("64") })
+                                ) {
+                                    stringResource(R.string.archive_warning_64bit_only)
+                                } else {
+                                    null
+                                }
+                                val isLegacyTarget = Build.VERSION.SDK_INT >= 34 &&
+                                    (archiveMeta?.targetSdk == null || archiveMeta.targetSdk < 23)
+                                val isPrivilegedInstaller = installerStatus.activeBackend ==
+                                    com.ios27.appstore.installer.root.ResolvedBackend.ROOT ||
+                                    installerStatus.activeBackend ==
+                                    com.ios27.appstore.installer.root.ResolvedBackend.SHIZUKU
+                                val warningAndroid14 = if (isLegacyTarget) {
+                                    if (isPrivilegedInstaller) {
+                                        stringResource(R.string.archive_warning_android14_auto_bypass)
+                                    } else {
+                                        stringResource(R.string.archive_warning_android14_standard)
+                                    }
+                                } else {
+                                    null
+                                }
+                                val warningBody = listOfNotNull(warningBase, warning64Bit, warningAndroid14)
+                                    .joinToString("\n\n")
+
+                                IosLiquidGlassMorphMenu(
+                                    expanded = showArchiveWarningPopup,
+                                    onDismissRequest = onDismissArchiveWarning,
+                                    anchor = archiveGetAnchor,
+                                    anchorCornerRadiusDp = 16.dp,
+                                    targetCornerRadiusDp = 22.dp,
+                                    horizontalAlignment = MorphMenuAlignment.Start
+                                ) { maxHeightDp ->
+                                    val cappedMaxHeight = minOf((maxHeightDp - 4.dp).coerceAtLeast(180.dp), 360.dp)
+                                    Column(
+                                        modifier = Modifier
+                                            .width(296.dp)
+                                            .heightIn(max = cappedMaxHeight)
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .weight(1f, fill = false)
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.archive_warning_title),
+                                                color = popupPrimaryText,
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 2
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = warningBody,
+                                                color = popupSecondaryText,
+                                                fontSize = 13.sp,
+                                                lineHeight = 18.sp
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .background(popupHairline)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(role = Role.Button, onClick = onConfirmArchiveDownload)
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.archive_warning_download),
+                                                color = Color(0xFF0A84FF),
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.5.dp)
+                                                .background(popupHairline)
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(role = Role.Button, onClick = onDismissArchiveWarning)
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            contentAlignment = Alignment.CenterStart
+                                        ) {
+                                            Text(
+                                                text = stringResource(R.string.archive_warning_cancel),
+                                                color = popupSecondaryText,
+                                                fontSize = 15.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                         if (uiState.hasInAppPurchases) {
                             Spacer(Modifier.width(8.dp))
@@ -1674,15 +1854,23 @@ private fun DetailHeroHeader(
                     }
                 }
                 if (showGoToPlayButton) {
+                    val isPlayUnavailable = uiState.isArchivedSource && uiState.isArchivedDelisted
                     Row(
                         modifier = Modifier
                             .height(28.dp)
+                            .graphicsLayer { alpha = if (isPlayUnavailable) 0.36f else 1f }
                             .clip(CircleShape)
                             .background(pillBg)
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = stringResource(R.string.detail_open_on_google_play_cd),
-                                onClick = onOpenPlayStore
+                            .then(
+                                if (!isPlayUnavailable) {
+                                    Modifier.clickable(
+                                        role = Role.Button,
+                                        onClickLabel = stringResource(R.string.detail_open_on_google_play_cd),
+                                        onClick = onOpenPlayStore
+                                    )
+                                } else {
+                                    Modifier
+                                }
                             )
                             .padding(horizontal = 11.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2342,25 +2530,23 @@ private fun DetailPreviewGallerySection(
     val snapping = rememberSnapFlingBehavior(lazyListState = galleryState)
     val detectedRatios = remember(packageName) { mutableStateMapOf<String, Float>() }
     var userScrolledGallery by remember(packageName) { mutableStateOf(false) }
-    LaunchedEffect(galleryState.isScrollInProgress) {
-        if (galleryState.isScrollInProgress) {
-            userScrolledGallery = true
-        }
+    LaunchedEffect(galleryState) {
+        androidx.compose.runtime.snapshotFlow { galleryState.isScrollInProgress }
+            .collect { scrolling ->
+                if (scrolling) userScrolledGallery = true
+            }
     }
     val leadingKey = promoVideo?.videoUrl ?: screenshots.firstOrNull()?.url
-    LaunchedEffect(
-        leadingKey,
-        userScrolledGallery,
-        galleryState.firstVisibleItemIndex,
-        galleryState.firstVisibleItemScrollOffset,
-        galleryState.isScrollInProgress
-    ) {
-        if (!userScrolledGallery &&
-            !galleryState.isScrollInProgress &&
-            leadingKey != null &&
-            (galleryState.firstVisibleItemIndex != 0 || galleryState.firstVisibleItemScrollOffset != 0)
-        ) {
-            galleryState.scrollToItem(0)
+    LaunchedEffect(leadingKey, galleryState) {
+        if (leadingKey == null) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow {
+            !userScrolledGallery &&
+                !galleryState.isScrollInProgress &&
+                (galleryState.firstVisibleItemIndex != 0 || galleryState.firstVisibleItemScrollOffset != 0)
+        }.collect { shouldReset ->
+            if (shouldReset) {
+                galleryState.scrollToItem(0)
+            }
         }
     }
     var compatExpanded by remember(packageName) { mutableStateOf(false) }

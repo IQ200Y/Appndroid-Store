@@ -1167,4 +1167,105 @@
     <string name="updates_installed_from_versions">Sürümlerden yüklendi</string>
     <string name="updates_warning_confirmed_modded">Modlu uygulama — güncelleme başarısız olabilir veya yerini alabilir</string>
     <string name="updates_warning_sideloaded_maybe_modded">Harici / modlu — güncelleme yerini alabilir</string>
+
+    <!-- First-launch permissions prompt -->
+    <string name="permissions_first_launch_title">Kurulumu Tamamla</string>
+    <string name="permissions_first_launch_subtitle">İndirmelerin, güncellemelerin ve uygulama kurulumlarının sorunsuz çalışması için bu izinleri verin.</string>
+    <string name="permissions_notifications_title">Bildirimler</string>
+    <string name="permissions_notifications_subtitle">İndirme durumu ve uygulama güncelleme uyarıları</string>
+    <string name="permissions_install_unknown_title">Bilinmeyen Uygulamaları Yükle</string>
+    <string name="permissions_install_unknown_subtitle">Mağazadan uygulama yüklemek ve güncellemek için gereklidir</string>
+    <string name="permissions_action_allow">İzin Ver</string>
+    <string name="permissions_status_allowed">İzin Verildi</string>
+    <string name="permissions_action_not_now">Şimdi Değil</string>
+    <!-- Advanced Settings & Advanced Sources -->
+    <string name="settings_advanced">Gelişmiş Ayarlar</string>
+    <string name="settings_advanced_subtitle">İleri düzey kullanıcılar için</string>
+    <string name="settings_advanced_sources">Gelişmiş Kaynaklar</string>
+    <string name="settings_advanced_sources_subtitle">F-Droid depoları ve GitHub Sürümleri</string>
+    <!-- GitHub Quick Button & Sheet -->
+    <string name="settings_github_quick_button">GitHub Hızlı Düğmesi</string>
+    <string name="settings_github_quick_button_sub_active">Yüklü Uygulamaların yanında GitHub düğmesini göster</string>
+    <string name="settings_github_quick_button_sub_empty">Önce bir GitHub deposu ekleyin</string>
+    <string name="github_apps_sheet_title">GitHub Uygulamaları</string>
+    <string name="github_apps_not_installed">Yüklü değil</string>
+    <string name="github_apps_empty_title">Takip Edilen GitHub Uygulaması Yok</string>
+    <string name="github_apps_empty_subtitle">Sürümleri buradan takip etmek ve yüklemek için Gelişmiş Ayarlar\'dan bir GitHub deposu ekleyin.</string>
+    <!-- Support & Feedback -->
+    <string name="settings_support_feedback">Destek ve Geri Bildirim</string>
+    <string name="credits_email_support">E-posta Desteği</string>
+    <string name="credits_github_issues">GitHub Issues</string>
+    <string name="support_composer_title">Destekle İletişime Geç</string>
+    <string name="support_field_from">Kimden:</string>
+    <string name="support_field_to">Kime:</string>
+    <string name="support_type_bug">Hata Bildirimi</string>
+    <string name="support_type_suggestion">Öneri</string>
+    <string name="support_message_placeholder">Sorunu veya önerinizi açıklayın…</string>
+    <string name="support_attachments_title">Fotoğraf / Video (İsteğe Bağlı)</string>
+    <string name="support_attach_media_button">Fotoğraf veya Video Ekle</string>
+    <string name="support_attachments_optional_hint">İsteğe bağlı — en fazla 5 ekran görüntüsü veya ekran kaydı ekleyebilirsiniz.</string>
+    <string name="support_attachment_item_fmt">Medya #%1$d</string>
+    <string name="support_diagnostics_note">Uygulama sürümü, cihaz bilgileri ve mağaza hesabınız otomatik eklenir. Birden fazla Gmail hesabınız varsa göndereni Gmail içinde değiştirebilirsiniz.</string>
+    <string name="support_send_gmail">Gmail ile Devam Et</string>
+    <string name="support_email_chooser_title">E-posta gönder</string>
+    <string name="support_email_copied_fallback">E-posta uygulaması bulunamadı. %1$s panoya kopyalandı.</string>
+    <!-- Message from the Developer -->
+    <string name="dev_message_button">Geliştiriciden Mesaj</string>
+    <string name="dev_message_title">Geliştiriciden Mesaj</string>
+    <string name="dev_message_intro">Merhaba, bu mağaza Irak\'ta gururla geliştirildi, indiren ve kullanan herkese çok teşekkür ederim, bu benim için gerçekten çok şey ifade ediyor, bu mağaza, gerçekten faydalı tüm özellikleriyle mevcut herhangi bir mağazanın yerini alabilecek temel bir alternatif olarak tasarlandı, eğer henüz bunu başaramadığını düşünüyorsanız, lütfen e-posta üzerinden bana ulaşın ve karşılaştığınız durumu paylaşın, benim için en önemli şey her kullanıcının memnun olmasıdır.</string>
+    <string name="dev_message_support_header">Beni desteklemek isterseniz mağazayı kullanmanız bile fazlasıyla yeterli, ancak dilerseniz şunları da yapabilirsiniz:</string>
+    <string name="dev_message_point_1">Telegram kanalımda Yıldız (Stars) bağışında bulunmak, evet, ülkemde başka hiçbir destek yöntemi bulunmadığı için beni maddi olarak desteklemenin tek yolu bu.</string>
+    <string name="dev_message_point_2">GitHub\'da projeye yıldız vermek.</string>
+    <string name="dev_message_point_3">Başkalarıyla paylaşmak veya bir sorun bildirip öneride bulunmak, bu bile mağazaya önem verdiğinizi gösterir ve benim için fazlasıyla yeterlidir.</string>
+    <string name="dev_message_closing">Mağazayı kullanan herkese tekrar teşekkürler, çok yakında harika güncellemeler ve yeni projeler sizlerle olacak.</string>
+    <string name="cta_coming_soon">Yakında</string>
+    <string name="cta_try">Dene</string>
+    <!-- App Availability Alerts -->
+    <string name="availability_sheet_title">Henüz İndirilemiyor</string>
+    <string name="availability_sheet_message">Bu uygulama şu anda indirilemiyor. Ön kayıt aşamasında olabilir, henüz yayınlanmamış ya da bölgenizde kısıtlanmış olabilir.</string>
+    <string name="availability_notify_action">Yayınlandığında Bildir</string>
+    <string name="availability_notifying_active">Bildirim Aktif</string>
+    <string name="availability_remove_watch">Takibi Durdur</string>
+    <string name="availability_open_play">Google Play\'de Aç</string>
+    <string name="settings_availability_alerts_title">Uygulama Kullanılabilirlik Bildirimleri</string>
+    <string name="settings_availability_alerts_subtitle_empty">Henüz yayınlanmamış uygulamaları takip et</string>
+    <string name="settings_availability_alerts_subtitle_watching">%1$d takip ediliyor</string>
+    <string name="settings_availability_alerts_subtitle_available">%1$d şimdi indirilebilir</string>
+    <string name="availability_screen_title">Kullanılabilirlik Bildirimleri</string>
+    <string name="availability_check_now">Şimdi Kontrol Et</string>
+    <string name="availability_checking">Kontrol ediliyor…</string>
+    <string name="availability_bg_toggle_title">Arka Planda Kullanılabilirlik Kontrolü</string>
+    <string name="availability_bg_toggle_subtitle">Takip edilen uygulamaları düzenli kontrol et ve hazır olunca bildir</string>
+    <string name="availability_status_waiting">Bekleniyor</string>
+    <string name="availability_status_available">Şimdi Kullanılabilir</string>
+    <string name="availability_last_checked">Kontrol: %1$s</string>
+    <string name="availability_not_checked_yet">Henüz kontrol edilmedi</string>
+    <string name="availability_empty_title">Takip Edilen Uygulama Yok</string>
+    <string name="availability_empty_body">Bir uygulama henüz indirilemiyorsa, burada takip etmek ve yayınlandığında bildirim almak için Yayınlandığında Bildir seçeneğine dokunun.</string>
+    <string name="availability_notif_perm_banner">Bildirimler kapalı. Takip edilen uygulamalar yayınlandığında uyarı almak için bildirimleri açın.</string>
+    <string name="availability_notif_perm_enable">Etkinleştir</string>
+    <string name="availability_notif_channel_name">Kullanılabilirlik Bildirimleri</string>
+    <string name="availability_notif_title">%1$s artık kullanılabilir</string>
+    <string name="availability_notif_body">Appndroid Store\'da açıp indirmek için dokunun.</string>
+    <!-- Archived & Delisted Apps -->
+    <string name="settings_archived_apps_title">Arşiv ve Bölgesel Uygulamalar</string>
+    <string name="archive_beta_badge">Beta (kararsız)</string>
+    <string name="settings_archived_apps_subtitle">Kaldırılan klasikler, başka ülkelere özel sürümler ve harici beta uygulamalar için Aramada filtre göster</string>
+    <string name="search_chip_relevant">İlgili</string>
+    <string name="search_chip_archive">Arşiv ve Bölgesel</string>
+    <string name="search_archive_hint">Kaldırılan uygulamaları, bölgesel sürümleri ve Google Play dışı uygulamaları ara</string>
+    <string name="archive_badge_delisted">Arşiv • Google Play\'den Kaldırıldı</string>
+    <string name="archive_badge_mirror">Arşiv Yansısı</string>
+    <string name="archive_warning_title">Arşiv / Bölgesel Uygulama Uyarısı</string>
+    <string name="archive_warning_delisted_base">Bu uygulama bölgenizdeki Google Play\'de bulunmamaktadır ve harici bir yansıdan (%1$s) sunulmaktadır. Kaldırılmış, başka bir ülkeye özel veya beta sürüm olabilir ve cihazınızda düzgün çalışmayabilir.</string>
+    <string name="archive_warning_64bit_only">• Cihazınız yalnızca 64-bit destekliyor. Eski 32-bit uygulamalar bu donanıma yüklenemez.</string>
+    <string name="archive_warning_android14_auto_bypass">• Android 14+ eski uygulama engeli Shizuku/Root aracılığıyla otomatik olarak aşılacaktır.</string>
+    <string name="archive_warning_android14_standard">• Android 14+ standart yükleyicide çok eski uygulamaları engeller. Yükleme başarısız olursa Ayarlar\'dan Shizuku veya Root\'a geçin.</string>
+    <string name="archive_warning_download">Yine de İndir</string>
+    <string name="archive_warning_cancel">İptal</string>
+    <string name="archive_note_pill">Not</string>
+    <string name="archive_note_dialog_title">Arşiv Uygulaması Notu</string>
+    <string name="archive_note_dialog_body">Bu uygulama veya oyun arşivlenmiştir ve Google Play\'den kalıcı olarak kaldırılmıştır (%1$s). Eski olduğu için mevcut cihazınızda sorun çıkarabilir veya hiç çalışmayabilir.</string>
+    <string name="archive_note_ok">Tamam</string>
+    <string name="developer_archived_section_title">Arşivlenen Uygulamalar</string>
 </resources>

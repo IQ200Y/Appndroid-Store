@@ -19,8 +19,9 @@ object PlayClientProvider {
         instance ?: synchronized(this) {
             instance ?: PlayAuthManager(
                 context = context.applicationContext,
-                // Never expose the emulator's x86_64 / sdk_gphone identity to Play.
-                device = PlayDeviceProfiles.pixel8Pro()
+                // Use real ARM device properties on physical phones/tablets, falling back to
+                // Pixel 8 Pro on x86_64 emulators so anonymous bulkDetails matches installed versions.
+                device = GooglePlayAuthManager.resolveDeviceProfile(context.applicationContext)
             ).also { instance = it }
         }
 

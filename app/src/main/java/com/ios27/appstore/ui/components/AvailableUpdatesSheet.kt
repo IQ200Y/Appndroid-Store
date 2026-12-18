@@ -117,14 +117,22 @@ fun AvailableUpdatesSheet(
     val regularUpdates = remember(updates, versionHistoryPackages) {
         updates.filterNot { it.packageName in versionHistoryPackages }
     }
-    val versionHistoryUpdates = remember(updates, versionHistoryPackages, installedApps, installedVersions) {
-        buildVersionHistoryUpdateItems(
-            context = context,
-            updates = updates,
-            versionHistoryPackages = versionHistoryPackages,
-            installedApps = installedApps,
-            installedVersions = installedVersions
-        )
+    val versionHistoryUpdates by androidx.compose.runtime.produceState<List<AppUpdateItem>>(
+        initialValue = emptyList(),
+        updates,
+        versionHistoryPackages,
+        installedApps,
+        installedVersions
+    ) {
+        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            buildVersionHistoryUpdateItems(
+                context = context,
+                updates = updates,
+                versionHistoryPackages = versionHistoryPackages,
+                installedApps = installedApps,
+                installedVersions = installedVersions
+            )
+        }
     }
     val isChecking by UpdatesRepository.isChecking.collectAsState()
     val isOnline by NetworkMonitor.isOnline.collectAsState()
