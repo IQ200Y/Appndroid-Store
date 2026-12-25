@@ -84,6 +84,7 @@ import com.ios27.appstore.data.settings.AppVisibilityManager
 import com.ios27.appstore.data.settings.FilteredAppEntry
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
 import com.ios27.appstore.data.settings.IgnoredUpdatesManager
+import com.ios27.appstore.data.settings.SkippedUpdateEntry
 import com.ios27.appstore.ui.theme.LocalAppColors
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.kyant.backdrop.backdrops.layerBackdrop
@@ -122,6 +123,7 @@ internal fun HiddenAppsSettingsScreen(
     val isDark = LocalAppColors.current.isDark
     val visibility by AppVisibilityManager.state.collectAsState()
     val ignoredEntries by IgnoredUpdatesManager.entries.collectAsState()
+    val skippedEntries by IgnoredUpdatesManager.skippedEntries.collectAsState()
 
     LaunchedEffect(Unit) {
         IgnoredUpdatesManager.init(context)
@@ -133,7 +135,7 @@ internal fun HiddenAppsSettingsScreen(
         HiddenAppsTab.IGNORED -> emptyList()
     }
     val isEmptyForTab = if (selectedTab == HiddenAppsTab.IGNORED) {
-        ignoredEntries.isEmpty()
+        ignoredEntries.isEmpty() && skippedEntries.isEmpty()
     } else {
         entries.isEmpty()
     }
@@ -212,38 +214,82 @@ internal fun HiddenAppsSettingsScreen(
                 }
             }
         } else if (selectedTab == HiddenAppsTab.IGNORED) {
-            itemsIndexed(
-                items = ignoredEntries,
-                key = { _, item -> "IGNORED:${item.packageName}" }
-            ) { index, item ->
-                val isFirst = index == 0
-                val isLast = index == ignoredEntries.lastIndex
-                val cardBg = if (isDark) Color(0xFF1C1C1E) else Color.White
-                val shape = when {
-                    isFirst && isLast -> RoundedCornerShape(22.dp)
-                    isFirst -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
-                    isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
-                    else -> RoundedCornerShape(0.dp)
-                }
+            if (ignoredEntries.isNotEmpty()) {
+                itemsIndexed(
+                    items = ignoredEntries,
+                    key = { _, item -> "IGNORED:${item.packageName}" }
+                ) { index, item ->
+                    val isFirst = index == 0
+                    val isLast = index == ignoredEntries.lastIndex
+                    val cardBg = if (isDark) Color(0xFF1C1C1E) else Color.White
+                    val shape = when {
+                        isFirst && isLast -> RoundedCornerShape(22.dp)
+                        isFirst -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+                        isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(shape)
-                        .background(cardBg)
-                ) {
-                    IgnoredUpdateAppRow(
-                        entry = item,
-                        onRestore = {
-                            UpdatesRepository.unignoreUpdate(context, item.packageName)
-                        }
-                    )
-                    if (!isLast) {
-                        HorizontalDivider(
-                            modifier = Modifier.padding(start = 74.dp, end = 16.dp),
-                            thickness = 0.5.dp,
-                            color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(cardBg)
+                    ) {
+                        IgnoredUpdateAppRow(
+                            entry = item,
+                            onRestore = {
+                                UpdatesRepository.unignoreUpdate(context, item.packageName)
+                            }
                         )
+                        if (!isLast) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 74.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                            )
+                        }
+                    }
+                }
+            }
+            if (ignoredEntries.isNotEmpty() && skippedEntries.isNotEmpty()) {
+                item(key = "ignored-skipped-spacer") {
+                    Spacer(Modifier.height(14.dp))
+                }
+            }
+            if (skippedEntries.isNotEmpty()) {
+                itemsIndexed(
+                    items = skippedEntries,
+                    key = { _, item -> "SKIPPED:${item.packageName}" }
+                ) { index, item ->
+                    val isFirst = index == 0
+                    val isLast = index == skippedEntries.lastIndex
+                    val cardBg = if (isDark) Color(0xFF1C1C1E) else Color.White
+                    val shape = when {
+                        isFirst && isLast -> RoundedCornerShape(22.dp)
+                        isFirst -> RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+                        isLast -> RoundedCornerShape(bottomStart = 22.dp, bottomEnd = 22.dp)
+                        else -> RoundedCornerShape(0.dp)
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(shape)
+                            .background(cardBg)
+                    ) {
+                        SkippedUpdateAppRow(
+                            entry = item,
+                            onRestore = {
+                                UpdatesRepository.unskipUpdateVersion(context, item.packageName)
+                            }
+                        )
+                        if (!isLast) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 74.dp, end = 16.dp),
+                                thickness = 0.5.dp,
+                                color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
+                            )
+                        }
                     }
                 }
             }
@@ -292,6 +338,75 @@ internal fun HiddenAppsSettingsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun SkippedUpdateAppRow(
+    entry: SkippedUpdateEntry,
+    onRestore: () -> Unit
+) {
+    val isDark = LocalAppColors.current.isDark
+    val versionLabel = entry.skippedVersionName.ifBlank {
+        entry.skippedVersionCode.takeIf { it > 0L }?.toString().orEmpty()
+    }
+    val subtitle = if (versionLabel.isNotBlank()) {
+        stringResource(R.string.updates_skipped_version_label_fmt, versionLabel)
+    } else {
+        entry.packageName
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SquircleAppIcon(
+            url = entry.iconUrl,
+            name = entry.title,
+            size = 46.dp
+        )
+        Spacer(Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = entry.title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = TextStyle(textDirection = TextDirection.ContentOrLtr)
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(10.dp))
+        Box(
+            modifier = Modifier
+                .widthIn(min = 74.dp)
+                .height(32.dp)
+                .clip(CircleShape)
+                .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7))
+                .clickable(role = Role.Button, onClick = onRestore)
+                .padding(horizontal = 14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(R.string.action_restore),
+                color = IosBlue,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }

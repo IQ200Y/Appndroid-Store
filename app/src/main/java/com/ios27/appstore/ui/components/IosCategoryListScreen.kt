@@ -26,6 +26,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,6 +53,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -102,11 +105,14 @@ fun IosCategoryListScreen(
     isLoading: Boolean,
     isRanked: Boolean = false,
     hasMore: Boolean = false,
+    isLoadingMore: Boolean = false,
+    loadMoreError: Boolean = false,
     emptyMessage: String = stringResource(R.string.search_no_apps_category),
     isTabActive: Boolean = true,
     showBackChrome: Boolean? = null,
     onLoadMore: () -> Unit = {},
     onRetry: () -> Unit = {},
+    onRetryLoadMore: () -> Unit = onLoadMore,
     onBack: () -> Unit,
     onOpenApp: (AppInfo) -> Unit,
     modifier: Modifier = Modifier
@@ -153,6 +159,24 @@ fun IosCategoryListScreen(
             .fillMaxSize()
             .background(canvasBackground)
     ) {
+        val listState = rememberLazyListState()
+        val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
+        val shouldTriggerLoadMore by remember(listState, visibleApps.size, layout.isTablet, hasMore, isLoading, isLoadingMore, loadMoreError) {
+            androidx.compose.runtime.derivedStateOf {
+                if (!hasMore || isLoading || isLoadingMore || loadMoreError) return@derivedStateOf false
+                val totalRows = if (layout.isTablet) (visibleApps.size + 1) / 2 else visibleApps.size
+                if (totalRows <= 0) return@derivedStateOf false
+                val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val nearEnd = lastVisible >= (totalRows - 6).coerceAtLeast(0)
+                val shortInitialList = visibleApps.size < 12
+                nearEnd || shortInitialList
+            }
+        }
+        LaunchedEffect(shouldTriggerLoadMore, isTabActive, visibleApps.size) {
+            if (isTabActive && shouldTriggerLoadMore) {
+                onLoadMore()
+            }
+        }
         if (!isOnline) {
             OfflineStateView(
                 onRetry = onRetry,
@@ -161,6 +185,7 @@ fun IosCategoryListScreen(
             )
         } else {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .then(
@@ -263,14 +288,16 @@ fun IosCategoryListScreen(
                             }
                         }
                     }
-                    if (hasMore) {
-                        item(key = "category-load-more", contentType = "category-load-more") {
-                            LaunchedEffect(visibleApps.size, isTabActive) {
-                                if (isTabActive) onLoadMore()
-                            }
-                            TabletCenteredContainer {
-                                IosCategorySkeletonRows(count = 2)
-                            }
+                    item(key = "category-footer-tablet", contentType = "category-footer") {
+                        TabletCenteredContainer {
+                            IosCategoryListFooter(
+                                isLoading = isLoading,
+                                isLoadingMore = isLoadingMore,
+                                loadMoreError = loadMoreError,
+                                hasMore = hasMore,
+                                hasItems = visibleApps.isNotEmpty(),
+                                onRetryLoadMore = onRetryLoadMore
+                            )
                         }
                     }
                 }
@@ -289,23 +316,27 @@ fun IosCategoryListScreen(
                             onClick = { onOpenApp(app) }
                         )
                     }
-                    if (hasMore) {
-                        item(key = "category-load-more", contentType = "category-load-more") {
-                            LaunchedEffect(apps.size, isTabActive) {
-                                if (isTabActive) onLoadMore()
-                            }
-                            IosCategorySkeletonRows(count = 2)
-                        }
+                    item(key = "category-footer-phone", contentType = "category-footer") {
+                        IosCategoryListFooter(
+                            isLoading = isLoading,
+                            isLoadingMore = isLoadingMore,
+                            loadMoreError = loadMoreError,
+                            hasMore = hasMore,
+                            hasItems = visibleApps.isNotEmpty(),
+                            onRetryLoadMore = onRetryLoadMore
+                        )
                     }
                 }
             }
         }
         }
 
-        if (isTabActive && isOnline) {
+        if (isTabActive && isOnline && statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = listHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (!showLocalBackChrome && layout.useTopFloatingNavBar) {
                     layout.activeTopNavBarClearance + 10.dp
                 } else {
@@ -318,6 +349,7 @@ fun IosCategoryListScreen(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(statusBarTop + 80.dp)
+                        .graphicsLayer { alpha = statusBlurReveal.alpha }
                         .background(
                             Brush.verticalGradient(
                                 0.0f to canvasBackground.copy(alpha = 0.84f),
@@ -515,7 +547,17 @@ fun IosCategoryAppRow(
             modifier = Modifier
                 .size(iconSize)
                 .clip(ROW_SQUIRCLE_SHAPE)
-                .border(0.5.dp, borderColor, ROW_SQUIRCLE_SHAPE)
+                .then(
+                    if (!highResUrl.isNullOrBlank()) {
+                        Modifier.iosLiquidGlassIconRim(
+                            shape = ROW_SQUIRCLE_SHAPE,
+                            isDarkTheme = isDark,
+                            strokeWidth = 0.85.dp
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             CrossfadeAsyncImage(
                 url = highResUrl,
@@ -612,8 +654,16 @@ fun LiquidGlassPillFrame(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val buttonsStyle = LocalLiquidGlassConfig.current.buttonsAndPillsStyle
+    val glassConfig = LocalLiquidGlassConfig.current
+    val buttonsStyle = glassConfig.buttonsAndPillsStyle
     val isDark = LocalAppColors.current.isDark
+    val density = LocalDensity.current
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = buttonsStyle,
+        role = GlassSurfaceRole.BUTTON_OR_PILL,
+        isDark = isDark
+    )
     val solidBase = if (isDark) Color(0xFF2C2C2E) else Color.White
     val solidSurfaceColor = surfaceColor.compositeOver(solidBase)
     val solidBorderColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
@@ -654,10 +704,15 @@ fun LiquidGlassPillFrame(
                             backdrop = backdrop,
                             shape = { CircleShape },
                             effects = {
-                                vibrancy()
-                                blur(14.dp.toPx())
+                                if (synced == null || synced.vibrancy) {
+                                    vibrancy()
+                                }
+                                val blurPx = if (synced != null) synced.blurRadiusDp.dp.toPx() else 14.dp.toPx()
+                                if (blurPx > 0.5f) {
+                                    blur(blurPx)
+                                }
                             },
-                            onDrawSurface = { drawRect(surfaceColor) }
+                            onDrawSurface = { drawRect(synced?.surfaceColor ?: surfaceColor) }
                         )
                 )
             }
@@ -670,16 +725,36 @@ fun LiquidGlassPillFrame(
                             backdrop = backdrop,
                             shape = { CircleShape },
                             effects = {
-                                vibrancy()
-                                blur(14.dp.toPx())
-                                lens(
-                                    refractionHeight = 10.dp.toPx(),
-                                    refractionAmount = refractionAmountDp.toPx(),
-                                    depthEffect = true,
-                                    chromaticAberration = true
-                                )
+                                if (synced == null || synced.vibrancy) {
+                                    vibrancy()
+                                }
+                                val blurPx = if (synced != null) synced.blurRadiusDp.dp.toPx() else 14.dp.toPx()
+                                if (blurPx > 0.5f) {
+                                    blur(blurPx)
+                                }
+                                if (synced != null) {
+                                    val (lensH, lensA) = synced.clampLensForSize(
+                                        minDimensionPx = size.minDimension,
+                                        density = density.density
+                                    )
+                                    if (lensH >= 0.75f && lensA >= 0.75f) {
+                                        lens(
+                                            refractionHeight = lensH,
+                                            refractionAmount = lensA,
+                                            depthEffect = synced.depthEffect,
+                                            chromaticAberration = synced.chromaticAberration
+                                        )
+                                    }
+                                } else {
+                                    lens(
+                                        refractionHeight = 10.dp.toPx(),
+                                        refractionAmount = refractionAmountDp.toPx(),
+                                        depthEffect = true,
+                                        chromaticAberration = true
+                                    )
+                                }
                             },
-                            onDrawSurface = { drawRect(surfaceColor) }
+                            onDrawSurface = { drawRect(synced?.surfaceColor ?: surfaceColor) }
                         )
                 )
             }
@@ -780,4 +855,72 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+private fun IosCategoryListFooter(
+    isLoading: Boolean,
+    isLoadingMore: Boolean,
+    loadMoreError: Boolean,
+    hasMore: Boolean,
+    hasItems: Boolean,
+    onRetryLoadMore: () -> Unit
+) {
+    when {
+        isLoadingMore -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 18.dp, bottom = 28.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f)
+                )
+            }
+        }
+        loadMoreError && hasItems -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 28.dp, start = 24.dp, end = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.offline_error_subtitle),
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    textAlign = TextAlign.Center
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(LocalAppColors.current.blue.copy(alpha = 0.14f))
+                        .clickable(onClick = onRetryLoadMore)
+                        .padding(horizontal = 16.dp, vertical = 7.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.common_retry),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = LocalAppColors.current.blue
+                    )
+                }
+            }
+        }
+        !isLoading && !hasMore && hasItems -> {
+            Text(
+                text = stringResource(R.string.shelf_no_more_to_show),
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.62f),
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 18.dp, bottom = 28.dp, start = 24.dp, end = 24.dp)
+            )
+        }
+    }
 }

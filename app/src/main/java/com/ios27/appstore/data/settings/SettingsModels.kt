@@ -22,7 +22,24 @@ enum class NavBarGlassStyle(val displayName: String) {
 enum class NavBarPosition {
     AUTO,
     TOP,
-    BOTTOM
+    BOTTOM,
+    SIDE
+}
+
+enum class SideNavBarEdge {
+    LEFT,
+    RIGHT
+}
+
+enum class FoldInnerLayoutMode {
+    DUAL_TAB,
+    SINGLE_TAB
+}
+
+enum class FoldDualTabDetailMode {
+    SAME_HALF,
+    OPPOSITE_HALF,
+    FULL_SCREEN
 }
 
 enum class NavBarDisplayMode {
@@ -65,6 +82,26 @@ enum class DownloadNetworkMode {
     ANY_NETWORK,
     WIFI_ONLY,
     MOBILE_DATA_ONLY
+}
+
+enum class AutoUpdateScope {
+    ALL_APPS,
+    SELECTED_APPS
+}
+
+enum class ExternalStoreTarget(val storageKey: String, val displayName: String) {
+    GOOGLE_PLAY("google_play", "Google Play"),
+    AURORA_STORE("aurora_store", "Aurora Store"),
+    APKPURE("apkpure", "APKPure"),
+    APKCOMBO("apkcombo", "APKCombo"),
+    APKMIRROR("apkmirror", "APKMirror"),
+    UPTODOWN("uptodown", "Uptodown"),
+    APTOIDE("aptoide", "Aptoide");
+
+    companion object {
+        fun fromStorageKey(raw: String?): ExternalStoreTarget =
+            entries.firstOrNull { it.storageKey.equals(raw, ignoreCase = true) } ?: GOOGLE_PLAY
+    }
 }
 
 enum class DownloadSourceId(val displayName: String, val subtitle: String) {
@@ -160,10 +197,64 @@ data class LiquidGlassNavBarConfig(
     val liquidSelection: Boolean = true,
     val defaultIconColor: Boolean = false,
     val barPosition: NavBarPosition = NavBarPosition.AUTO,
-    val displayMode: NavBarDisplayMode = NavBarDisplayMode.AUTO
+    val displayMode: NavBarDisplayMode = NavBarDisplayMode.AUTO,
+    val barWidthLevel: Int = DEFAULT_BAR_WIDTH_LEVEL
+) {
+    val clampedBarWidthLevel: Int
+        get() = barWidthLevel.coerceIn(MIN_BAR_WIDTH_LEVEL, MAX_BAR_WIDTH_LEVEL)
+
+    val barWidthScale: Float
+        get() = widthScaleForLevel(clampedBarWidthLevel)
+
+    companion object {
+        const val MIN_BAR_WIDTH_LEVEL = 1
+        const val DEFAULT_BAR_WIDTH_LEVEL = 4
+        const val MAX_BAR_WIDTH_LEVEL = 7
+
+        /** Proportional scale factor: 1->0.82, 2->0.88, 3->0.94, 4->1.00 (default), 5->1.06, 6->1.12, 7->1.18. */
+        fun widthScaleForLevel(level: Int): Float =
+            1f + (level.coerceIn(MIN_BAR_WIDTH_LEVEL, MAX_BAR_WIDTH_LEVEL) - DEFAULT_BAR_WIDTH_LEVEL) * 0.06f
+
+        val Default = LiquidGlassNavBarConfig()
+    }
+}
+
+enum class GlassSurfaceSection {
+    BUTTONS,
+    POPUPS,
+    CONTROLS,
+    CARDS
+}
+
+@Immutable
+data class GlassSurfaceOpticalTuning(
+    val blurRadiusDp: Float = 5f,
+    val refractionHeightDp: Float = 14f,
+    val refractionAmountDp: Float = 26f,
+    val tintOpacity: Float = 0.24f,
+    val glassGlow: Boolean = true,
+    val edgeHighlight: Boolean = true,
+    val chromaticAberration: Boolean = true,
+    val depthEffect: Boolean = true,
+    val vibrancy: Boolean = true,
+    val shadowEnabled: Boolean = true
 ) {
     companion object {
-        val Default = LiquidGlassNavBarConfig()
+        val Default = GlassSurfaceOpticalTuning()
+
+        fun fromNavBar(bar: LiquidGlassNavBarConfig): GlassSurfaceOpticalTuning =
+            GlassSurfaceOpticalTuning(
+                blurRadiusDp = bar.blurRadiusDp,
+                refractionHeightDp = bar.refractionHeightDp,
+                refractionAmountDp = bar.refractionAmountDp,
+                tintOpacity = bar.tintOpacity,
+                glassGlow = bar.glassGlow,
+                edgeHighlight = bar.edgeHighlight,
+                chromaticAberration = bar.chromaticAberration,
+                depthEffect = bar.depthEffect,
+                vibrancy = bar.vibrancy,
+                shadowEnabled = bar.shadowEnabled
+            )
     }
 }
 
@@ -175,8 +266,42 @@ data class LiquidGlassConfig(
     val cardsAndToolbarsStyle: GlassSurfaceStyle = GlassSurfaceStyle.LIQUID_GLASS,
     val interactiveDragEnabled: Boolean = true,
     val metaballContactEnabled: Boolean = true,
-    val autoPerformanceFallback: Boolean = true
+    val autoPerformanceFallback: Boolean = true,
+    val advancedCustomizationEnabled: Boolean = false,
+    val applyBarTuningToAll: Boolean = false,
+    val syncedBarTuning: LiquidGlassNavBarConfig? = null,
+    val customButtonsTuning: GlassSurfaceOpticalTuning? = null,
+    val customPopupsTuning: GlassSurfaceOpticalTuning? = null,
+    val customControlsTuning: GlassSurfaceOpticalTuning? = null,
+    val customCardsTuning: GlassSurfaceOpticalTuning? = null
 ) {
+    val effectiveSyncedBarTuning: LiquidGlassNavBarConfig?
+        get() = if (advancedCustomizationEnabled && applyBarTuningToAll) syncedBarTuning else null
+
+    fun customTuningFor(section: GlassSurfaceSection): GlassSurfaceOpticalTuning? = when (section) {
+        GlassSurfaceSection.BUTTONS -> customButtonsTuning
+        GlassSurfaceSection.POPUPS -> customPopupsTuning
+        GlassSurfaceSection.CONTROLS -> customControlsTuning
+        GlassSurfaceSection.CARDS -> customCardsTuning
+    }
+
+    fun withCustomTuning(
+        section: GlassSurfaceSection,
+        tuning: GlassSurfaceOpticalTuning?
+    ): LiquidGlassConfig = when (section) {
+        GlassSurfaceSection.BUTTONS -> copy(customButtonsTuning = tuning)
+        GlassSurfaceSection.POPUPS -> copy(customPopupsTuning = tuning)
+        GlassSurfaceSection.CONTROLS -> copy(customControlsTuning = tuning)
+        GlassSurfaceSection.CARDS -> copy(customCardsTuning = tuning)
+    }
+
+    fun effectiveOpticalTuningFor(section: GlassSurfaceSection): GlassSurfaceOpticalTuning? {
+        if (!advancedCustomizationEnabled) return null
+        customTuningFor(section)?.let { return it }
+        val bar = effectiveSyncedBarTuning ?: return null
+        return GlassSurfaceOpticalTuning.fromNavBar(bar)
+    }
+
     companion object {
         val Default = LiquidGlassConfig()
     }
@@ -221,17 +346,32 @@ data class AppSettingsState(
     val preferredTranslateLangCode: String = "ar",
     val favoriteTranslateLangCodes: Set<String> = setOf("ar", "en"),
     val showGoToPlayButton: Boolean = true,
+    val externalStoreTarget: ExternalStoreTarget = ExternalStoreTarget.GOOGLE_PLAY,
     val showAppMirrorSelector: Boolean = true,
     val showVersionsButton: Boolean = true,
     val showGitHubQuickButton: Boolean = false,
+    val mergeUpdatesWithInstalled: Boolean = false,
+    val moveInstalledAppsToSettings: Boolean = false,
+    val autoFocusSearchOnTabTap: Boolean = true,
+    val showAppPageBanners: Boolean = true,
+    val showDownloadTimeRemaining: Boolean = false,
+    val advancedGlassCustomization: Boolean = false,
+    val sideNavBarEdge: SideNavBarEdge = SideNavBarEdge.RIGHT,
+    val sideNavBarVerticalBias: Float = 0.80f,
+    val isFoldableDeviceDetected: Boolean = false,
+    val foldInnerLayoutMode: FoldInnerLayoutMode = FoldInnerLayoutMode.DUAL_TAB,
+    val foldDualTabDetailMode: FoldDualTabDetailMode = FoldDualTabDetailMode.SAME_HALF,
     val enableArchivedApps: Boolean = true,
     val downloadNotificationsEnabled: Boolean = true,
     val recommendationNotificationsEnabled: Boolean = true,
     val updateNotificationsEnabled: Boolean = true,
     val autoUpdateAppsEnabled: Boolean = false,
+    val autoUpdateScope: AutoUpdateScope = AutoUpdateScope.ALL_APPS,
+    val autoUpdateSelectedPackages: Set<String> = emptySet(),
     val includeSideloadedUpdates: Boolean = false,
     val autoDeleteApksAfterInstall: Boolean = true,
-    val maxConcurrentDownloads: Int = 3
+    val maxConcurrentDownloads: Int = 3,
+    val performanceMode: PerformanceMode = PerformanceMode.QUALITY
 ) {
     /** Canonical speed cap in kilobytes/second (`100..102_400` KB/s = `100 MB/s`). */
     val resolvedSpeedKbps: Long
@@ -320,6 +460,12 @@ data class AppSettingsState(
             return raw.trimEnd('0').trimEnd('.')
         }
     }
+}
+
+enum class PerformanceMode {
+    QUALITY,
+    BALANCED,
+    PERFORMANCE
 }
 
 @Immutable

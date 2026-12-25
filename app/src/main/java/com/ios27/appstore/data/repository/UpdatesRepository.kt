@@ -85,7 +85,7 @@ object UpdatesRepository {
     private const val TAG = "UpdatesRepository"
     private const val CACHE_DIR = "cache"
     private const val CACHE_FILE = "available_updates_v1.json"
-    private const val AUTO_CHECK_DELAY_MS = 2_500L
+    private const val AUTO_CHECK_DELAY_MS = 7_000L
     private const val CHECK_THROTTLE_MS = 10L * 60L * 1000L
     private const val PLAY_BULK_CHUNK_SIZE = 25
     private const val PLAY_BULK_CONCURRENCY = 3
@@ -108,6 +108,7 @@ object UpdatesRepository {
 
     @Volatile
     private var rawDiscoveredUpdates: List<AppUpdateItem> = emptyList()
+    private val nonAdvancingPlayTargets = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     private val _availableUpdates = MutableStateFlow<List<AppUpdateItem>>(emptyList())
     val availableUpdates: StateFlow<List<AppUpdateItem>> = _availableUpdates.asStateFlow()
@@ -137,6 +138,7 @@ object UpdatesRepository {
     private fun applyUserFilters(items: List<AppUpdateItem>): List<AppUpdateItem> {
         if (items.isEmpty()) return emptyList()
         val ignored = IgnoredUpdatesManager.ignoredPackages.value
+        val skippedMap = IgnoredUpdatesManager.skippedByPackage.value
         val includeSideloaded = SettingsRepository.settings.value.includeSideloadedUpdates
         val ctx = appContextRef
         val installedByPkg = InstalledAppsRepository.installedApps.value.associateBy { it.packageName }
@@ -154,10 +156,27 @@ object UpdatesRepository {
         val monitorLoaded = InstalledPackageMonitor.isLoaded
         val isRealAccount = GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
         val ownedPackages = PurchasesRepository.ownedPackages.value
+        val archivedDelisted = InstallSourceTracker.archivedDelistedPackages.value
 
-        return items.filter { item ->
+        var needsOffMainRefilter = false
+        val filtered = items.filter { item ->
             val pkg = item.packageName
-            if (pkg in ignored) return@filter false
+            if (pkg in ignored || pkg in archivedDelisted) return@filter false
+            if (!com.ios27.appstore.installer.root.ApkCompatibilityValidator.isRemoteVersionAbiCompatible(
+                    versionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                    apkName = item.playApp.apkName
+                )
+            ) {
+                return@filter false
+            }
+            if (pkg in skippedMap) {
+                val candidateVn = item.newVersionName.ifBlank { item.playApp.versionName }
+                if (IgnoredUpdatesManager.isVersionSkipped(pkg, item.playApp.versionCode, candidateVn)) {
+                    return@filter false
+                } else if (ctx != null) {
+                    scope.launch { IgnoredUpdatesManager.unskipVersion(ctx, pkg) }
+                }
+            }
             if (isUnpurchasedPaidApp(item.playApp, isRealAccount, ownedPackages)) {
                 return@filter false
             }
@@ -182,6 +201,9 @@ object UpdatesRepository {
                 true
             } else if (ctx != null && !onMain) {
                 runCatching { ctx.packageManager.getLaunchIntentForPackage(pkg) != null }.getOrDefault(false)
+            } else if (onMain && (pkg in installedByPkg || !monitorLoaded)) {
+                needsOffMainRefilter = true
+                true
             } else {
                 false
             }
@@ -199,6 +221,7 @@ object UpdatesRepository {
                 )
             } else {
                 // Avoid blocking Main thread with PackageManager IPC when scanning hasn't populated cache yet.
+                needsOffMainRefilter = true
                 return@filter true
             }
             InstallSourceFilter.isInstallerAllowed(
@@ -206,6 +229,60 @@ object UpdatesRepository {
                 ownPackage = ownPackage,
                 includeSideloaded = false
             )
+        }
+        if (needsOffMainRefilter && onMain && ctx != null) {
+            scope.launch {
+                publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+            }
+        }
+        return filtered
+    }
+
+    /** True when [source] is Google Play and a real signed-in Google account is active. */
+    fun isSignedInPlaySource(source: String?): Boolean =
+        source.equals("play", ignoreCase = true) &&
+            GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
+
+    /**
+     * Anti-loop guard: returns true if a Play update to [remoteVersionCode] already completed
+     * without advancing the installed `versionCode` (e.g. Play delivered an older/same build).
+     * Automatically clears suppression when a strictly newer `remoteVersionCode` appears.
+     */
+    fun isSuppressedByAntiLoop(packageName: String, remoteVersionCode: Long): Boolean {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || remoteVersionCode <= 0L) return false
+        val suppressedTarget = nonAdvancingPlayTargets[pkg] ?: return false
+        if (remoteVersionCode > suppressedTarget) {
+            nonAdvancingPlayTargets.remove(pkg, suppressedTarget)
+            return false
+        }
+        return true
+    }
+
+    /**
+     * Records a non-advancing Play install for [packageName] at [expectedRemoteVersionCode]
+     * and immediately prunes it from [availableUpdates] to prevent infinite UPDATE loops.
+     */
+    fun recordNonAdvancingPlayInstall(packageName: String, expectedRemoteVersionCode: Long) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty() || expectedRemoteVersionCode <= 0L) return
+        nonAdvancingPlayTargets[pkg] = expectedRemoteVersionCode
+        val current = rawDiscoveredUpdates
+        val pruned = current.filterNot { item ->
+            item.packageName == pkg &&
+                item.playApp.source.equals("play", ignoreCase = true) &&
+                item.playApp.versionCode <= expectedRemoteVersionCode
+        }
+        if (pruned.size != current.size) {
+            publishUpdates(pruned)
+            appContextRef?.let { saveCacheToDisk(it, pruned) }
+        }
+    }
+
+    fun clearAntiLoopForPackage(packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isNotEmpty()) {
+            nonAdvancingPlayTargets.remove(pkg)
         }
     }
 
@@ -236,6 +313,29 @@ object UpdatesRepository {
         publishUpdates(rawDiscoveredUpdates, updateRaw = false)
     }
 
+    /** Skips ONLY the currently advertised version of [item] and hides it until a newer release arrives. */
+    fun skipUpdateVersion(context: Context, item: AppUpdateItem) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        IgnoredUpdatesManager.skipVersion(
+            context = appContext,
+            packageName = item.packageName,
+            versionCode = item.playApp.versionCode,
+            versionName = item.newVersionName.ifBlank { item.playApp.versionName },
+            title = item.title,
+            iconUrl = item.iconUrl ?: item.playApp.iconUrl
+        )
+        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+    }
+
+    /** Clears any skipped-version entry for [packageName] and restores it if still eligible. */
+    fun unskipUpdateVersion(context: Context, packageName: String) {
+        val appContext = context.applicationContext
+        appContextRef = appContext
+        IgnoredUpdatesManager.unskipVersion(appContext, packageName)
+        publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+    }
+
     /** Called when "Include Sideloaded & Third-Party Apps" is toggled in Settings. */
     fun onIncludeSideloadedChanged(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
@@ -256,11 +356,25 @@ object UpdatesRepository {
         IgnoredUpdatesManager.init(appContext)
         SettingsRepository.init(appContext)
         InstallSourceTracker.hydrateVersionHistory(appContext)
-        InstalledAppsRepository.ensureStarted(appContext)
+        InstallSourceTracker.hydrateArchivedAndRegional(appContext)
         if (!started.compareAndSet(false, true)) return
 
         scope.launch {
+            delay(2_000L)
+            InstalledAppsRepository.ensureStarted(appContext)
+        }
+
+        scope.launch {
             IgnoredUpdatesManager.ignoredPackages
+                .drop(1)
+                .distinctUntilChanged()
+                .collect {
+                    publishUpdates(rawDiscoveredUpdates, updateRaw = false)
+                }
+        }
+
+        scope.launch {
+            IgnoredUpdatesManager.skippedByPackage
                 .drop(1)
                 .distinctUntilChanged()
                 .collect {
@@ -321,6 +435,21 @@ object UpdatesRepository {
                             appContext,
                             installedVersions.keys
                         )
+                        InstallSourceTracker.pruneUninstalledArchiveClassifications(
+                            appContext,
+                            installedVersions.keys
+                        )
+                        val activeSkipped = IgnoredUpdatesManager.skippedByPackage.value
+                        if (activeSkipped.isNotEmpty()) {
+                            for ((pkg, skippedEntry) in activeSkipped) {
+                                val installedVc = installedVersions[pkg]
+                                if (installedVc == null ||
+                                    (skippedEntry.skippedVersionCode > 0L && installedVc >= skippedEntry.skippedVersionCode)
+                                ) {
+                                    IgnoredUpdatesManager.unskipVersion(appContext, pkg)
+                                }
+                            }
+                        }
                     }
                     val currentRaw = rawDiscoveredUpdates
                     if (currentRaw.isEmpty()) return@collect
@@ -359,6 +488,7 @@ object UpdatesRepository {
             GooglePlayAuthManager.accountChangeVersion
                 .drop(1)
                 .collect {
+                    nonAdvancingPlayTargets.clear()
                     if (GooglePlayAuthManager.authState.value !is PlayAuthState.SignedIn) {
                         publishUpdates(rawDiscoveredUpdates, updateRaw = false)
                     }
@@ -373,7 +503,19 @@ object UpdatesRepository {
                     val installedCode = queryInstalledVersionCode(appContext, prog.packageName)
                     val installedName = queryInstalledVersionName(appContext, prog.packageName) ?: ""
                     val currentRaw = rawDiscoveredUpdates
-                    if (currentRaw.any { it.packageName == prog.packageName }) {
+                    val matchingPlayUpdate = currentRaw.firstOrNull {
+                        it.packageName == prog.packageName &&
+                            it.playApp.source.equals("play", ignoreCase = true)
+                    }
+                    if (matchingPlayUpdate != null &&
+                        installedCode != null &&
+                        matchingPlayUpdate.playApp.versionCode > 0L &&
+                        installedCode < matchingPlayUpdate.playApp.versionCode
+                    ) {
+                        recordNonAdvancingPlayInstall(prog.packageName, matchingPlayUpdate.playApp.versionCode)
+                    }
+                    val postAntiLoopRaw = rawDiscoveredUpdates
+                    if (postAntiLoopRaw.any { it.packageName == prog.packageName }) {
                         val fullInfo = currentLiveInstalledInfo(appContext)
                         val pruned = if (fullInfo.isNotEmpty()) {
                             val merged = if (installedCode != null) {
@@ -381,19 +523,22 @@ object UpdatesRepository {
                             } else {
                                 fullInfo - prog.packageName
                             }
-                            pruneResolvedUpdatesWithNames(currentRaw, merged)
+                            pruneResolvedUpdatesWithNames(postAntiLoopRaw, merged)
                         } else {
-                            currentRaw.filterNot { item ->
+                            postAntiLoopRaw.filterNot { item ->
                                 item.packageName == prog.packageName &&
                                     (installedCode == null || !isEligibleVersionUpdate(
                                         installedVersionCode = installedCode,
                                         installedVersionName = installedName,
                                         remoteVersionCode = item.playApp.versionCode,
-                                        remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName }
+                                        remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                                        allowLowerSemVerOnHigherVersionCode = item.playApp.source.equals("play", ignoreCase = true),
+                                        allowSameVersionNameOnHigherVersionCode = isSignedInPlaySource(item.playApp.source),
+                                        packageName = item.packageName
                                     ))
                             }
                         }
-                        if (pruned != currentRaw) {
+                        if (pruned != postAntiLoopRaw) {
                             publishUpdates(pruned)
                             saveCacheToDisk(appContext, pruned)
                             if (_availableUpdates.value.isEmpty()) {
@@ -484,8 +629,9 @@ object UpdatesRepository {
      */
     fun observeRemoteAppVersion(context: Context, remoteApp: AppInfo) {
         val pkg = remoteApp.packageName.trim()
-        if (pkg.isEmpty() || remoteApp.versionCode <= 0L) return
+        if (pkg.isEmpty() || (remoteApp.versionCode <= 0L && remoteApp.versionName.isBlank())) return
         val appContext = context.applicationContext
+        appContextRef = appContext
         val installedCode = InstalledPackageMonitor.currentInstalledVersions()?.get(pkg)
             ?: queryInstalledVersionCode(appContext, pkg)
         applyObservedRemoteAppVersion(
@@ -504,6 +650,13 @@ object UpdatesRepository {
     ) {
         val pkg = remoteApp.packageName.trim()
         if (pkg.isEmpty() || installedVersionCode == null) return
+        if (!com.ios27.appstore.installer.root.ApkCompatibilityValidator.isRemoteVersionAbiCompatible(
+                versionName = remoteApp.versionName,
+                apkName = remoteApp.apkName
+            )
+        ) {
+            return
+        }
         // Strictly non-destructive: inspecting app details or mirrors must NEVER clear or remove
         // an existing pending update from the global Updates list.
         if (!isEligibleVersionUpdate(
@@ -511,7 +664,9 @@ object UpdatesRepository {
                 installedVersionName = installedVersionName,
                 remoteVersionCode = remoteApp.versionCode,
                 remoteVersionName = remoteApp.versionName,
-                allowLowerSemVerOnHigherVersionCode = remoteApp.source.equals("play", ignoreCase = true)
+                allowLowerSemVerOnHigherVersionCode = remoteApp.source.equals("play", ignoreCase = true),
+                allowSameVersionNameOnHigherVersionCode = isSignedInPlaySource(remoteApp.source),
+                packageName = pkg
             )
         ) {
             return
@@ -557,6 +712,7 @@ object UpdatesRepository {
         started.set(false)
         lastCheckCompletedAtMs = 0L
         _isChecking.value = false
+        nonAdvancingPlayTargets.clear()
         rawDiscoveredUpdates = emptyList()
         publishUpdates(emptyList())
     }
@@ -585,7 +741,18 @@ object UpdatesRepository {
             val ownPackage = appContext.packageName
             val ignored = IgnoredUpdatesManager.ignoredPackages.value
             val storeManagedPackages = InstallSourceTracker.getStoreManagedPackages(appContext)
-            val versionHistoryPackages = InstallSourceTracker.versionHistoryPackages.value
+            var archivedDelistedPackages = InstallSourceTracker.getArchivedDelistedPackages(appContext)
+            var regionalPackages = InstallSourceTracker.getRegionalPackages(appContext)
+            val rawVersionHistory = InstallSourceTracker.getVersionHistoryPackages(appContext)
+            val overlappingHistory = rawVersionHistory.filter {
+                it in archivedDelistedPackages || it in regionalPackages
+            }
+            if (overlappingHistory.isNotEmpty()) {
+                for (pkg in overlappingHistory) {
+                    InstallSourceTracker.clearVersionHistoryPackage(appContext, pkg)
+                }
+            }
+            var versionHistoryPackages = rawVersionHistory - archivedDelistedPackages - regionalPackages
 
             val provenanceByPkg = InstallSourceTracker.getAllProvenance(appContext)
             val openSourceIsolatedFromProvenance = provenanceByPkg.entries
@@ -607,7 +774,10 @@ object UpdatesRepository {
             val packageNames = installedApps
                 .asSequence()
                 .filter { app ->
-                    if (app.packageName in ignored || app.packageName in sourceIsolatedPackages) {
+                    if (app.packageName in ignored ||
+                        app.packageName in sourceIsolatedPackages ||
+                        app.packageName in archivedDelistedPackages
+                    ) {
                         return@filter false
                     }
                     if (!isEligibleInstalledPackageForUpdates(
@@ -637,14 +807,17 @@ object UpdatesRepository {
                 val recorded = InstallSourceTracker.toDownloadSourceId(provenanceByPkg[pkg]?.sourceLabel)
                 if (recorded == DownloadSourceId.APKPURE ||
                     recorded == DownloadSourceId.APTOIDE ||
-                    recorded == DownloadSourceId.UPTODOWN
+                    recorded == DownloadSourceId.UPTODOWN ||
+                    recorded == DownloadSourceId.APKCOMBO
                 ) {
                     thirdPartyMirrorTargets[pkg] = recorded
+                } else if (pkg in regionalPackages) {
+                    thirdPartyMirrorTargets[pkg] = DownloadSourceId.APKPURE
                 }
             }
 
             val mirrorCheckResults = if (thirdPartyMirrorTargets.isNotEmpty()) {
-                checkThirdPartyMirrorUpdates(thirdPartyMirrorTargets, installedByPkg)
+                checkThirdPartyMirrorUpdates(thirdPartyMirrorTargets, installedByPkg, regionalPackages)
             } else {
                 emptyMap()
             }
@@ -655,6 +828,7 @@ object UpdatesRepository {
             }
 
             var anyPlayChunkSucceeded = false
+            val playFoundPackages = HashSet<String>()
             val playUpdatesByPkg = LinkedHashMap<String, AppUpdateItem>()
             val unpurchasedPaidPackages = HashSet<String>()
             val isRealAccount = GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
@@ -667,7 +841,7 @@ object UpdatesRepository {
                     playQueryPackages.chunked(PLAY_BULK_CHUNK_SIZE).map { chunk ->
                         async(Dispatchers.IO) {
                             playGate.withPermit {
-                                fetchPlayDetailsChunkResilient(playClientProvider, chunk)
+                                fetchPlayDetailsChunkResilient(appContext, playClientProvider, chunk)
                             }
                         }
                     }.awaitAll()
@@ -677,6 +851,7 @@ object UpdatesRepository {
                     for (remote in remoteApps) {
                         val pkg = remote.packageName.trim()
                         if (pkg.isEmpty()) continue
+                        playFoundPackages += pkg
                         val installedItem = installedByPkg[pkg] ?: continue
                         val isPaidRemote = !remote.isFree ||
                             (remote.price.trim().isNotEmpty() && !remote.price.trim().equals("Free", ignoreCase = true))
@@ -689,7 +864,9 @@ object UpdatesRepository {
                                 installedVersionName = installedItem.versionName,
                                 remoteVersionCode = remote.versionCode,
                                 remoteVersionName = remote.versionName,
-                                allowLowerSemVerOnHigherVersionCode = true
+                                allowLowerSemVerOnHigherVersionCode = true,
+                                allowSameVersionNameOnHigherVersionCode = isRealAccount,
+                                packageName = pkg
                             )
                         ) {
                             continue
@@ -708,6 +885,106 @@ object UpdatesRepository {
                 val updateItem = mirrorOutcome.updateItem
                 if (updateItem != null && pkg !in ignored && pkg !in unpurchasedPaidPackages) {
                     mergedByPkg[pkg] = updateItem
+                }
+            }
+
+            // One-time legacy hygiene: migrate stale Archive/Delisted and Regional packages
+            // that were recorded in `version_history_packages` before archive/regional separation.
+            // Genuine Google Play apps intentionally downgraded via Versions stay untouched.
+            if (versionHistoryPackages.isNotEmpty()) {
+                val playClientProvider = PlayClientProvider.get(appContext)
+                val legacyCandidates = versionHistoryPackages.filter { pkg ->
+                    pkg in installedByPkg &&
+                        pkg !in archivedDelistedPackages &&
+                        pkg !in regionalPackages &&
+                        pkg !in sourceIsolatedPackages
+                }
+                for (pkg in legacyCandidates) {
+                    val provLabel = provenanceByPkg[pkg]?.sourceLabel.orEmpty()
+                    val recordedMirrorSource = InstallSourceTracker.toDownloadSourceId(provLabel)
+                    val hasThirdPartyMirrorProvenance = recordedMirrorSource == DownloadSourceId.APKPURE ||
+                        recordedMirrorSource == DownloadSourceId.APTOIDE ||
+                        recordedMirrorSource == DownloadSourceId.UPTODOWN ||
+                        recordedMirrorSource == DownloadSourceId.APKCOMBO
+                    val cachedArchiveApp = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache
+                        .getArchivedApp(pkg)
+                    val isArchiveProvenance = provLabel.equals("Archive", ignoreCase = true) ||
+                        cachedArchiveApp != null
+
+                    // Never mark a package as delisted solely because bulkDetails omitted it;
+                    // confirm with a single-package Play lookup (404 / NotFound, or AppNotSupported /
+                    // 403 / region-block when third-party mirror provenance is recorded).
+                    val confirmedPlayUnavailable = if (pkg in playFoundPackages) {
+                        false
+                    } else if (anyPlayChunkSucceeded || isArchiveProvenance || hasThirdPartyMirrorProvenance) {
+                        confirmPlayPackageUnavailable(
+                            appContext = appContext,
+                            playClientProvider = playClientProvider,
+                            packageName = pkg,
+                            allowRegionBlocked = hasThirdPartyMirrorProvenance || isArchiveProvenance
+                        )
+                    } else {
+                        false
+                    }
+
+                    if (!isArchiveProvenance && !confirmedPlayUnavailable) continue
+
+                    val isPurchasedHistory = runCatching {
+                        com.ios27.appstore.data.repos.PurchasedVersionHistoryStore
+                            .getRecordedVersions(appContext, pkg)
+                            .isNotEmpty()
+                    }.getOrDefault(false)
+                    if (isPurchasedHistory && !confirmedPlayUnavailable) continue
+
+                    val installedItem = installedByPkg[pkg] ?: continue
+                    val looksRegionalOrBeta =
+                        pkg.contains("beta", ignoreCase = true) ||
+                            pkg.endsWith("ce", ignoreCase = true) ||
+                            installedItem.appName.contains("beta", ignoreCase = true)
+
+                    val isArchivedDelisted: Boolean = when {
+                        cachedArchiveApp?.metadataSource.equals("archive-delisted", ignoreCase = true) -> true
+                        cachedArchiveApp != null -> false
+                        else -> {
+                            val existingMirror = mirrorCheckResults[pkg]
+                            val mirrorOutcome = if (existingMirror != null && existingMirror.updateItem != null) {
+                                existingMirror
+                            } else {
+                                val probeTarget = mapOf(
+                                    pkg to (recordedMirrorSource?.takeIf {
+                                        it == DownloadSourceId.APKPURE ||
+                                            it == DownloadSourceId.APTOIDE ||
+                                            it == DownloadSourceId.UPTODOWN ||
+                                            it == DownloadSourceId.APKCOMBO
+                                    } ?: DownloadSourceId.APKPURE)
+                                )
+                                checkThirdPartyMirrorUpdates(
+                                    targets = probeTarget,
+                                    installedByPkg = installedByPkg,
+                                    regionalPackages = setOf(pkg)
+                                )[pkg]
+                            }
+                            if (mirrorOutcome?.updateItem != null && pkg !in ignored && pkg !in unpurchasedPaidPackages) {
+                                mergedByPkg[pkg] = mirrorOutcome.updateItem
+                                false
+                            } else {
+                                !looksRegionalOrBeta
+                            }
+                        }
+                    }
+
+                    InstallSourceTracker.reclassifyLegacyVersionHistoryPackage(
+                        context = appContext,
+                        packageName = pkg,
+                        isArchivedDelisted = isArchivedDelisted
+                    )
+                    versionHistoryPackages = versionHistoryPackages - pkg
+                    if (isArchivedDelisted) {
+                        archivedDelistedPackages = archivedDelistedPackages + pkg
+                        mergedByPkg.remove(pkg)
+                    } else {
+                        regionalPackages = regionalPackages + pkg
+                    }
                 }
             }
             for (fdUpdate in fdroidResult.updates) {
@@ -767,12 +1044,43 @@ object UpdatesRepository {
                 )
             }
 
+            // Preserve valid previously-discovered Play updates (e.g. from observeRemoteAppVersion)
+            // if the package transiently failed or was omitted during this bulk check; only clear
+            // when a real successful response confirms it is up to date or uninstalled.
+            for (existing in rawDiscoveredUpdates) {
+                val pkg = existing.packageName
+                if (pkg in mergedByPkg || pkg in playFoundPackages || pkg in ignored ||
+                    pkg in archivedDelistedPackages || pkg in unpurchasedPaidPackages ||
+                    pkg in sourceIsolatedPackages
+                ) {
+                    continue
+                }
+                if (!existing.playApp.source.equals("play", ignoreCase = true)) continue
+                val installedItem = installedByPkg[pkg] ?: continue
+                if (isEligibleVersionUpdate(
+                        installedVersionCode = installedItem.versionCode,
+                        installedVersionName = installedItem.versionName,
+                        remoteVersionCode = existing.playApp.versionCode,
+                        remoteVersionName = existing.newVersionName.ifBlank { existing.playApp.versionName },
+                        allowLowerSemVerOnHigherVersionCode = true,
+                        allowSameVersionNameOnHigherVersionCode = isRealAccount,
+                        packageName = pkg
+                    )
+                ) {
+                    mergedByPkg[pkg] = existing
+                }
+            }
+
             if (anyPlayChunkSucceeded || noPlayPackagesToCheck || mergedByPkg.isNotEmpty()) {
                 val conflictPackages = InstallSourceTracker.getSignatureConflictPackages(appContext)
                 val sorted = mergedByPkg.values
                     .filter { item ->
                         item.packageName !in unpurchasedPaidPackages &&
                             !isUnpurchasedPaidApp(item.playApp, isRealAccount, ownedPackages) &&
+                            com.ios27.appstore.installer.root.ApkCompatibilityValidator.isRemoteVersionAbiCompatible(
+                                versionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                                apkName = item.playApp.apkName
+                            ) &&
                             isEligibleInstalledPackageForUpdates(
                                 context = appContext,
                                 packageName = item.packageName,
@@ -811,33 +1119,172 @@ object UpdatesRepository {
     }
 
     /**
-     * Fetches Google Play `bulkDetails` for [chunk] and recursively splits the batch on failure
-     * so a single invalid/OEM package name or transient error never drops valid sibling apps.
+     * Fetches Google Play `bulkDetails` for [chunk] using the signed-in account FIRST when signed in
+     * (falling back to anonymous [PlayClientProvider] only if signed out or auth fails), recovers
+     * packages silently omitted or returned with empty version metadata via single-package lookups,
+     * and recursively splits the batch on failure.
      */
     private suspend fun fetchPlayDetailsChunkResilient(
+        appContext: Context,
         playClientProvider: com.ios27.appstore.data.remote.play.PlayAuthManager,
         chunk: List<String>
     ): Pair<Boolean, List<App>> {
         if (chunk.isEmpty()) return false to emptyList()
+        val useSignedInFirst = GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
+        if (chunk.size == 1) {
+            val pkg = chunk.first()
+            if (useSignedInFirst) {
+                val authRes = GooglePlayAuthManager.fetchAuthenticatedAppDetails(appContext, pkg)
+                val authApp = authRes?.getOrNull()
+                if (authApp != null && (authApp.versionCode > 0L || authApp.versionName.isNotBlank())) {
+                    return true to listOf(authApp)
+                }
+            }
+            return try {
+                val app = playClientProvider.withRetry { client ->
+                    client.apps.details(pkg, ItemFields.FULL)
+                }
+                true to listOf(app)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.w(TAG, "Play single details failed for package $pkg", t)
+                false to emptyList()
+            }
+        }
         return try {
-            val apps = playClientProvider.withRetry { client ->
+            val authBulk = if (useSignedInFirst) {
+                GooglePlayAuthManager.fetchAuthenticatedBulkAppDetails(appContext, chunk)
+            } else {
+                null
+            }
+            val apps = authBulk?.getOrNull() ?: playClientProvider.withRetry { client ->
                 client.apps.details(chunk, ItemFields.FULL)
             }
-            true to apps
+            val validByPkg = LinkedHashMap<String, App>(apps.size)
+            for (app in apps) {
+                val pkg = app.packageName.trim()
+                if (pkg.isNotEmpty() && (app.versionCode > 0L || app.versionName.isNotBlank())) {
+                    validByPkg[pkg] = app
+                }
+            }
+            val missingOrEmpty = chunk.filter { it !in validByPkg }
+            if (missingOrEmpty.isNotEmpty()) {
+                val recoverGate = Semaphore(4)
+                val recovered = coroutineScope {
+                    missingOrEmpty.map { pkg ->
+                        async(Dispatchers.IO) {
+                            recoverGate.withPermit {
+                                val fromAuth = if (useSignedInFirst) {
+                                    GooglePlayAuthManager.fetchAuthenticatedAppDetails(appContext, pkg)
+                                        ?.getOrNull()
+                                        ?.takeIf { it.versionCode > 0L || it.versionName.isNotBlank() }
+                                } else {
+                                    null
+                                }
+                                fromAuth ?: try {
+                                    playClientProvider.withRetry { client ->
+                                        client.apps.details(pkg, ItemFields.FULL)
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Throwable) {
+                                    null
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                for (app in recovered) {
+                    if (app == null) continue
+                    val pkg = app.packageName.trim()
+                    if (pkg.isNotEmpty() && (app.versionCode > 0L || app.versionName.isNotBlank())) {
+                        validByPkg[pkg] = app
+                    }
+                }
+            }
+            true to validByPkg.values.toList()
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            if (chunk.size <= 1) {
-                Log.w(TAG, "Play details failed for package ${chunk.firstOrNull()}", t)
-                false to emptyList()
-            } else {
-                Log.w(TAG, "Play bulk details failed for chunk (${chunk.size}); splitting for retry", t)
-                val mid = chunk.size / 2
-                val left = fetchPlayDetailsChunkResilient(playClientProvider, chunk.subList(0, mid))
-                val right = fetchPlayDetailsChunkResilient(playClientProvider, chunk.subList(mid, chunk.size))
-                (left.first || right.first) to (left.second + right.second)
+            Log.w(TAG, "Play bulk details failed for chunk (${chunk.size}); splitting for retry", t)
+            val mid = chunk.size / 2
+            val left = fetchPlayDetailsChunkResilient(appContext, playClientProvider, chunk.subList(0, mid))
+            val right = fetchPlayDetailsChunkResilient(appContext, playClientProvider, chunk.subList(mid, chunk.size))
+            (left.first || right.first) to (left.second + right.second)
+        }
+    }
+
+    /**
+     * Performs a single-package Play lookup (using the signed-in session FIRST when signed in)
+     * and returns true when Google Play explicitly responds with 404 / NotFound (or
+     * AppNotSupported / 403 / region-block when [allowRegionBlocked] is true).
+     */
+    private suspend fun confirmPlayPackageUnavailable(
+        appContext: Context,
+        playClientProvider: com.ios27.appstore.data.remote.play.PlayAuthManager,
+        packageName: String,
+        allowRegionBlocked: Boolean
+    ): Boolean {
+        if (GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn) {
+            val authRes = GooglePlayAuthManager.fetchAuthenticatedAppDetails(appContext, packageName)
+            if (authRes != null) {
+                if (authRes.isSuccess) {
+                    return authRes.getOrNull()?.packageName.isNullOrBlank()
+                }
+                val err = authRes.exceptionOrNull()
+                if (err != null && (isPlayNotFoundError(err) || (allowRegionBlocked && isPlayRegionBlockedError(err)))) {
+                    return true
+                }
             }
         }
+        return try {
+            val app = playClientProvider.withRetry { client ->
+                client.apps.details(packageName, ItemFields.FULL)
+            }
+            app.packageName.isBlank()
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            isPlayNotFoundError(t) || (allowRegionBlocked && isPlayRegionBlockedError(t))
+        }
+    }
+
+    private fun isPlayRegionBlockedError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            val cls = cur.javaClass.simpleName.lowercase(Locale.ROOT)
+            val msg = cur.message.orEmpty().lowercase(Locale.ROOT)
+            if (cls.contains("appnotsupported") ||
+                msg.contains("appnotsupported") ||
+                msg.contains("not available in your country") ||
+                msg.contains("region") ||
+                msg.contains("http 403") ||
+                msg.contains("403")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun isPlayNotFoundError(t: Throwable): Boolean {
+        var cur: Throwable? = t
+        while (cur != null) {
+            val cls = cur.javaClass.simpleName.lowercase(Locale.ROOT)
+            val msg = cur.message.orEmpty().lowercase(Locale.ROOT)
+            if (cls.contains("notfound") ||
+                msg.contains("404") ||
+                msg.contains("not found") ||
+                msg.contains("item not found") ||
+                msg.contains("doc not found")
+            ) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
     }
 
     /**
@@ -909,6 +1356,13 @@ object UpdatesRepository {
             return InstallSourceTracker.toDownloadSourceId(recorded)
         }
         val recordedSource = InstallSourceTracker.toDownloadSourceId(recorded)
+        // Route mirror-discovered updates directly to the mirror that detected the newer build.
+        when (metadataSource.lowercase(Locale.ROOT)) {
+            "apkpure-updates" -> return DownloadSourceId.APKPURE
+            "aptoide-updates" -> return DownloadSourceId.APTOIDE
+            "uptodown-updates" -> return DownloadSourceId.UPTODOWN
+            "apkcombo-updates" -> return DownloadSourceId.APKCOMBO
+        }
         // If Google Play was the fallback source that found a newer version the recorded
         // third-party mirror did not have, route the update to Google Play directly.
         if (metadataSource.equals("play-updates", ignoreCase = true) &&
@@ -948,30 +1402,125 @@ object UpdatesRepository {
 
     private suspend fun checkThirdPartyMirrorUpdates(
         targets: Map<String, DownloadSourceId>,
-        installedByPkg: Map<String, InstalledAppItem>
+        installedByPkg: Map<String, InstalledAppItem>,
+        regionalPackages: Set<String> = emptySet()
     ): Map<String, MirrorCheckOutcome> = coroutineScope {
         val gate = Semaphore(4)
-        targets.entries.map { (pkg, source) ->
+        val mirrorFallbackOrder = listOf(
+            DownloadSourceId.APKPURE,
+            DownloadSourceId.APTOIDE,
+            DownloadSourceId.UPTODOWN,
+            DownloadSourceId.APKCOMBO
+        )
+        targets.entries.map { (pkg, primarySource) ->
             async(Dispatchers.IO) {
                 gate.withPermit {
                     val installedItem = installedByPkg[pkg] ?: return@withPermit pkg to MirrorCheckOutcome(false)
-                    val outcome = try {
-                        when (source) {
-                            DownloadSourceId.APTOIDE -> checkAptoideLatest(pkg, installedItem)
-                            DownloadSourceId.APKPURE -> checkApkPureLatest(pkg, installedItem)
-                            DownloadSourceId.UPTODOWN -> checkUptodownLatest(pkg, installedItem)
-                            else -> MirrorCheckOutcome(false)
-                        }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "Mirror update check failed pkg=$pkg source=${source.displayName}", t)
-                        MirrorCheckOutcome(false)
+                    val sourcesToTry = if (pkg in regionalPackages) {
+                        listOf(primarySource) + mirrorFallbackOrder.filter { it != primarySource }
+                    } else {
+                        listOf(primarySource)
                     }
-                    pkg to outcome
+                    var lastOutcome = MirrorCheckOutcome(false)
+                    for (source in sourcesToTry) {
+                        val outcome = try {
+                            when (source) {
+                                DownloadSourceId.APTOIDE -> checkAptoideLatest(pkg, installedItem)
+                                DownloadSourceId.APKPURE -> checkApkPureLatest(pkg, installedItem)
+                                DownloadSourceId.UPTODOWN -> checkUptodownLatest(pkg, installedItem)
+                                DownloadSourceId.APKCOMBO -> checkApkComboLatest(pkg, installedItem)
+                                else -> MirrorCheckOutcome(false)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "Mirror update check failed pkg=$pkg source=${source.displayName}", t)
+                            MirrorCheckOutcome(false)
+                        }
+                        if (outcome.updateItem != null) {
+                            lastOutcome = outcome
+                            break
+                        }
+                        if (outcome.checkedSuccessfully) {
+                            lastOutcome = outcome
+                        }
+                    }
+                    pkg to lastOutcome
                 }
             }
         }.awaitAll().toMap()
+    }
+
+    private fun checkApkComboLatest(pkg: String, installedItem: InstalledAppItem): MirrorCheckOutcome {
+        val encoded = URLEncoder.encode(pkg, "UTF-8")
+        val primaryAbi = Build.SUPPORTED_ABIS?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "arm64-v8a"
+        val encodedAbi = URLEncoder.encode(primaryAbi, "UTF-8")
+        val url = "https://apkcombo.com/wp-json/apkcombo/v1/ajax" +
+            "?action=apkcombo_dl&package=$encoded&ui=en&device=phone&arches=$encodedAbi"
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Mobile Safari/537.36")
+            .header("Accept", "application/json")
+            .header("Referer", "https://apkcombo.com/")
+            .build()
+        val body = NetworkModule.baseOkHttpClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return MirrorCheckOutcome(false)
+            resp.body.string()
+        }
+        if (body.isBlank()) return MirrorCheckOutcome(false)
+        val root = runCatching { JSONObject(body) }.getOrNull() ?: return MirrorCheckOutcome(false)
+        val status = root.optString("status").trim().lowercase(Locale.ROOT)
+        if (status != "ready" && status != "catalog") {
+            return MirrorCheckOutcome(false)
+        }
+        val appObj = root.optJSONObject("app")
+        val filesArr = root.optJSONArray("files")
+        val firstFile = if (filesArr != null && filesArr.length() > 0) filesArr.optJSONObject(0) else null
+        val verName = appObj?.optString("version").orEmpty().trim()
+            .ifBlank { firstFile?.optString("version").orEmpty().trim() }
+        val verCode = appObj?.optLong("version_code", 0L)
+            ?.takeIf { it > 0L }
+            ?: firstFile?.optLong("version_code", 0L)
+            ?: 0L
+        if (verName.isBlank() && verCode <= 0L) return MirrorCheckOutcome(false)
+        if (!isEligibleVersionUpdate(
+                installedVersionCode = installedItem.versionCode,
+                installedVersionName = installedItem.versionName,
+                remoteVersionCode = verCode,
+                remoteVersionName = verName
+            )
+        ) {
+            return MirrorCheckOutcome(checkedSuccessfully = true, updateItem = null)
+        }
+        val title = appObj?.optString("name").orEmpty().trim().ifBlank { installedItem.appName }
+        val iconUrl = appObj?.optString("icon").orEmpty().trim().takeIf { it.startsWith("http", true) }
+        val sizeBytes = firstFile?.optLong("size", 0L)?.coerceAtLeast(0L) ?: 0L
+        val playApp = AppInfo(
+            packageName = pkg,
+            name = title,
+            iconUrl = iconUrl,
+            versionName = verName.ifBlank { verCode.toString() },
+            versionCode = verCode,
+            sizeBytes = sizeBytes,
+            source = "apkcombo",
+            isInstalled = true,
+            installState = InstallState.UPDATE,
+            metadataSource = "apkcombo-updates",
+            isFree = true
+        )
+        return MirrorCheckOutcome(
+            checkedSuccessfully = true,
+            updateItem = AppUpdateItem(
+                packageName = pkg,
+                title = title,
+                iconUrl = iconUrl,
+                installedVersionName = installedItem.versionName,
+                newVersionName = verName.ifBlank { verCode.toString() },
+                whatsNew = "",
+                sizeFormatted = if (sizeBytes > 0L) InstalledAppsRepository.formatApkSize(sizeBytes) else "Varies",
+                playApp = playApp
+            )
+        )
     }
 
     private fun checkAptoideLatest(pkg: String, installedItem: InstalledAppItem): MirrorCheckOutcome {
@@ -1042,11 +1591,15 @@ object UpdatesRepository {
     private fun checkApkPureLatest(pkg: String, installedItem: InstalledAppItem): MirrorCheckOutcome {
         val encoded = URLEncoder.encode(pkg, "UTF-8")
         val url = "https://tapi.pureapk.com/v3/get_app_his_version?package_name=$encoded"
+        val deviceAbis = Build.SUPPORTED_ABIS?.filter { it.isNotBlank() }.orEmpty()
+            .ifEmpty { listOf("arm64-v8a", "armeabi-v7a") }
+        val abisJson = deviceAbis.joinToString(",") { "\"$it\"" }
+        val projectAHeader = """{"device_info":{"abis":[$abisJson],"os_ver":"${Build.VERSION.SDK_INT}"}}"""
         val request = Request.Builder()
             .url(url)
-            .header("User-Agent", "Dalvik/2.1.0 (Linux; U; Android 13; Pixel 7 Build/TQ3A.230901.001)")
+            .header("User-Agent", "Dalvik/2.1.0 (Linux; U; Android ${Build.VERSION.RELEASE.ifBlank { "13" }}; Pixel 7 Build/TQ3A.230901.001)")
             .header("Ual-Access-Businessid", "projecta")
-            .header("Ual-Access-ProjectA", """{"device_info":{"abis":["arm64-v8a","armeabi-v7a"],"os_ver":"33"}}""")
+            .header("Ual-Access-ProjectA", projectAHeader)
             .build()
         val body = NetworkModule.baseOkHttpClient.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) return MirrorCheckOutcome(false)
@@ -1056,9 +1609,39 @@ object UpdatesRepository {
         val root = JSONObject(body)
         val list = root.optJSONArray("version_list") ?: return MirrorCheckOutcome(false)
         if (list.length() == 0) return MirrorCheckOutcome(false)
-        val latest = list.optJSONObject(0) ?: return MirrorCheckOutcome(false)
-        val verName = latest.optString("version_name").trim()
-        val verCode = latest.optLong("version_code", 0L)
+        val supportedLower = deviceAbis.map { it.lowercase(Locale.ROOT) }.toSet()
+        var latest: JSONObject? = null
+        for (i in 0 until list.length()) {
+            val candidate = list.optJSONObject(i) ?: continue
+            val candVerName = candidate.optString("version_name").trim()
+            val candAsset = candidate.optJSONObject("asset")
+            val candAssetName = candAsset?.optString("name").orEmpty().trim()
+            if (!com.ios27.appstore.installer.root.ApkCompatibilityValidator.isRemoteVersionAbiCompatible(
+                    versionName = candVerName,
+                    apkName = candAssetName,
+                    supportedAbis = deviceAbis
+                )
+            ) {
+                continue
+            }
+            val candAbisJson = candidate.optJSONArray("abis") ?: candAsset?.optJSONArray("abis")
+            if (candAbisJson != null && candAbisJson.length() > 0) {
+                var anyAbiMatch = false
+                for (j in 0 until candAbisJson.length()) {
+                    val abi = candAbisJson.optString(j).trim().lowercase(Locale.ROOT)
+                    if (abi == "universal" || abi == "noarch" || abi in supportedLower) {
+                        anyAbiMatch = true
+                        break
+                    }
+                }
+                if (!anyAbiMatch) continue
+            }
+            latest = candidate
+            break
+        }
+        val selected = latest ?: return MirrorCheckOutcome(checkedSuccessfully = true, updateItem = null)
+        val verName = selected.optString("version_name").trim()
+        val verCode = selected.optLong("version_code", 0L)
         if (verName.isBlank() && verCode <= 0L) return MirrorCheckOutcome(false)
         if (!isEligibleVersionUpdate(
                 installedVersionCode = installedItem.versionCode,
@@ -1069,8 +1652,8 @@ object UpdatesRepository {
         ) {
             return MirrorCheckOutcome(checkedSuccessfully = true, updateItem = null)
         }
-        val sizeBytes = latest.optJSONObject("asset")?.optLong("size", 0L)?.coerceAtLeast(0L) ?: 0L
-        val whatsNew = latest.optString("whatsnew").trim()
+        val sizeBytes = selected.optJSONObject("asset")?.optLong("size", 0L)?.coerceAtLeast(0L) ?: 0L
+        val whatsNew = selected.optString("whatsnew").trim()
         val playApp = AppInfo(
             packageName = pkg,
             name = installedItem.appName,
@@ -1274,12 +1857,21 @@ object UpdatesRepository {
         installedVersionName: String?,
         remoteVersionCode: Long,
         remoteVersionName: String?,
-        allowLowerSemVerOnHigherVersionCode: Boolean = false
+        allowLowerSemVerOnHigherVersionCode: Boolean = false,
+        allowSameVersionNameOnHigherVersionCode: Boolean = false,
+        packageName: String = ""
     ): Boolean {
+        if (packageName.isNotBlank() && isSuppressedByAntiLoop(packageName, remoteVersionCode)) {
+            return false
+        }
         val normInstalled = normalizeVersionName(installedVersionName)
         val normRemote = normalizeVersionName(remoteVersionName)
         if (normInstalled.isNotEmpty() && normRemote.isNotEmpty()) {
-            if (normRemote == normInstalled) return false
+            if (normRemote == normInstalled) {
+                return allowSameVersionNameOnHigherVersionCode &&
+                    remoteVersionCode > 0L &&
+                    remoteVersionCode > installedVersionCode
+            }
             if (!allowLowerSemVerOnHigherVersionCode && compareSemVer(normRemote, normInstalled) < 0) {
                 return false
             }
@@ -1300,32 +1892,42 @@ object UpdatesRepository {
 
     internal fun pruneResolvedUpdates(
         current: List<AppUpdateItem>,
-        installedVersions: Map<String, Long>
+        installedVersions: Map<String, Long>,
+        allowSameVersionNameForPlay: Boolean = isSignedInPlaySource("play")
     ): List<AppUpdateItem> {
         if (current.isEmpty()) return emptyList()
         return current.filter { item ->
             val installedCode = installedVersions[item.packageName] ?: return@filter false
+            val isPlay = item.playApp.source.equals("play", ignoreCase = true)
             isEligibleVersionUpdate(
                 installedVersionCode = installedCode,
                 installedVersionName = item.installedVersionName,
                 remoteVersionCode = item.playApp.versionCode,
-                remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName }
+                remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                allowLowerSemVerOnHigherVersionCode = isPlay,
+                allowSameVersionNameOnHigherVersionCode = isPlay && allowSameVersionNameForPlay,
+                packageName = item.packageName
             )
         }
     }
 
     internal fun pruneResolvedUpdatesWithNames(
         current: List<AppUpdateItem>,
-        installedInfo: Map<String, Pair<Long, String>>
+        installedInfo: Map<String, Pair<Long, String>>,
+        allowSameVersionNameForPlay: Boolean = isSignedInPlaySource("play")
     ): List<AppUpdateItem> {
         if (current.isEmpty()) return emptyList()
         return current.filter { item ->
             val (installedCode, installedName) = installedInfo[item.packageName] ?: return@filter false
+            val isPlay = item.playApp.source.equals("play", ignoreCase = true)
             isEligibleVersionUpdate(
                 installedVersionCode = installedCode,
                 installedVersionName = installedName,
                 remoteVersionCode = item.playApp.versionCode,
-                remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName }
+                remoteVersionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                allowLowerSemVerOnHigherVersionCode = isPlay,
+                allowSameVersionNameOnHigherVersionCode = isPlay && allowSameVersionNameForPlay,
+                packageName = item.packageName
             )
         }
     }

@@ -512,6 +512,9 @@ fun rememberIosMorphMenuController(): IosMorphMenuController =
 val LocalIosMorphMenuController: ProvidableCompositionLocal<IosMorphMenuController?> =
     staticCompositionLocalOf { null }
 
+val LocalInsideMorphMenu: ProvidableCompositionLocal<Boolean> =
+    staticCompositionLocalOf { false }
+
 private class MorphHostCoordinatesHolder {
     var coordinates: LayoutCoordinates? = null
     var attachedTick by mutableIntStateOf(0)
@@ -830,7 +833,14 @@ fun IosLiquidGlassMorphMenuHost(
                         460.dp
                     }
 
-                    val popupsStyle = LocalLiquidGlassConfig.current.popupsAndMenusStyle
+                    val glassConfig = LocalLiquidGlassConfig.current
+                    val popupsStyle = glassConfig.popupsAndMenusStyle
+                    val synced = resolveRoleSurfaceTuning(
+                        glassConfig = glassConfig,
+                        sectionStyle = popupsStyle,
+                        role = GlassSurfaceRole.POPUP_MENU,
+                        isDark = isDark
+                    )
                     val customRimAlpha = config.rimAlpha ?: if (config.surfaceTintColor != null) 0.78f else null
                     val solidShadowElevationPx = with(density) { 26.dp.toPx() }
                     val solidSurfaceColor = config.surfaceTintColor?.copy(alpha = 0.96f)
@@ -884,35 +894,59 @@ fun IosLiquidGlassMorphMenuHost(
                                 effects = {
                                     val minDim = minOf(size.width, size.height)
                                     if (minDim.isFinite() && minDim > 2f) {
-                                        vibrancy()
-                                        if (blurPx.isFinite() && blurPx > 0.5f) {
-                                            blur(blurPx, edgeTreatment = TileMode.Clamp)
+                                        if (synced == null || synced.vibrancy) {
+                                            vibrancy()
+                                        }
+                                        val effBlurPx = if (synced != null) {
+                                            synced.blurRadiusDp.dp.toPx()
+                                        } else {
+                                            blurPx
+                                        }
+                                        if (effBlurPx.isFinite() && effBlurPx > 0.5f) {
+                                            blur(effBlurPx, edgeTreatment = TileMode.Clamp)
                                         }
                                         if (popupsStyle == GlassSurfaceStyle.LIQUID_GLASS) {
-                                            val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
-                                            val safeRefA = refAmountPx.coerceAtMost(minDim * 0.45f)
-                                            if (safeRefH.isFinite() && safeRefA.isFinite() &&
-                                                safeRefH > 0.5f && safeRefA > 0.5f
-                                            ) {
-                                                lens(
-                                                    refractionHeight = safeRefH,
-                                                    refractionAmount = safeRefA,
-                                                    depthEffect = true,
-                                                    chromaticAberration = false
+                                            if (synced != null) {
+                                                val (lensH, lensA) = synced.clampLensForSize(
+                                                    minDimensionPx = minDim,
+                                                    density = density.density
                                                 )
+                                                if (lensH >= 0.75f && lensA >= 0.75f) {
+                                                    lens(
+                                                        refractionHeight = lensH,
+                                                        refractionAmount = lensA,
+                                                        depthEffect = synced.depthEffect,
+                                                        chromaticAberration = synced.chromaticAberration
+                                                    )
+                                                }
+                                            } else {
+                                                val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
+                                                val safeRefA = refAmountPx.coerceAtMost(minDim * 0.45f)
+                                                if (safeRefH.isFinite() && safeRefA.isFinite() &&
+                                                    safeRefH > 0.5f && safeRefA > 0.5f
+                                                ) {
+                                                    lens(
+                                                        refractionHeight = safeRefH,
+                                                        refractionAmount = safeRefA,
+                                                        depthEffect = true,
+                                                        chromaticAberration = false
+                                                    )
+                                                }
                                             }
                                         }
                                     }
                                 },
                                 highlight = { null },
                                 shadow = {
-                                    if (frameHolder.currentCardAlpha(animProgress.value) <= 0.002f) {
+                                    if (frameHolder.currentCardAlpha(animProgress.value) <= 0.002f ||
+                                        (synced != null && !synced.dropShadow)
+                                    ) {
                                         null
                                     } else {
                                         Shadow(
                                             radius = 26.dp,
                                             offset = DpOffset(0.dp, 12.dp),
-                                            color = shadowColor
+                                            color = synced?.shadowColor ?: shadowColor
                                         )
                                     }
                                 },
@@ -928,8 +962,10 @@ fun IosLiquidGlassMorphMenuHost(
                                     if (customSurfaceTint != null) {
                                         drawRect(customSurfaceTint)
                                     } else {
-                                        drawRect(glassSurfaceTint)
-                                        drawRect(topSpecularWash)
+                                        drawRect(synced?.surfaceColor ?: glassSurfaceTint)
+                                        if (synced == null || synced.topSheen) {
+                                            drawRect(topSpecularWash)
+                                        }
                                     }
                                 }
                             )
@@ -969,7 +1005,9 @@ fun IosLiquidGlassMorphMenuHost(
                                                 this@drawWithContent.drawContent()
                                             }
                                         }
-                                        if (cardAlpha > 0.002f) {
+                                        if (cardAlpha > 0.002f &&
+                                            (popupsStyle == GlassSurfaceStyle.SOLID || synced == null || synced.edgeHighlight)
+                                        ) {
                                             val stroke = 0.75.dp.toPx()
                                             if (size.width > stroke && size.height > stroke) {
                                                 val half = stroke * 0.5f
@@ -1043,7 +1081,9 @@ fun IosLiquidGlassMorphMenuHost(
                                         alpha = if (contentAlpha.isFinite()) contentAlpha.coerceIn(0f, 1f) else 1f
                                     }
                                 ) {
-                                    currentEntry.content(availableMaxHeightDp)
+                                    CompositionLocalProvider(LocalInsideMorphMenu provides true) {
+                                        currentEntry.content(availableMaxHeightDp)
+                                    }
                                 }
                             }
                         },

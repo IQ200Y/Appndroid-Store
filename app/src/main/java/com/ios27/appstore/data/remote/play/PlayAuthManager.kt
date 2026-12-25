@@ -104,7 +104,12 @@ class PlayAuthManager(
             }
 
             cachedSession?.let { restored ->
-                if (isFresh(restored) && restored.device.fingerprint == device.fingerprint) {
+                if (isFresh(restored) &&
+                    restored.device.fingerprint == device.fingerprint &&
+                    restored.device.properties["Platforms"] == device.properties["Platforms"] &&
+                    com.ios27.appstore.installer.root.ApkCompatibilityValidator
+                        .isDeviceProfileAbiCompatibleWithHost(restored.device.properties["Platforms"])
+                ) {
                     return restored.copy(
                         locale = AppLanguageManager.effectivePlayLocale(restored.locale)
                     )
@@ -274,7 +279,16 @@ class PlayAuthManager(
     private fun loadPersisted(): AnonymousSession? = try {
         val blob = preferences.getString(KEY_SESSION_JSON, null) ?: return null
         val session = json.decodeFromString(AnonymousSession.serializer(), blob)
-        if (isFresh(session) && session.device.fingerprint == device.fingerprint) session else null
+        if (isFresh(session) &&
+            session.device.fingerprint == device.fingerprint &&
+            session.device.properties["Platforms"] == device.properties["Platforms"] &&
+            com.ios27.appstore.installer.root.ApkCompatibilityValidator
+                .isDeviceProfileAbiCompatibleWithHost(session.device.properties["Platforms"])
+        ) {
+            session
+        } else {
+            null
+        }
     } catch (_: Exception) {
         // Corrupted blob, unavailable Keystore or a device-config change: just re-mint.
         null

@@ -7,6 +7,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +43,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -102,9 +106,12 @@ import kotlin.math.roundToInt
 import kotlin.math.tanh
 
 const val METABALL_DEFAULT_MERGE_THRESHOLD_DP = 6f
-const val METABALL_MAX_SLOTS = 4
+const val METABALL_MAX_SLOTS = 5
 const val METABALL_MAX_PAIR_K_DP = 20f
 const val METABALL_PAIR_OVERLAP_FULL_K_DP = 8f
+internal const val METABALL_SURFACE_LIQUID = 0
+internal const val METABALL_SURFACE_FROSTED = 1
+internal const val METABALL_SURFACE_SOLID = 2
 private val METABALL_BLEED_DP = 36.dp
 
 /**
@@ -120,15 +127,26 @@ private const val METABALL_SDF_AGSL = """
     uniform float4 s1;
     uniform float4 s2;
     uniform float4 s3;
+    uniform float4 s4;
     uniform float4 t0;
     uniform float4 t1;
     uniform float4 t2;
     uniform float4 t3;
+    uniform float4 t4;
     uniform float4 rad;
+    uniform float rad4;
     uniform float density;
     uniform float isDark;
     uniform float2 layerSize;
     uniform float refractionScale;
+    uniform float caScale;
+    uniform float rimScale;
+    uniform float shadowScale;
+    uniform float sheenScale;
+    uniform float2 btnLensPx;
+    uniform int hasRailSlot;
+    uniform float highlightAlpha;
+    uniform int surfaceMode;
 
     float sdRoundBox(float2 p, float2 b, float r) {
         float cr = min(r, min(b.x, b.y));
@@ -170,6 +188,9 @@ private const val METABALL_SDF_AGSL = """
                     d = min(d, sdRoundBox(p - s2.xy, s2.zw, rad.z));
                     if (count >= 4) {
                         d = min(d, sdRoundBox(p - s3.xy, s3.zw, rad.w));
+                        if (count >= 5) {
+                            d = min(d, sdRoundBox(p - s4.xy, s4.zw, rad4));
+                        }
                     }
                 }
             }
@@ -187,6 +208,13 @@ private const val METABALL_SDF_AGSL = """
                     d = min(d, pairBlend(d0, d3, s0, s3, rad.x, rad.w));
                     d = min(d, pairBlend(d1, d3, s1, s3, rad.y, rad.w));
                     d = min(d, pairBlend(d2, d3, s2, s3, rad.z, rad.w));
+                    if (count >= 5) {
+                        float d4 = sdRoundBox(p - s4.xy, s4.zw, rad4);
+                        d = min(d, pairBlend(d0, d4, s0, s4, rad.x, rad4));
+                        d = min(d, pairBlend(d1, d4, s1, s4, rad.y, rad4));
+                        d = min(d, pairBlend(d2, d4, s2, s4, rad.z, rad4));
+                        d = min(d, pairBlend(d3, d4, s3, s4, rad.w, rad4));
+                    }
                 }
             }
         }
@@ -215,98 +243,232 @@ private const val METABALL_SDF_AGSL = """
                     float w3 = exp(-k * max(d3, 0.0));
                     acc += t3 * w3;
                     sumW += w3;
+                    if (count >= 5) {
+                        float d4 = sdRoundBox(p - s4.xy, s4.zw, rad4);
+                        float w4 = exp(-k * max(d4, 0.0));
+                        acc += t4 * w4;
+                        sumW += w4;
+                    }
                 }
             }
         }
         return sumW > 0.0001 ? (acc / sumW) : t0;
     }
 
+    float evalButtonsOnly(float2 p) {
+        if (count < 2) return 100000.0;
+        float d1 = sdRoundBox(p - s1.xy, s1.zw, rad.y);
+        float d = d1;
+        if (count >= 3) {
+            float d2 = sdRoundBox(p - s2.xy, s2.zw, rad.z);
+            d = min(d, pairBlend(d1, d2, s1, s2, rad.y, rad.z));
+            if (count >= 4) {
+                float d3 = sdRoundBox(p - s3.xy, s3.zw, rad.w);
+                d = min(d, pairBlend(d1, d3, s1, s3, rad.y, rad.w));
+                d = min(d, pairBlend(d2, d3, s2, s3, rad.z, rad.w));
+                if (count >= 5) {
+                    float d4 = sdRoundBox(p - s4.xy, s4.zw, rad4);
+                    d = min(d, pairBlend(d1, d4, s1, s4, rad.y, rad4));
+                    d = min(d, pairBlend(d2, d4, s2, s4, rad.z, rad4));
+                    d = min(d, pairBlend(d3, d4, s3, s4, rad.w, rad4));
+                }
+            }
+        }
+        return d;
+    }
+
+    float maxRailPairK() {
+        float mk = 0.0;
+        if (count >= 2) mk = max(mk, computePairK(s0, s1, rad.x, rad.y));
+        if (count >= 3) mk = max(mk, computePairK(s0, s2, rad.x, rad.z));
+        if (count >= 4) mk = max(mk, computePairK(s0, s3, rad.x, rad.w));
+        if (count >= 5) mk = max(mk, computePairK(s0, s4, rad.x, rad4));
+        return mk;
+    }
+
+    half3 samplePremul(float2 uv, float2 minUv, float2 maxUv) {
+        half4 c = content.eval(clamp(uv, minUv, maxUv));
+        return half3(
+            c.a > 0.001 ? c.r / c.a : 0.0,
+            c.a > 0.001 ? c.g / c.a : 0.0,
+            c.a > 0.001 ? c.b / c.a : 0.0
+        );
+    }
+
     half4 main(float2 fragCoord) {
         float d = evalScene(fragCoord);
-        float maxShadowExtent = 12.0 * density;
-        if (d > maxShadowExtent) {
+        float shadowRadius = 8.0 * density;
+        if (d > shadowRadius + 1.5 * density) {
             return half4(0.0);
         }
 
+        // Contact-localized mask when `hasRailSlot == 1`: keep the native Side rail 100%
+        // untouched underneath and emit pixels strictly for the companion button(s), liquid
+        // neck, and a soft 8.dp feather into the rail cap.
+        float dRail = 100000.0;
+        float btnZone = 1.0;
+        float contactMask = 1.0;
+        float railEdgeMask = 1.0;
+        if (hasRailSlot == 1) {
+            dRail = sdRoundBox(fragCoord - s0.xy, s0.zw, rad.x);
+            float dBtns = evalButtonsOnly(fragCoord);
+            float mk = maxRailPairK();
+            btnZone = 1.0 - smoothstep(mk * 0.65, mk * 1.05 + 2.0 * density, dBtns);
+            if (btnZone <= 0.001) {
+                return half4(0.0);
+            }
+            float railExteriorFade = smoothstep(-8.0 * density, 1.0 * density, dRail);
+            float insideBtnCover = 1.0 - smoothstep(-2.0 * density, 2.0 * density, dBtns);
+            float railBodyMask = clamp(max(railExteriorFade, insideBtnCover * 0.78), 0.0, 1.0);
+            contactMask = btnZone * railBodyMask;
+            railEdgeMask = btnZone * smoothstep(-1.5 * density, 2.0 * density, dRail);
+        }
+
         float shadowAlpha = 0.0;
-        half3 shadowRgb = half3(0.0);
-        if (d > -1.0) {
-            float dShadow = evalScene(fragCoord - float2(0.0, 2.2 * density));
-            float shadowFalloff = 1.0 - smoothstep(-0.5 * density, 10.0 * density, dShadow);
-            float shadowOuterFade = 1.0 - smoothstep(10.0 * density, maxShadowExtent, d);
-            shadowAlpha = shadowFalloff * shadowFalloff * shadowOuterFade * (isDark > 0.5 ? 0.34 : 0.14);
+        if (shadowScale > 0.001 && d > -1.0) {
+            float dShadow = evalScene(fragCoord - float2(0.0, 3.0 * density));
+            if (dShadow < shadowRadius) {
+                float u = clamp(max(dShadow, 0.0) / max(shadowRadius, 0.0001), 0.0, 1.0);
+                float falloff = (1.0 - u) * (1.0 - u) * (1.0 - u);
+                float shadowStrength = (surfaceMode == 2)
+                    ? (isDark > 0.5 ? 0.26 : 0.12)
+                    : (isDark > 0.5 ? 0.26 : 0.14);
+                shadowAlpha = falloff * shadowStrength * shadowScale * railEdgeMask;
+            }
         }
 
         if (d > 1.0) {
-            return half4(shadowRgb, half(shadowAlpha));
+            return half4(0.0, 0.0, 0.0, half(shadowAlpha));
         }
 
-        float eps = 1.0;
-        float2 grad = float2(
-            evalScene(fragCoord + float2(eps, 0.0)) - evalScene(fragCoord - float2(eps, 0.0)),
-            evalScene(fragCoord + float2(0.0, eps)) - evalScene(fragCoord - float2(0.0, eps))
-        );
-        float gradLen = length(grad);
-        float2 n = gradLen > 0.0001 ? (grad / gradLen) : float2(0.0, -1.0);
+        // Unrolled per-slot exponential weights for smooth tint & vertical sheen blending.
+        float kW = 0.14 / max(density, 0.5);
+        float w0 = count >= 1 ? exp(-kW * max(sdRoundBox(fragCoord - s0.xy, s0.zw, rad.x), 0.0)) : 0.0;
+        float w1 = count >= 2 ? exp(-kW * max(sdRoundBox(fragCoord - s1.xy, s1.zw, rad.y), 0.0)) : 0.0;
+        float w2 = count >= 3 ? exp(-kW * max(sdRoundBox(fragCoord - s2.xy, s2.zw, rad.z), 0.0)) : 0.0;
+        float w3 = count >= 4 ? exp(-kW * max(sdRoundBox(fragCoord - s3.xy, s3.zw, rad.w), 0.0)) : 0.0;
+        float w4 = count >= 5 ? exp(-kW * max(sdRoundBox(fragCoord - s4.xy, s4.zw, rad4), 0.0)) : 0.0;
+        float sumW = max(w0 + w1 + w2 + w3 + w4, 0.0001);
+        float4 blendedTint = (t0 * w0 + t1 * w1 + t2 * w2 + t3 * w3 + t4 * w4) / sumW;
 
-        float edge = smoothstep(-10.0 * density, 0.0, d);
-        float2 minUv = float2(1.0, 1.0);
-        float2 maxUv = max(layerSize - float2(1.0, 1.0), minUv);
-        half3 refracted;
-        if (refractionScale <= 0.001) {
-            half4 c = content.eval(clamp(fragCoord, minUv, maxUv));
-            refracted = half3(
-                c.a > 0.001 ? c.r / c.a : 0.0,
-                c.a > 0.001 ? c.g / c.a : 0.0,
-                c.a > 0.001 ? c.b / c.a : 0.0
-            );
+        half3 rgb;
+        if (surfaceMode == 2) {
+            // SOLID: 0 backdrop texture fetches, 0 lens, 0 blur, 0 sheen, crisp 0.75.dp border.
+            rgb = half3(blendedTint.rgb);
+            float rimW = max(0.75 * density, 1.0);
+            float rimMask = smoothstep(-rimW - 0.45, -rimW * 0.15, d) *
+                (1.0 - smoothstep(-0.25, 0.45, d));
+            if (hasRailSlot == 1) {
+                rimMask *= btnZone * smoothstep(-1.5 * density, 1.0 * density, dRail);
+            }
+            if (isDark > 0.5) {
+                rgb = mix(rgb, half3(1.0), half(clamp(rimMask * 0.16 * rimScale, 0.0, 0.30)));
+            } else {
+                rgb = mix(rgb, half3(0.0), half(clamp(rimMask * 0.10 * rimScale, 0.0, 0.25)));
+            }
         } else {
-            float2 refractedUv = fragCoord - n * edge * 8.0 * density * refractionScale;
-            float2 caOffset = n * edge * 1.2 * density * refractionScale;
+            float f0 = clamp((fragCoord.y - (s0.y - s0.w)) / max(2.0 * s0.w, 1.0), 0.0, 1.0);
+            float f1 = clamp((fragCoord.y - (s1.y - s1.w)) / max(2.0 * s1.w, 1.0), 0.0, 1.0);
+            float f2 = clamp((fragCoord.y - (s2.y - s2.w)) / max(2.0 * s2.w, 1.0), 0.0, 1.0);
+            float f3 = clamp((fragCoord.y - (s3.y - s3.w)) / max(2.0 * s3.w, 1.0), 0.0, 1.0);
+            float f4 = clamp((fragCoord.y - (s4.y - s4.w)) / max(2.0 * s4.w, 1.0), 0.0, 1.0);
+            float topFrac;
+            if (hasRailSlot == 1) {
+                float btnSumW = max(w1 + w2 + w3 + w4, 0.0001);
+                topFrac = (f1 * w1 + f2 * w2 + f3 * w3 + f4 * w4) / btnSumW;
+            } else {
+                topFrac = (f0 * w0 + f1 * w1 + f2 * w2 + f3 * w3 + f4 * w4) / sumW;
+            }
 
-            half4 cR = content.eval(clamp(refractedUv + caOffset, minUv, maxUv));
-            half4 cG = content.eval(clamp(refractedUv, minUv, maxUv));
-            half4 cB = content.eval(clamp(refractedUv - caOffset, minUv, maxUv));
+            float2 minUv = float2(1.0, 1.0);
+            float2 maxUv = max(layerSize - float2(1.0, 1.0), minUv);
 
-            refracted = half3(
-                cR.a > 0.001 ? cR.r / cR.a : 0.0,
-                cG.a > 0.001 ? cG.g / cG.a : 0.0,
-                cB.a > 0.001 ? cB.b / cB.a : 0.0
-            );
+            if (surfaceMode == 1) {
+                // FROSTED: 0 lens refraction, 0 CA, blurred frosted backdrop + soft uniform vertical rim.
+                half3 refracted = samplePremul(fragCoord, minUv, maxUv);
+                rgb = mix(refracted, half3(blendedTint.rgb), half(blendedTint.a));
+
+                float sheenAmt = clamp(1.0 - topFrac, 0.0, 1.0) * (isDark > 0.5 ? 0.11 : 0.24) * sheenScale;
+                rgb = mix(rgb, half3(1.0), half(sheenAmt));
+
+                float rimW = max(0.85 * density, 1.0);
+                float rimMask = smoothstep(-rimW - 0.45, -rimW * 0.15, d) *
+                    (1.0 - smoothstep(-0.25, 0.45, d));
+                if (hasRailSlot == 1) {
+                    rimMask *= btnZone * smoothstep(-1.5 * density, 1.0 * density, dRail);
+                }
+                float frostedRim = isDark > 0.5
+                    ? mix(0.42, 0.10, clamp(topFrac, 0.0, 1.0))
+                    : mix(0.90, 0.26, clamp(topFrac, 0.0, 1.0));
+                rgb = mix(rgb, half3(1.0), half(clamp(rimMask * frostedRim * rimScale, 0.0, 0.90)));
+            } else {
+                // LIQUID_GLASS: curved convex dome lens refraction, CA, top sheen & diagonal specular rim.
+                float eps = 1.0;
+                float2 grad = float2(
+                    evalScene(fragCoord + float2(eps, 0.0)) - evalScene(fragCoord - float2(eps, 0.0)),
+                    evalScene(fragCoord + float2(0.0, eps)) - evalScene(fragCoord - float2(0.0, eps))
+                );
+                float gradLen = length(grad);
+                float2 n = gradLen > 0.0001 ? (grad / gradLen) : float2(0.0, -1.0);
+
+                float refH = max(btnLensPx.x, 0.0);
+                float refA = max(btnLensPx.y, 0.0);
+                float2 refractedUv = fragCoord;
+                float2 caOffset = float2(0.0);
+                float caMag = 0.0;
+                if (refractionScale > 0.001 && refH >= 0.75 && refA >= 0.75) {
+                    float h = clamp(-d / max(refH, 0.0001), 0.0, 1.0);
+                    float t = 1.0 - h;
+                    float dome = 1.0 - sqrt(max(0.0, 1.0 - t * t));
+                    float disp = dome * refA * 0.58 * refractionScale;
+                    refractedUv = fragCoord - n * disp;
+                    caMag = min(disp * 0.10, 2.2 * density) * caScale;
+                    caOffset = n * caMag;
+                }
+
+                half3 refracted;
+                if (caMag <= 0.05) {
+                    refracted = samplePremul(refractedUv, minUv, maxUv);
+                } else {
+                    half3 cR = samplePremul(refractedUv + caOffset, minUv, maxUv);
+                    half3 cG = samplePremul(refractedUv, minUv, maxUv);
+                    half3 cB = samplePremul(refractedUv - caOffset, minUv, maxUv);
+                    refracted = half3(cR.r, cG.g, cB.b);
+                }
+
+                rgb = mix(refracted, half3(blendedTint.rgb), half(blendedTint.a));
+
+                float sheenAmt = clamp(1.0 - topFrac, 0.0, 1.0) * (isDark > 0.5 ? 0.11 : 0.24) * sheenScale;
+                rgb = mix(rgb, half3(1.0), half(sheenAmt));
+
+                float rimW = max(1.0 * density, 1.0);
+                float rimMask = smoothstep(-rimW - 0.55, -rimW * 0.20, d) *
+                    (1.0 - smoothstep(-0.30, 0.45, d)) * railEdgeMask;
+                float2 keyLight = float2(-0.7071, -0.7071);
+                float primarySpec = pow(clamp(dot(n, keyLight), 0.0, 1.0), 1.5);
+                float secondarySpec = pow(clamp(dot(n, -keyLight), 0.0, 1.0), 1.8);
+                float effectiveRimAlpha = highlightAlpha * (0.22 + 0.78 * max(primarySpec, 0.62 * secondarySpec));
+                if (isDark > 0.5) {
+                    rgb = mix(rgb, half3(1.0), half(clamp(rimMask * effectiveRimAlpha * rimScale, 0.0, 0.92)));
+                } else {
+                    rgb = mix(rgb, half3(0.84, 0.86, 0.90), half(clamp(rimMask * 0.36 * rimScale, 0.0, 1.0)));
+                    rgb = mix(rgb, half3(1.0), half(clamp(rimMask * effectiveRimAlpha * rimScale, 0.0, 0.95)));
+                }
+            }
         }
 
-        float4 blendedTint = evalTint(fragCoord);
-        half3 rgb = mix(refracted, half3(blendedTint.rgb), half(blendedTint.a));
-
-        float topSheen = clamp(-n.y, 0.0, 1.0) * edge * (isDark > 0.5 ? 0.025 : 0.08);
-        rgb = clamp(rgb + half3(topSheen), half3(0.0), half3(1.0));
-
-        float rim = smoothstep(-1.1 * density, -0.25 * density, d) * (1.0 - smoothstep(-0.25, 0.45, d));
-        float2 keyLight = normalize(float2(-0.65, -0.75));
-        float primarySpecular = pow(clamp(dot(n, keyLight), 0.0, 1.0), 1.4);
-        float secondaryGlint = pow(clamp(dot(n, -keyLight), 0.0, 1.0), 2.2);
-        if (isDark > 0.5) {
-            // Whisper-subtle edge rim matching resting glass border (zero white body washout on drag)
-            float rimMod = 0.06 + 0.16 * primarySpecular + 0.07 * secondaryGlint;
-            rgb = mix(rgb, half3(1.0), half(clamp(rim * rimMod, 0.0, 0.35)));
-        } else {
-            // Subtle cool silver outer hairline on white canvas + crisp top-left specular gleam
-            float edgeStroke = smoothstep(-1.15 * density, -0.25 * density, d) * (1.0 - smoothstep(-0.25, 0.45, d));
-            rgb = mix(rgb, half3(0.84, 0.86, 0.90), half(clamp(edgeStroke * 0.42, 0.0, 1.0)));
-            rgb = mix(rgb, half3(1.0), half(clamp(rim * (0.28 + 0.42 * primarySpecular + 0.14 * secondaryGlint), 0.0, 0.72)));
-        }
-
-        float alpha = 1.0 - smoothstep(-0.75, 0.75, d);
-        return half4(rgb * half(alpha) + shadowRgb * half(1.0 - alpha), half(max(alpha, shadowAlpha)));
+        float alpha = (1.0 - smoothstep(-0.75, 0.75, d)) * contactMask;
+        float finalAlpha = alpha + shadowAlpha * (1.0 - alpha);
+        return half4(rgb * half(alpha), half(finalAlpha));
     }
 """
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun createMetaballSdfShader(): RuntimeShader? =
+internal fun createMetaballSdfShader(): RuntimeShader? =
     runCatching { RuntimeShader(METABALL_SDF_AGSL) }.getOrNull()
 
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-private fun buildMetaballRenderEffect(
+internal fun buildMetaballRenderEffect(
     shader: RuntimeShader,
     packed: PackedMetaballUniforms,
     slotTints: FloatArray,
@@ -315,7 +477,22 @@ private fun buildMetaballRenderEffect(
     layerWidth: Float,
     layerHeight: Float,
     metaballEnabled: Boolean = true,
-    refractionScale: Float = 1f
+    refractionScale: Float = 1f,
+    caScale: Float = 1f,
+    rimScale: Float = 1f,
+    shadowScale: Float = 1f,
+    sheenScale: Float = 1f,
+    btnLensHeightPx: Float = 14f * density,
+    btnLensAmountPx: Float = 26f * density,
+    railLensHeightPx: Float = 0f,
+    railLensAmountPx: Float = 0f,
+    hasRailSlot: Boolean = false,
+    highlightAlpha: Float = if (isDark) 0.85f else 0.95f,
+    railHighlightTop: Float = if (isDark) 0.58f else 0.88f,
+    railHighlightBottom: Float = if (isDark) 0.16f else 0.28f,
+    railExtraBlurPx: Float = 0f,
+    railGlowScale: Float = 0f,
+    surfaceMode: Int = METABALL_SURFACE_LIQUID
 ): RenderEffect {
     val anyMerging = if (metaballEnabled && hasAnyMergingPair(packed, density)) 1 else 0
     shader.setIntUniform("count", packed.count)
@@ -348,10 +525,22 @@ private fun buildMetaballRenderEffect(
         packed.s3.halfWidth,
         packed.s3.halfHeight
     )
+    shader.setFloatUniform(
+        "s4",
+        packed.s4.centerX,
+        packed.s4.centerY,
+        packed.s4.halfWidth,
+        packed.s4.halfHeight
+    )
     shader.setFloatUniform("t0", slotTints[0], slotTints[1], slotTints[2], slotTints[3])
     shader.setFloatUniform("t1", slotTints[4], slotTints[5], slotTints[6], slotTints[7])
     shader.setFloatUniform("t2", slotTints[8], slotTints[9], slotTints[10], slotTints[11])
     shader.setFloatUniform("t3", slotTints[12], slotTints[13], slotTints[14], slotTints[15])
+    if (slotTints.size >= 20) {
+        shader.setFloatUniform("t4", slotTints[16], slotTints[17], slotTints[18], slotTints[19])
+    } else {
+        shader.setFloatUniform("t4", slotTints[0], slotTints[1], slotTints[2], slotTints[3])
+    }
     shader.setFloatUniform(
         "rad",
         packed.s0.radius,
@@ -359,10 +548,19 @@ private fun buildMetaballRenderEffect(
         packed.s2.radius,
         packed.s3.radius
     )
+    shader.setFloatUniform("rad4", packed.s4.radius)
     shader.setFloatUniform("density", density)
     shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
     shader.setFloatUniform("layerSize", layerWidth, layerHeight)
     shader.setFloatUniform("refractionScale", refractionScale)
+    shader.setFloatUniform("caScale", caScale)
+    shader.setFloatUniform("rimScale", rimScale)
+    shader.setFloatUniform("shadowScale", shadowScale)
+    shader.setFloatUniform("sheenScale", sheenScale)
+    shader.setFloatUniform("btnLensPx", btnLensHeightPx, btnLensAmountPx)
+    shader.setIntUniform("hasRailSlot", if (hasRailSlot) 1 else 0)
+    shader.setFloatUniform("highlightAlpha", highlightAlpha)
+    shader.setIntUniform("surfaceMode", surfaceMode)
     return android.graphics.RenderEffect
         .createRuntimeShaderEffect(shader, "content")
         .asComposeRenderEffect()
@@ -401,7 +599,8 @@ data class PackedMetaballUniforms(
     val s0: PackedMetaballSlot = PackedMetaballSlot(),
     val s1: PackedMetaballSlot = PackedMetaballSlot(),
     val s2: PackedMetaballSlot = PackedMetaballSlot(),
-    val s3: PackedMetaballSlot = PackedMetaballSlot()
+    val s3: PackedMetaballSlot = PackedMetaballSlot(),
+    val s4: PackedMetaballSlot = PackedMetaballSlot()
 )
 
 /** Signed distance to an axis-aligned rounded box centered at `(cx, cy)` — mirrors AGSL `sdRoundBox`. */
@@ -471,6 +670,26 @@ fun computePairEdgeGap(a: PackedMetaballSlot, b: PackedMetaballSlot): Float =
     )
 
 /**
+ * Exact Euclidean edge-to-edge distance between a circle and a vertical capsule
+ * (`sdVerticalCapsule(circleCenter, capsuleCenter, halfW, halfH) - circleRadius`),
+ * mathematically identical to [computePairEdgeGap] when `capsule.radius == capsule.halfWidth`.
+ */
+internal fun computeVerticalCapsuleCircleEdgeGap(
+    circleCx: Float,
+    circleCy: Float,
+    circleRadius: Float,
+    capsuleCx: Float,
+    capsuleCy: Float,
+    capsuleHalfW: Float,
+    capsuleHalfH: Float
+): Float {
+    val segHalf = max(capsuleHalfH - capsuleHalfW, 0f)
+    val dx = circleCx - capsuleCx
+    val dy = (circleCy - capsuleCy) - (circleCy - capsuleCy).coerceIn(-segHalf, segHalf)
+    return hypot(dx, dy) - (capsuleHalfW + circleRadius)
+}
+
+/**
  * Per-pair metaball smooth-min radius `k` in pixels — strictly `0f` when `edgeGap >= 6.dp`,
  * smoothly ramping up to `20.dp` at `8.dp` overlap — mirrors AGSL `computePairK`.
  */
@@ -500,6 +719,12 @@ private fun hasAnyMergingPair(packed: PackedMetaballUniforms, density: Float): B
         if (computePairEdgeGap(packed.s0, packed.s3) <= thresholdPx) return true
         if (computePairEdgeGap(packed.s1, packed.s3) <= thresholdPx) return true
         if (computePairEdgeGap(packed.s2, packed.s3) <= thresholdPx) return true
+    }
+    if (packed.count >= 5) {
+        if (computePairEdgeGap(packed.s0, packed.s4) <= thresholdPx) return true
+        if (computePairEdgeGap(packed.s1, packed.s4) <= thresholdPx) return true
+        if (computePairEdgeGap(packed.s2, packed.s4) <= thresholdPx) return true
+        if (computePairEdgeGap(packed.s3, packed.s4) <= thresholdPx) return true
     }
     return false
 }
@@ -554,6 +779,13 @@ fun evalMetaballSceneSdf(
                         d,
                         computeSdfRoundBox(px, py, s3.centerX, s3.centerY, s3.halfWidth, s3.halfHeight, s3.radius)
                     )
+                    if (uniforms.count >= 5) {
+                        val s4 = uniforms.s4
+                        d = min(
+                            d,
+                            computeSdfRoundBox(px, py, s4.centerX, s4.centerY, s4.halfWidth, s4.halfHeight, s4.radius)
+                        )
+                    }
                 }
             }
         }
@@ -598,13 +830,29 @@ fun evalMetaballSceneSdf(
                 d = min(d, evalPairBlendSdf(d0, d3, s0, s3, density))
                 d = min(d, evalPairBlendSdf(d1, d3, s1, s3, density))
                 d = min(d, evalPairBlendSdf(d2, d3, s2, s3, density))
+                if (uniforms.count >= 5) {
+                    val s4 = uniforms.s4
+                    val d4 = computeSdfRoundBox(
+                        px = px,
+                        py = py,
+                        cx = s4.centerX,
+                        cy = s4.centerY,
+                        halfWidth = s4.halfWidth,
+                        halfHeight = s4.halfHeight,
+                        radius = s4.radius
+                    )
+                    d = min(d, evalPairBlendSdf(d0, d4, s0, s4, density))
+                    d = min(d, evalPairBlendSdf(d1, d4, s1, s4, density))
+                    d = min(d, evalPairBlendSdf(d2, d4, s2, s4, density))
+                    d = min(d, evalPairBlendSdf(d3, d4, s3, s4, density))
+                }
             }
         }
     }
     return d
 }
 
-/** Packs up to 4 live member geometries into padded-layer coordinates for the AGSL uniforms. */
+/** Packs up to 5 live member geometries into padded-layer coordinates for the AGSL uniforms. */
 fun packMetaballUniforms(
     slots: List<MetaballSlotInput>,
     padPx: Float
@@ -629,7 +877,8 @@ fun packMetaballUniforms(
         s0 = slotAt(0),
         s1 = slotAt(1),
         s2 = slotAt(2),
-        s3 = slotAt(3)
+        s3 = slotAt(3),
+        s4 = slotAt(4)
     )
 }
 
@@ -962,7 +1211,7 @@ fun LiquidGlassMetaballGroup(
     minMagneticPull: Dp = 2.dp,
     maxMagneticPull: Dp = 4.dp,
     spacing: Dp = 10.dp,
-    blurRadius: Dp = 20.dp,
+    blurRadius: Dp = 1.5.dp,
     refractionHeight: Dp = 14.dp,
     refractionAmount: Dp = 26.dp,
     surfaceColor: Color? = null,
@@ -978,6 +1227,12 @@ fun LiquidGlassMetaballGroup(
     val metaballContact = glassConfig.metaballContactEnabled
     val resolvedIsDark = isDarkGlass ?: LocalAppColors.current.isDark
     val density = LocalDensity.current
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = buttonsStyle,
+        role = GlassSurfaceRole.BUTTON_OR_PILL,
+        isDark = resolvedIsDark
+    )
     val mergeThresholdPx = with(density) { mergeThreshold.toPx() }
     val maxDisplacementPx = with(density) { maxDragDisplacement.toPx() }
     val dragScalePx = with(density) { dragScale.toPx() }
@@ -987,7 +1242,7 @@ fun LiquidGlassMetaballGroup(
     val resolvedSurfaceColor = surfaceColor ?: if (resolvedIsDark) {
         Color.White.copy(alpha = 0.08f)
     } else {
-        Color.White.copy(alpha = 0.24f)
+        Color.White.copy(alpha = 0.18f)
     }
     val topSheenBrush = remember(resolvedIsDark) {
         Brush.verticalGradient(
@@ -1039,9 +1294,14 @@ fun LiquidGlassMetaballGroup(
                 maxPullPx = maxPullPx,
                 mergeThresholdPx = mergeThresholdPx,
                 blurRadius = blurRadius,
+                refractionHeight = refractionHeight,
+                refractionAmount = refractionAmount,
+                highlightAlphaOverride = highlightAlpha,
+                shadowColorOverride = shadowColor,
                 defaultSurfaceColor = resolvedSurfaceColor,
                 topSheenBrush = topSheenBrush,
                 rimBrush = rimBrush,
+                synced = synced,
                 modifier = Modifier.matchParentSize()
             )
 
@@ -1102,9 +1362,14 @@ private fun UnifiedMetaballGlassLayer(
     maxPullPx: Float,
     mergeThresholdPx: Float,
     blurRadius: Dp,
+    refractionHeight: Dp,
+    refractionAmount: Dp,
+    highlightAlphaOverride: Float?,
+    shadowColorOverride: Color?,
     defaultSurfaceColor: Color,
     topSheenBrush: Brush,
     rimBrush: Brush,
+    synced: ResolvedGlassSurfaceTuning? = null,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
@@ -1124,198 +1389,475 @@ private fun UnifiedMetaballGlassLayer(
         }
     }
 
-    if (useLiveBackdrop && backdrop != null) {
-        val fallbackBackdropColor = if (isDark) Color.Black else Color.White
-        if (buttonsStyle == GlassSurfaceStyle.FROSTED) {
-            val frostedTintColor = if (isDark) {
+    val canUseApi33UnifiedSdf = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        (buttonsStyle == GlassSurfaceStyle.SOLID || (useLiveBackdrop && backdrop != null))
+
+    if (canUseApi33UnifiedSdf) {
+        val shader = remember { createMetaballSdfShader() }
+        if (shader != null) {
+            val fallbackBackdropColor = if (isDark) Color.Black else Color.White
+            val densityScale = density.density
+            val padPx = bleedPxInt.toFloat()
+            val slotsBuffer = remember { ArrayList<MetaballSlotInput>(METABALL_MAX_SLOTS) }
+            val tintsBuffer = remember { FloatArray(METABALL_MAX_SLOTS * 4) }
+
+            val idleTintColor = synced?.surfaceColor ?: defaultSurfaceColor
+            val idleHighlightAlpha = highlightAlphaOverride ?: synced?.highlightAlpha ?: if (isDark) 0.85f else 0.95f
+            val idleShadowColor = shadowColorOverride ?: synced?.shadowColor ?: Color.Black.copy(alpha = if (isDark) 0.26f else 0.14f)
+
+            val frostedBaseTint = synced?.surfaceColor ?: if (isDark) {
                 Color(0xFF262629).copy(alpha = 0.56f)
             } else {
                 Color(0xFFF5F7FA).copy(alpha = 0.68f)
             }
-            val frostedHighlightAlpha = if (isDark) 0.52f else 0.90f
-            val frostedShadowColor = Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f)
-            val members = groupState.orderedActiveMembers()
-            Layout(
-                modifier = modifier.graphicsLayer { clip = false },
-                content = {
-                    for (i in members.indices) {
-                        val member = members[i]
-                        val memberBlurPx = with(density) {
-                            max(member.blurRadiusOverride ?: blurRadius, 14.dp).toPx()
-                        }
-                        val memberElevation = member.elevationOverride
-                        key(member.key) {
-                            Box(
-                                modifier = Modifier
-                                    .graphicsLayer {
-                                        clip = false
-                                        if (isOverlayOpen || !groupState.isAnyMemberActive()) {
-                                            translationX = 0f
-                                            translationY = 0f
-                                            scaleX = 1f
-                                            scaleY = 1f
-                                            return@graphicsLayer
-                                        }
-                                        val allMembers = groupState.orderedActiveMembers()
-                                        val pose = groupState.computePose(
-                                            member = member,
-                                            allMembers = allMembers,
-                                            maxDisplacementPx = maxDisplacementPx,
-                                            minMagneticPullPx = minPullPx,
-                                            maxMagneticPullPx = maxPullPx,
-                                            mergeThresholdPx = mergeThresholdPx,
-                                            metaballEnabled = metaballEnabled
-                                        )
-                                        translationX = pose.tx
-                                        translationY = pose.ty
-                                        scaleX = pose.sx
-                                        scaleY = pose.sy
-                                    }
-                                    .drawBackdrop(
-                                        backdrop = backdrop,
-                                        shape = { CircleShape },
-                                        effects = {
-                                            vibrancy()
-                                            blur(memberBlurPx)
-                                        },
-                                        highlight = {
-                                            Highlight(
-                                                width = 1.dp,
-                                                alpha = frostedHighlightAlpha,
-                                                style = HighlightStyle.Default
-                                            )
-                                        },
-                                        shadow = {
-                                            Shadow(
-                                                radius = memberElevation,
-                                                offset = DpOffset(0.dp, 2.2.dp),
-                                                color = frostedShadowColor
-                                            )
-                                        },
-                                        onDrawBackdrop = { drawBackdrop ->
-                                            drawRect(fallbackBackdropColor)
-                                            drawBackdrop()
-                                        },
-                                        onDrawSurface = {
-                                            drawRect(member.surfaceColorOverride ?: frostedTintColor)
-                                            drawRect(topSheenBrush)
-                                        }
-                                    )
+            val solidBaseColor = synced?.surfaceColor ?: if (isDark) Color(0xFF2C2C2E) else Color.White
+            val solidBorderColor = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.10f)
+            val solidShadowColor = synced?.shadowColor ?: Color.Black.copy(alpha = if (isDark) 0.30f else 0.13f)
+
+            fun resolveFrostedTint(member: MetaballMemberState): Color {
+                if (synced != null) return frostedBaseTint
+                val ov = member.surfaceColorOverride
+                return if (ov != null && ov.alpha >= 0.40f) ov else frostedBaseTint
+            }
+
+            fun resolveSolidFill(member: MetaballMemberState): Color {
+                if (synced != null) return solidBaseColor.copy(alpha = 1f)
+                return (member.surfaceColorOverride?.compositeOver(solidBaseColor) ?: solidBaseColor).copy(alpha = 1f)
+            }
+
+            // Per-member proximity merge gate across ALL 3 modes (`LIQUID_GLASS`, `FROSTED`,
+            // `SOLID`): AGSL RuntimeShader mounts ONLY for members currently within
+            // `mergeThreshold` (`6.dp`) of another member. Rest & free drag stay 100% native!
+            val mergingKeys by remember(
+                groupState,
+                metaballEnabled,
+                isOverlayOpen,
+                maxDisplacementPx,
+                minPullPx,
+                maxPullPx,
+                mergeThresholdPx
+            ) {
+                derivedStateOf {
+                    if (!metaballEnabled || isOverlayOpen || !groupState.isAnyMemberDragging()) {
+                        return@derivedStateOf emptySet<String>()
+                    }
+                    val allMembers = groupState.orderedActiveMembers()
+                    if (allMembers.size < 2) return@derivedStateOf emptySet<String>()
+                    val liveSlots = ArrayList<PackedMetaballSlot>(allMembers.size)
+                    for (i in allMembers.indices) {
+                        val pose = groupState.computePose(
+                            member = allMembers[i],
+                            allMembers = allMembers,
+                            maxDisplacementPx = maxDisplacementPx,
+                            minMagneticPullPx = minPullPx,
+                            maxMagneticPullPx = maxPullPx,
+                            mergeThresholdPx = mergeThresholdPx,
+                            metaballEnabled = true
+                        )
+                        liveSlots.add(
+                            PackedMetaballSlot(
+                                centerX = pose.liveRect.center.x,
+                                centerY = pose.liveRect.center.y,
+                                halfWidth = pose.liveRect.width * 0.5f,
+                                halfHeight = pose.liveRect.height * 0.5f,
+                                radius = pose.cornerRadius
                             )
+                        )
+                    }
+                    val merged = HashSet<String>(allMembers.size)
+                    for (i in liveSlots.indices) {
+                        for (j in i + 1 until liveSlots.size) {
+                            if (computePairEdgeGap(liveSlots[i], liveSlots[j]) <= mergeThresholdPx) {
+                                merged.add(allMembers[i].key)
+                                merged.add(allMembers[j].key)
+                            }
                         }
                     }
-                }
-            ) { measurables, constraints ->
-                val placed = ArrayList<Pair<Placeable, Rect>>(measurables.size)
-                for (i in measurables.indices) {
-                    val member = members.getOrNull(i) ?: continue
-                    val r = member.restBoundsInGroup
-                    val w = r.width.roundToInt().coerceAtLeast(1)
-                    val h = r.height.roundToInt().coerceAtLeast(1)
-                    val p = measurables[i].measure(Constraints.fixed(w, h))
-                    if (r.width > 1f && r.height > 1f) {
-                        placed.add(p to r)
-                    }
-                }
-                val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else 1
-                val layoutH = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1) else 1
-                layout(layoutW, layoutH) {
-                    for (i in placed.indices) {
-                        val (p, r) = placed[i]
-                        p.place(r.left.roundToInt(), r.top.roundToInt())
-                    }
+                    merged
                 }
             }
-            return
-        }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && buttonsStyle == GlassSurfaceStyle.LIQUID_GLASS) {
-            val shader = remember { createMetaballSdfShader() }
-            if (shader != null) {
-                val blurPx = with(density) { blurRadius.toPx() }
-                val densityScale = density.density
-                val padPx = bleedPxInt.toFloat()
-                val slotsBuffer = remember { ArrayList<MetaballSlotInput>(METABALL_MAX_SLOTS) }
-                val tintsBuffer = remember { FloatArray(METABALL_MAX_SLOTS * 4) }
-                val defaultDragTint = if (isDark) {
-                    Color(0xFF3D3D45).copy(alpha = 0.24f)
-                } else {
-                    Color(0xFFF2F5FA).copy(alpha = 0.34f)
-                }
-                val isMetaballDragging by remember(groupState) {
-                    derivedStateOf { groupState.isAnyMemberDragging() }
-                }
+            val members = groupState.orderedActiveMembers()
+            val nonMergingMembers = if (mergingKeys.isEmpty()) {
+                members
+            } else {
+                members.filter { it.key !in mergingKeys }
+            }
 
-                if (isMetaballDragging && !isOverlayOpen) {
-                    Box(
-                        modifier = expandedLayoutModifier.graphicsLayer {
-                            clip = false
-                            val members = groupState.orderedActiveMembers()
-                            if (members.isEmpty() || size.width <= 1f || size.height <= 1f) {
-                                alpha = 0f
-                                renderEffect = null
-                                return@graphicsLayer
-                            }
-                            alpha = 1f
-                            slotsBuffer.clear()
-                            val slotLimit = minOf(members.size, METABALL_MAX_SLOTS)
-                            for (i in 0 until METABALL_MAX_SLOTS) {
-                                val baseIdx = i * 4
-                                if (i < slotLimit) {
-                                    val member = members[i]
+            // 1. Native layer for all resting & free-dragging (non-merging) members.
+            if (nonMergingMembers.isNotEmpty()) {
+                Layout(
+                    modifier = modifier.graphicsLayer { clip = false },
+                    content = {
+                        for (i in nonMergingMembers.indices) {
+                            val member = nonMergingMembers[i]
+                            val memberElevation = member.elevationOverride
+                            key(member.key) {
+                                val poseMod = Modifier.graphicsLayer {
+                                    clip = false
+                                    if (isOverlayOpen || !groupState.isAnyMemberActive()) {
+                                        translationX = 0f
+                                        translationY = 0f
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        return@graphicsLayer
+                                    }
+                                    val allMembers = groupState.orderedActiveMembers()
                                     val pose = groupState.computePose(
                                         member = member,
-                                        allMembers = members,
+                                        allMembers = allMembers,
                                         maxDisplacementPx = maxDisplacementPx,
                                         minMagneticPullPx = minPullPx,
                                         maxMagneticPullPx = maxPullPx,
                                         mergeThresholdPx = mergeThresholdPx,
                                         metaballEnabled = metaballEnabled
                                     )
-                                    slotsBuffer.add(
-                                        MetaballSlotInput(
-                                            centerX = pose.liveRect.center.x,
-                                            centerY = pose.liveRect.center.y,
-                                            halfWidth = pose.liveRect.width * 0.5f,
-                                            halfHeight = pose.liveRect.height * 0.5f,
-                                            cornerRadius = pose.cornerRadius
+                                    translationX = pose.tx
+                                    translationY = pose.ty
+                                    scaleX = pose.sx
+                                    scaleY = pose.sy
+                                }
+                                when (buttonsStyle) {
+                                    GlassSurfaceStyle.SOLID -> {
+                                        val memberFill = resolveSolidFill(member)
+                                        Box(
+                                            modifier = poseMod
+                                                .then(
+                                                    if (synced == null || synced.dropShadow) {
+                                                        Modifier.shadow(
+                                                            elevation = memberElevation,
+                                                            shape = CircleShape,
+                                                            clip = false,
+                                                            ambientColor = solidShadowColor,
+                                                            spotColor = solidShadowColor
+                                                        )
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
+                                                .clip(CircleShape)
+                                                .background(memberFill)
+                                                .then(
+                                                    if (synced == null || synced.edgeHighlight) {
+                                                        Modifier.border(0.75.dp, solidBorderColor, CircleShape)
+                                                    } else {
+                                                        Modifier
+                                                    }
+                                                )
                                         )
-                                    )
-                                    val effectiveTint = member.surfaceColorOverride ?: defaultDragTint
-                                    tintsBuffer[baseIdx] = effectiveTint.red
-                                    tintsBuffer[baseIdx + 1] = effectiveTint.green
-                                    tintsBuffer[baseIdx + 2] = effectiveTint.blue
-                                    tintsBuffer[baseIdx + 3] = effectiveTint.alpha
-                                } else {
-                                    tintsBuffer[baseIdx] = defaultDragTint.red
-                                    tintsBuffer[baseIdx + 1] = defaultDragTint.green
-                                    tintsBuffer[baseIdx + 2] = defaultDragTint.blue
-                                    tintsBuffer[baseIdx + 3] = defaultDragTint.alpha
+                                    }
+                                    GlassSurfaceStyle.FROSTED -> {
+                                        val memberBlurPx = with(density) {
+                                            if (synced != null) {
+                                                synced.blurRadiusDp.dp.toPx()
+                                            } else {
+                                                max(member.blurRadiusOverride ?: blurRadius, 12.dp).toPx()
+                                            }
+                                        }
+                                        val memberFrostedTint = resolveFrostedTint(member)
+                                        val frostedBoxMod = poseMod.drawBackdrop(
+                                            backdrop = backdrop!!,
+                                            shape = { CircleShape },
+                                            effects = {
+                                                if (synced == null || synced.vibrancy) {
+                                                    vibrancy()
+                                                }
+                                                if (memberBlurPx > 0.5f) {
+                                                    blur(memberBlurPx)
+                                                }
+                                            },
+                                            highlight = { null },
+                                            shadow = {
+                                                if (synced == null || synced.dropShadow) {
+                                                    Shadow(
+                                                        radius = memberElevation,
+                                                        offset = DpOffset(0.dp, 3.dp),
+                                                        color = idleShadowColor
+                                                    )
+                                                } else {
+                                                    null
+                                                }
+                                            },
+                                            onDrawBackdrop = { drawBackdrop ->
+                                                drawRect(fallbackBackdropColor)
+                                                drawBackdrop()
+                                            },
+                                            onDrawSurface = {
+                                                drawRect(memberFrostedTint)
+                                                if (synced == null || synced.topSheen) {
+                                                    drawRect(topSheenBrush)
+                                                }
+                                            }
+                                        )
+                                        Box(
+                                            modifier = if (synced == null || synced.edgeHighlight) {
+                                                frostedBoxMod.border(0.75.dp, rimBrush, CircleShape)
+                                            } else {
+                                                frostedBoxMod
+                                            }
+                                        )
+                                    }
+                                    GlassSurfaceStyle.LIQUID_GLASS -> {
+                                        val memberBlurPx = with(density) {
+                                            if (synced != null) {
+                                                synced.blurRadiusDp.dp.toPx()
+                                            } else {
+                                                (member.blurRadiusOverride ?: blurRadius).toPx()
+                                            }
+                                        }
+                                        val rawRefHeightPx = with(density) {
+                                            (member.refractionHeightOverride ?: refractionHeight).toPx()
+                                        }
+                                        val rawRefAmountPx = with(density) {
+                                            (member.refractionAmountOverride ?: refractionAmount).toPx()
+                                        }
+                                        Box(
+                                            modifier = poseMod.drawBackdrop(
+                                                backdrop = backdrop!!,
+                                                shape = { CircleShape },
+                                                effects = {
+                                                    if (synced == null || synced.vibrancy) {
+                                                        vibrancy()
+                                                    }
+                                                    if (memberBlurPx > 0.5f) {
+                                                        blur(memberBlurPx)
+                                                    }
+                                                    if (synced != null) {
+                                                        val (lensH, lensA) = synced.clampLensForSize(
+                                                            minDimensionPx = size.minDimension,
+                                                            density = densityScale
+                                                        )
+                                                        if (lensH >= 0.75f && lensA >= 0.75f) {
+                                                            lens(
+                                                                refractionHeight = lensH,
+                                                                refractionAmount = lensA,
+                                                                depthEffect = synced.depthEffect,
+                                                                chromaticAberration = synced.chromaticAberration
+                                                            )
+                                                        }
+                                                    } else {
+                                                        val minDim = size.minDimension
+                                                        val safeH = rawRefHeightPx.coerceAtMost(minDim * 0.32f)
+                                                        val safeA = rawRefAmountPx.coerceAtMost(minDim * 0.56f)
+                                                        if (safeH >= 0.75f && safeA >= 0.75f) {
+                                                            lens(
+                                                                refractionHeight = safeH,
+                                                                refractionAmount = safeA,
+                                                                depthEffect = true,
+                                                                chromaticAberration = true
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                highlight = {
+                                                    if (synced == null || synced.edgeHighlight) {
+                                                        Highlight(
+                                                            width = 0.85.dp,
+                                                            alpha = idleHighlightAlpha,
+                                                            style = HighlightStyle.Default
+                                                        )
+                                                    } else {
+                                                        null
+                                                    }
+                                                },
+                                                shadow = {
+                                                    if (synced == null || synced.dropShadow) {
+                                                        Shadow(
+                                                            radius = memberElevation,
+                                                            offset = DpOffset(0.dp, 3.dp),
+                                                            color = idleShadowColor
+                                                        )
+                                                    } else {
+                                                        null
+                                                    }
+                                                },
+                                                onDrawBackdrop = { drawBackdrop ->
+                                                    drawRect(fallbackBackdropColor)
+                                                    drawBackdrop()
+                                                },
+                                                onDrawSurface = {
+                                                    drawRect(if (synced != null) idleTintColor else (member.surfaceColorOverride ?: idleTintColor))
+                                                    if (synced == null || synced.topSheen) {
+                                                        drawRect(topSheenBrush)
+                                                    }
+                                                }
+                                            )
+                                        )
+                                    }
                                 }
                             }
-                            val packed = packMetaballUniforms(slotsBuffer, padPx)
-                            renderEffect = buildMetaballRenderEffect(
-                                shader = shader,
-                                packed = packed,
-                                slotTints = tintsBuffer,
-                                density = densityScale,
-                                isDark = isDark,
-                                layerWidth = size.width,
-                                layerHeight = size.height,
-                                metaballEnabled = metaballEnabled,
-                                refractionScale = 1f
-                            )
                         }
-                    ) {
+                    }
+                ) { measurables, constraints ->
+                    val placed = ArrayList<Pair<Placeable, Rect>>(measurables.size)
+                    for (i in measurables.indices) {
+                        val member = nonMergingMembers.getOrNull(i) ?: continue
+                        val r = member.restBoundsInGroup
+                        val w = r.width.roundToInt().coerceAtLeast(1)
+                        val h = r.height.roundToInt().coerceAtLeast(1)
+                        val p = measurables[i].measure(Constraints.fixed(w, h))
+                        if (r.width > 1f && r.height > 1f) {
+                            placed.add(p to r)
+                        }
+                    }
+                    val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else 1
+                    val layoutH = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1) else 1
+                    layout(layoutW, layoutH) {
+                        for (i in placed.indices) {
+                            val (p, r) = placed[i]
+                            p.place(r.left.roundToInt(), r.top.roundToInt())
+                        }
+                    }
+                }
+            }
+
+            // 2. Unified AGSL SDF metaball layer ONLY for actively merging members (`>= 2`)
+            // across ALL 3 modes (`LIQUID_GLASS`, `FROSTED`, `SOLID`), with ZERO GPU blur in `SOLID`.
+            if (mergingKeys.size >= 2 && !isOverlayOpen) {
+                val activeSurfaceMode = when (buttonsStyle) {
+                    GlassSurfaceStyle.SOLID -> METABALL_SURFACE_SOLID
+                    GlassSurfaceStyle.FROSTED -> METABALL_SURFACE_FROSTED
+                    GlassSurfaceStyle.LIQUID_GLASS -> METABALL_SURFACE_LIQUID
+                }
+                val mergingMembers = members.filter { it.key in mergingKeys }
+                val mergeBlurPx = when (buttonsStyle) {
+                    GlassSurfaceStyle.SOLID -> 0f
+                    GlassSurfaceStyle.FROSTED -> with(density) {
+                        if (synced != null) {
+                            synced.blurRadiusDp.dp.toPx()
+                        } else {
+                            max(mergingMembers.firstNotNullOfOrNull { it.blurRadiusOverride } ?: blurRadius, 12.dp).toPx()
+                        }
+                    }
+                    GlassSurfaceStyle.LIQUID_GLASS -> with(density) {
+                        if (synced != null) {
+                            synced.blurRadiusDp.dp.toPx()
+                        } else {
+                            (mergingMembers.firstNotNullOfOrNull { it.blurRadiusOverride } ?: blurRadius).toPx()
+                        }
+                    }
+                }
+                val mergeRawRefHPx = with(density) {
+                    (mergingMembers.firstNotNullOfOrNull { it.refractionHeightOverride } ?: refractionHeight).toPx()
+                }
+                val mergeRawRefAPx = with(density) {
+                    (mergingMembers.firstNotNullOfOrNull { it.refractionAmountOverride } ?: refractionAmount).toPx()
+                }
+                val fallbackSlotTint = when (buttonsStyle) {
+                    GlassSurfaceStyle.SOLID -> solidBaseColor.copy(alpha = 1f)
+                    GlassSurfaceStyle.FROSTED -> frostedBaseTint
+                    GlassSurfaceStyle.LIQUID_GLASS -> idleTintColor
+                }
+                Box(
+                    modifier = expandedLayoutModifier.graphicsLayer {
+                        clip = false
+                        val allMembers = groupState.orderedActiveMembers()
+                        val activeMerging = allMembers.filter { it.key in mergingKeys }
+                        if (activeMerging.size < 2 || size.width <= 1f || size.height <= 1f) {
+                            alpha = 0f
+                            renderEffect = null
+                            return@graphicsLayer
+                        }
+                        alpha = 1f
+                        slotsBuffer.clear()
+                        var minMemberDim = Float.MAX_VALUE
+                        val slotLimit = minOf(activeMerging.size, METABALL_MAX_SLOTS)
+                        for (i in 0 until METABALL_MAX_SLOTS) {
+                            val baseIdx = i * 4
+                            if (i < slotLimit) {
+                                val member = activeMerging[i]
+                                val pose = groupState.computePose(
+                                    member = member,
+                                    allMembers = allMembers,
+                                    maxDisplacementPx = maxDisplacementPx,
+                                    minMagneticPullPx = minPullPx,
+                                    maxMagneticPullPx = maxPullPx,
+                                    mergeThresholdPx = mergeThresholdPx,
+                                    metaballEnabled = true
+                                )
+                                minMemberDim = minOf(minMemberDim, minOf(pose.liveRect.width, pose.liveRect.height))
+                                slotsBuffer.add(
+                                    MetaballSlotInput(
+                                        centerX = pose.liveRect.center.x,
+                                        centerY = pose.liveRect.center.y,
+                                        halfWidth = pose.liveRect.width * 0.5f,
+                                        halfHeight = pose.liveRect.height * 0.5f,
+                                        cornerRadius = pose.cornerRadius
+                                    )
+                                )
+                                val effectiveTint = when (buttonsStyle) {
+                                    GlassSurfaceStyle.SOLID -> resolveSolidFill(member)
+                                    GlassSurfaceStyle.FROSTED -> resolveFrostedTint(member)
+                                    GlassSurfaceStyle.LIQUID_GLASS ->
+                                        if (synced != null) idleTintColor else (member.surfaceColorOverride ?: idleTintColor)
+                                }
+                                tintsBuffer[baseIdx] = effectiveTint.red
+                                tintsBuffer[baseIdx + 1] = effectiveTint.green
+                                tintsBuffer[baseIdx + 2] = effectiveTint.blue
+                                tintsBuffer[baseIdx + 3] = effectiveTint.alpha
+                            } else {
+                                tintsBuffer[baseIdx] = fallbackSlotTint.red
+                                tintsBuffer[baseIdx + 1] = fallbackSlotTint.green
+                                tintsBuffer[baseIdx + 2] = fallbackSlotTint.blue
+                                tintsBuffer[baseIdx + 3] = fallbackSlotTint.alpha
+                            }
+                        }
+                        val safeMinDim = if (minMemberDim < Float.MAX_VALUE) minMemberDim else 38f * densityScale
+                        val (btnLensH, btnLensA) = if (activeSurfaceMode == METABALL_SURFACE_LIQUID) {
+                            if (synced != null) {
+                                synced.clampLensForSize(safeMinDim, densityScale)
+                            } else {
+                                mergeRawRefHPx.coerceAtMost(safeMinDim * 0.32f) to
+                                    mergeRawRefAPx.coerceAtMost(safeMinDim * 0.56f)
+                            }
+                        } else {
+                            0f to 0f
+                        }
+                        val packed = packMetaballUniforms(slotsBuffer, padPx)
+                        renderEffect = buildMetaballRenderEffect(
+                            shader = shader,
+                            packed = packed,
+                            slotTints = tintsBuffer,
+                            density = densityScale,
+                            isDark = isDark,
+                            layerWidth = size.width,
+                            layerHeight = size.height,
+                            metaballEnabled = true,
+                            refractionScale = if (activeSurfaceMode == METABALL_SURFACE_LIQUID && btnLensH >= 0.75f && btnLensA >= 0.75f) 1f else 0f,
+                            caScale = if (activeSurfaceMode == METABALL_SURFACE_LIQUID) (synced?.agslCaScale ?: 1f) else 0f,
+                            rimScale = synced?.agslRimScale ?: 1f,
+                            shadowScale = synced?.agslShadowScale ?: 1f,
+                            sheenScale = if (activeSurfaceMode == METABALL_SURFACE_SOLID) 0f else (synced?.agslSheenScale ?: 1f),
+                            btnLensHeightPx = btnLensH,
+                            btnLensAmountPx = btnLensA,
+                            hasRailSlot = false,
+                            highlightAlpha = idleHighlightAlpha,
+                            surfaceMode = activeSurfaceMode
+                        )
+                    }
+                ) {
+                    if (activeSurfaceMode == METABALL_SURFACE_SOLID) {
+                        // ZERO drawBackdrop, ZERO backdrop copy, ZERO GPU blur in SOLID mode;
+                        // non-empty RenderNode draw guarantees RuntimeShaderEffect executes cleanly.
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .drawBehind { drawRect(Color.Black) }
+                        )
+                    } else {
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .drawBackdrop(
-                                    backdrop = backdrop,
+                                    backdrop = backdrop!!,
                                     shape = { RectangleShape },
                                     effects = {
-                                        vibrancy()
-                                        blur(blurPx)
+                                        if (synced == null || synced.vibrancy) {
+                                            vibrancy()
+                                        }
+                                        if (mergeBlurPx > 0.5f) {
+                                            blur(mergeBlurPx)
+                                        }
                                     },
                                     highlight = { null },
                                     shadow = { null },
@@ -1326,132 +1868,9 @@ private fun UnifiedMetaballGlassLayer(
                                 )
                         )
                     }
-                } else {
-                    // Idle fast-path: ZERO RuntimeShader RenderEffect and ZERO 36.dp bleed offscreen
-                    // copy during feed scrolling. Render each resting member's crisp CircleShape/pill
-                    // directly with matching AGSL tint, top sheen, 1.dp rim highlight, and soft shadow.
-                    val idleTintColor = if (isDark) {
-                        Color(0xFF3D3D45).copy(alpha = 0.24f)
-                    } else {
-                        Color(0xFFF2F5FA).copy(alpha = 0.34f)
-                    }
-                    val idleHighlightAlpha = if (isDark) 0.56f else 0.90f
-                    val idleShadowColor = Color.Black.copy(alpha = if (isDark) 0.34f else 0.14f)
-                    val members = groupState.orderedActiveMembers()
-                    Layout(
-                        modifier = modifier.graphicsLayer { clip = false },
-                        content = {
-                            for (i in members.indices) {
-                                val member = members[i]
-                                val memberBlurPx = with(density) {
-                                    (member.blurRadiusOverride ?: blurRadius).toPx()
-                                }
-                                val memberRefHeightPx = member.refractionHeightOverride?.let {
-                                    with(density) { it.toPx() }
-                                }
-                                val memberRefAmountPx = member.refractionAmountOverride?.let {
-                                    with(density) { it.toPx() }
-                                }
-                                val memberElevation = member.elevationOverride
-                                val usePillLens = member.shapeKind == MetaballShapeKind.RoundedPill &&
-                                    memberRefHeightPx != null && memberRefAmountPx != null &&
-                                    memberRefHeightPx >= 1f && memberRefAmountPx >= 1f
-                                key(member.key) {
-                                    Box(
-                                        modifier = Modifier
-                                            .graphicsLayer {
-                                                clip = false
-                                                if (isOverlayOpen || !groupState.isAnyMemberActive()) {
-                                                    translationX = 0f
-                                                    translationY = 0f
-                                                    scaleX = 1f
-                                                    scaleY = 1f
-                                                    return@graphicsLayer
-                                                }
-                                                val allMembers = groupState.orderedActiveMembers()
-                                                val pose = groupState.computePose(
-                                                    member = member,
-                                                    allMembers = allMembers,
-                                                    maxDisplacementPx = maxDisplacementPx,
-                                                    minMagneticPullPx = minPullPx,
-                                                    maxMagneticPullPx = maxPullPx,
-                                                    mergeThresholdPx = mergeThresholdPx,
-                                                    metaballEnabled = metaballEnabled
-                                                )
-                                                translationX = pose.tx
-                                                translationY = pose.ty
-                                                scaleX = pose.sx
-                                                scaleY = pose.sy
-                                            }
-                                            .drawBackdrop(
-                                                backdrop = backdrop,
-                                                shape = { CircleShape },
-                                                effects = {
-                                                    vibrancy()
-                                                    blur(memberBlurPx)
-                                                    if (usePillLens && memberRefHeightPx != null && memberRefAmountPx != null) {
-                                                        val safeH = memberRefHeightPx.coerceAtMost(size.minDimension * 0.45f)
-                                                        if (safeH >= 0.75f) {
-                                                            lens(
-                                                                refractionHeight = safeH,
-                                                                refractionAmount = memberRefAmountPx,
-                                                                depthEffect = true,
-                                                                chromaticAberration = true
-                                                            )
-                                                        }
-                                                    }
-                                                },
-                                                highlight = {
-                                                    Highlight(
-                                                        width = 1.dp,
-                                                        alpha = idleHighlightAlpha,
-                                                        style = HighlightStyle.Default
-                                                    )
-                                                },
-                                                shadow = {
-                                                    Shadow(
-                                                        radius = memberElevation,
-                                                        offset = DpOffset(0.dp, 2.2.dp),
-                                                        color = idleShadowColor
-                                                    )
-                                                },
-                                                onDrawBackdrop = { drawBackdrop ->
-                                                    drawRect(fallbackBackdropColor)
-                                                    drawBackdrop()
-                                                },
-                                                onDrawSurface = {
-                                                    drawRect(member.surfaceColorOverride ?: idleTintColor)
-                                                    drawRect(topSheenBrush)
-                                                }
-                                            )
-                                    )
-                                }
-                            }
-                        }
-                    ) { measurables, constraints ->
-                        val placed = ArrayList<Pair<Placeable, Rect>>(measurables.size)
-                        for (i in measurables.indices) {
-                            val member = members.getOrNull(i) ?: continue
-                            val r = member.restBoundsInGroup
-                            val w = r.width.roundToInt().coerceAtLeast(1)
-                            val h = r.height.roundToInt().coerceAtLeast(1)
-                            val p = measurables[i].measure(Constraints.fixed(w, h))
-                            if (r.width > 1f && r.height > 1f) {
-                                placed.add(p to r)
-                            }
-                        }
-                        val layoutW = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(1) else 1
-                        val layoutH = if (constraints.hasBoundedHeight) constraints.maxHeight.coerceAtLeast(1) else 1
-                        layout(layoutW, layoutH) {
-                            for (i in placed.indices) {
-                                val (p, r) = placed[i]
-                                p.place(r.left.roundToInt(), r.top.roundToInt())
-                            }
-                        }
-                    }
                 }
-                return
             }
+            return
         }
     }
 

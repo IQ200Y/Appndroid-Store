@@ -95,7 +95,9 @@ import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.ui.components.CrossfadeAsyncImage
 import com.ios27.appstore.ui.components.GetButton
 import com.ios27.appstore.ui.components.IosLiquidGlassCircleButton
+import androidx.compose.ui.graphics.graphicsLayer
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.SquircleAppIcon
 import com.ios27.appstore.ui.components.appContextClickable
 import com.ios27.appstore.ui.components.morphMenuAnchor
@@ -257,12 +259,7 @@ fun ArcadePerkDetailScreen(
     }
     val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val blurThresholdPx = with(density) { 12.dp.toPx() }
-    val showStatusBlur by remember(listState, blurThresholdPx) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > blurThresholdPx
-        }
-    }
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
 
     val appleSource = remember { AppleArcadeTabSource() }
     val crossMatcher = remember(context) { ArcadeCrossMatchResolver(context.applicationContext) }
@@ -901,10 +898,12 @@ fun ArcadePerkDetailScreen(
             }
         }
 
-        if (showStatusBlur) {
+        if (statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = screenHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = 48.dp
             )
         }

@@ -89,6 +89,12 @@ fun IosLiquidGlassCircleButton(
     val dragEnabled = glassConfig.interactiveDragEnabled
     val isDark = LocalAppColors.current.isDark
     val density = LocalDensity.current
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = buttonsStyle,
+        role = GlassSurfaceRole.BUTTON_OR_PILL,
+        isDark = isDark
+    )
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val currentOnClick by rememberUpdatedState(onClick)
@@ -322,42 +328,61 @@ fun IosLiquidGlassCircleButton(
                 }
 
                 useLiveBackdrop && buttonsStyle == GlassSurfaceStyle.FROSTED -> {
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .drawBackdrop(
-                                backdrop = backdrop,
-                                shape = { CircleShape },
-                                effects = {
+                    val frostedModifier = Modifier
+                        .matchParentSize()
+                        .drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { CircleShape },
+                            effects = {
+                                if (synced == null || synced.vibrancy) {
                                     vibrancy()
-                                    blur(12.dp.toPx())
-                                },
-                                highlight = {
+                                }
+                                val blurPx = if (synced != null) {
+                                    synced.blurRadiusDp.dp.toPx()
+                                } else {
+                                    12.dp.toPx()
+                                }
+                                if (blurPx > 0.5f) {
+                                    blur(blurPx)
+                                }
+                            },
+                            highlight = {
+                                if (synced == null || synced.edgeHighlight) {
                                     Highlight(
                                         width = 0.85.dp,
-                                        alpha = if (isDark) 0.58f else 0.78f,
+                                        alpha = synced?.highlightAlpha ?: if (isDark) 0.58f else 0.78f,
                                         style = HighlightStyle.Default
                                     )
-                                },
-                                shadow = {
-                                    if (elevation > 0.dp) {
-                                        Shadow(
-                                            radius = elevation,
-                                            offset = DpOffset(0.dp, 3.dp),
-                                            color = Color.Black.copy(
-                                                alpha = if (isDark) 0.26f else 0.14f
-                                            )
+                                } else {
+                                    null
+                                }
+                            },
+                            shadow = {
+                                if (elevation > 0.dp && (synced == null || synced.dropShadow)) {
+                                    Shadow(
+                                        radius = elevation,
+                                        offset = DpOffset(0.dp, 3.dp),
+                                        color = synced?.shadowColor ?: Color.Black.copy(
+                                            alpha = if (isDark) 0.26f else 0.14f
                                         )
-                                    } else {
-                                        null
-                                    }
-                                },
-                                onDrawSurface = {
-                                    drawRect(frostedSurfaceColor)
+                                    )
+                                } else {
+                                    null
+                                }
+                            },
+                            onDrawSurface = {
+                                drawRect(synced?.surfaceColor ?: frostedSurfaceColor)
+                                if (synced == null || synced.topSheen) {
                                     drawRect(topSheenBrush)
                                 }
-                            )
-                            .border(0.75.dp, rimBrush, CircleShape)
+                            }
+                        )
+                    Box(
+                        modifier = if (synced == null || synced.edgeHighlight) {
+                            frostedModifier.border(0.75.dp, rimBrush, CircleShape)
+                        } else {
+                            frostedModifier
+                        }
                     )
                 }
 
@@ -369,28 +394,56 @@ fun IosLiquidGlassCircleButton(
                                 backdrop = backdrop,
                                 shape = { CircleShape },
                                 effects = {
-                                    vibrancy()
-                                    blur(1.5.dp.toPx())
-                                    lens(
-                                        refractionHeight = 14.dp.toPx(),
-                                        refractionAmount = refractionAmountDp.toPx(),
-                                        depthEffect = true,
-                                        chromaticAberration = true
-                                    )
+                                    if (synced == null || synced.vibrancy) {
+                                        vibrancy()
+                                    }
+                                    val blurPx = if (synced != null) {
+                                        synced.blurRadiusDp.dp.toPx()
+                                    } else {
+                                        1.5.dp.toPx()
+                                    }
+                                    if (blurPx > 0.5f) {
+                                        blur(blurPx)
+                                    }
+                                    if (synced != null) {
+                                        val (lensH, lensA) = synced.clampLensForSize(
+                                            minDimensionPx = this.size.minDimension,
+                                            density = density.density
+                                        )
+                                        if (lensH >= 0.75f && lensA >= 0.75f) {
+                                            lens(
+                                                refractionHeight = lensH,
+                                                refractionAmount = lensA,
+                                                depthEffect = synced.depthEffect,
+                                                chromaticAberration = synced.chromaticAberration
+                                            )
+                                        }
+                                    } else {
+                                        lens(
+                                            refractionHeight = 14.dp.toPx(),
+                                            refractionAmount = refractionAmountDp.toPx(),
+                                            depthEffect = true,
+                                            chromaticAberration = true
+                                        )
+                                    }
                                 },
                                 highlight = {
-                                    Highlight(
-                                        width = 0.85.dp,
-                                        alpha = if (isDark) 0.85f else 0.95f,
-                                        style = HighlightStyle.Default
-                                    )
+                                    if (synced == null || synced.edgeHighlight) {
+                                        Highlight(
+                                            width = 0.85.dp,
+                                            alpha = synced?.highlightAlpha ?: if (isDark) 0.85f else 0.95f,
+                                            style = HighlightStyle.Default
+                                        )
+                                    } else {
+                                        null
+                                    }
                                 },
                                 shadow = {
-                                    if (elevation > 0.dp) {
+                                    if (elevation > 0.dp && (synced == null || synced.dropShadow)) {
                                         Shadow(
                                             radius = elevation,
                                             offset = DpOffset(0.dp, 3.dp),
-                                            color = Color.Black.copy(
+                                            color = synced?.shadowColor ?: Color.Black.copy(
                                                 alpha = if (isDark) 0.26f else 0.14f
                                             )
                                         )
@@ -399,8 +452,10 @@ fun IosLiquidGlassCircleButton(
                                     }
                                 },
                                 onDrawSurface = {
-                                    drawRect(resolvedSurfaceColor)
-                                    drawRect(topSheenBrush)
+                                    drawRect(synced?.surfaceColor ?: resolvedSurfaceColor)
+                                    if (synced == null || synced.topSheen) {
+                                        drawRect(topSheenBrush)
+                                    }
                                 }
                             )
                     )
@@ -410,17 +465,21 @@ fun IosLiquidGlassCircleButton(
                     Box(
                         modifier = innerModifier.frostedGlass(
                             cornerRadius = size / 2,
-                            blurRadius = if (buttonsStyle == GlassSurfaceStyle.FROSTED) 12.dp else 8.dp,
+                            blurRadius = synced?.blurRadiusDp?.dp
+                                ?: if (buttonsStyle == GlassSurfaceStyle.FROSTED) 12.dp else 8.dp,
                             hazeStateOverride = hazeState
                         )
                     )
                 }
 
                 else -> {
+                    val fallbackMod = innerModifier.background(synced?.surfaceColor ?: resolvedSurfaceColor)
                     Box(
-                        modifier = innerModifier
-                            .background(resolvedSurfaceColor)
-                            .border(0.75.dp, rimBrush, CircleShape)
+                        modifier = if (synced == null || synced.edgeHighlight) {
+                            fallbackMod.border(0.75.dp, rimBrush, CircleShape)
+                        } else {
+                            fallbackMod
+                        }
                     )
                 }
             }

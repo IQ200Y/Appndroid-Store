@@ -46,46 +46,54 @@ fun SquircleAppIcon(
 ) {
     val highResUrl = remember(url) { url?.let { upgradePlayImageUrl(it, 256) } }
     val isDark = LocalAppColors.current.isDark
+    val rimStroke = if (size > SMALL_ICON_THRESHOLD) 0.9.dp else 0.85.dp
 
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(SQUIRCLE_ICON_SHAPE)
-            .then(
-                if (!isDark) Modifier.border(0.33.dp, Color.Black.copy(alpha = 0.08f), SQUIRCLE_ICON_SHAPE)
-                else Modifier
-            )
-            .pressScale(),
-        contentAlignment = Alignment.Center
-    ) {
-        if (size <= SMALL_ICON_THRESHOLD) {
-            val context = LocalContext.current
-            val density = LocalDensity.current
-            val pxSize = with(density) { size.roundToPx().coerceAtLeast(1) }
-            val fallbackRaw = remember(highResUrl) {
-                highResUrl?.let(::rawPlayImageUrl)?.takeIf { it != highResUrl }
-            }
-            var useFallback by remember(highResUrl) { mutableStateOf(false) }
-            val activeUrl = if (useFallback && fallbackRaw != null) fallbackRaw else highResUrl
-            val cacheKey = if (!activeUrl.isNullOrBlank()) "$activeUrl|${pxSize}x${pxSize}" else ""
-            val inMemoryCache = remember(context, cacheKey) {
-                cacheKey.isNotEmpty() && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
-            }
-            var loaded by remember(cacheKey) { mutableStateOf(inMemoryCache) }
-            var failed by remember(cacheKey) { mutableStateOf(false) }
-            val baseFill = if (isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    if (size <= SMALL_ICON_THRESHOLD) {
+        val context = LocalContext.current
+        val density = LocalDensity.current
+        val pxSize = with(density) { size.roundToPx().coerceAtLeast(1) }
+        val fallbackRaw = remember(highResUrl) {
+            highResUrl?.let(::rawPlayImageUrl)?.takeIf { it != highResUrl }
+        }
+        var useFallback by remember(highResUrl) { mutableStateOf(false) }
+        val activeUrl = if (useFallback && fallbackRaw != null) fallbackRaw else highResUrl
+        val cacheKey = if (!activeUrl.isNullOrBlank()) "$activeUrl|${pxSize}x${pxSize}" else ""
+        val inMemoryCache = remember(context, cacheKey) {
+            cacheKey.isNotEmpty() && context.imageLoader.memoryCache?.get(MemoryCache.Key(cacheKey)) != null
+        }
+        var loaded by remember(cacheKey) { mutableStateOf(inMemoryCache) }
+        var failed by remember(cacheKey) { mutableStateOf(false) }
+        val baseFill = if (isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
 
-            val request = remember(context, activeUrl, pxSize, cacheKey) {
-                ImageRequest.Builder(context)
-                    .data(activeUrl)
-                    .size(pxSize, pxSize)
-                    .precision(Precision.EXACT)
-                    .scale(Scale.FILL)
-                    .memoryCacheKey(cacheKey)
-                    .crossfade(0)
-                    .build()
-            }
+        val request = remember(context, activeUrl, pxSize, cacheKey) {
+            ImageRequest.Builder(context)
+                .data(activeUrl)
+                .size(pxSize, pxSize)
+                .precision(Precision.EXACT)
+                .scale(Scale.FILL)
+                .memoryCacheKey(cacheKey)
+                .crossfade(0)
+                .build()
+        }
 
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(SQUIRCLE_ICON_SHAPE)
+                .then(
+                    if (loaded && !activeUrl.isNullOrBlank()) {
+                        Modifier.iosLiquidGlassIconRim(
+                            shape = SQUIRCLE_ICON_SHAPE,
+                            isDarkTheme = isDark,
+                            strokeWidth = rimStroke
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .pressScale(),
+            contentAlignment = Alignment.Center
+        ) {
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -112,7 +120,26 @@ fun SquircleAppIcon(
                     )
                 }
             }
-        } else {
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(SQUIRCLE_ICON_SHAPE)
+                .then(
+                    if (!highResUrl.isNullOrBlank()) {
+                        Modifier.iosLiquidGlassIconRim(
+                            shape = SQUIRCLE_ICON_SHAPE,
+                            isDarkTheme = isDark,
+                            strokeWidth = rimStroke
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
+                .pressScale(),
+            contentAlignment = Alignment.Center
+        ) {
             CrossfadeAsyncImage(
                 url = highResUrl,
                 contentDescription = name,

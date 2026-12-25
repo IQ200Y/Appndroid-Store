@@ -29,6 +29,76 @@ object ApkCompatibilityValidator {
 
     private val ANDROID_VERSION_REGEX = Regex("""(?i)android\s+(\d+(?:\.\d+)?)""")
     private val KNOWN_ABIS = setOf("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86", "mips", "mips64")
+    private val UNIVERSAL_MARKER_REGEX = Regex("""(?:^|[._\-\s/+(\[])(universal|noarch)(?:$|[._\-\s/+\)\]])""")
+    private val EXPLICIT_ABI_TOKEN_REGEX = Regex(
+        """(?:^|[._\-\s/+(\[])(arm64-v8a|arm64_v8a|arm64v8a|arm64|aarch64|armeabi-v7a|armeabi_v7a|armeabiv7a|armv7a|armv7|x86_64|x86-64|amd64|x86)(?:$|[._\-\s/+\)\]])"""
+    )
+    private val BARE_ARM_TOKEN_REGEX = Regex("""(?:^|[._\-\s/+(\[])(arm)(?:$|[._\-\s/+\)\]])""")
+
+    /** Returns true ONLY on 32-bit-only hardware (zero 64-bit ABIs, at least one 32-bit ABI). */
+    fun isHost32BitOnly(
+        supported64BitAbis: Array<String>? = Build.SUPPORTED_64_BIT_ABIS,
+        supported32BitAbis: Array<String>? = Build.SUPPORTED_32_BIT_ABIS
+    ): Boolean = supported64BitAbis.orEmpty().isEmpty() && supported32BitAbis.orEmpty().isNotEmpty()
+
+    /**
+     * Checks whether a cached Play [DeviceProfile]'s `Platforms` property is ABI-compatible with
+     * the running host. Always returns `true` on 64-bit devices (zero behavior change).
+     */
+    fun isDeviceProfileAbiCompatibleWithHost(
+        platformsProperty: String?,
+        supported64BitAbis: Array<String>? = Build.SUPPORTED_64_BIT_ABIS,
+        supported32BitAbis: Array<String>? = Build.SUPPORTED_32_BIT_ABIS
+    ): Boolean {
+        if (!isHost32BitOnly(supported64BitAbis, supported32BitAbis)) return true
+        val p = platformsProperty.orEmpty()
+        return !p.contains("arm64", ignoreCase = true) && !p.contains("x86_64", ignoreCase = true)
+    }
+
+    /**
+     * Conservative remote version/filename ABI compatibility filter.
+     *
+     * Universal, noarch, and untagged versions ALWAYS return `true`. Only returns `false` when
+     * an explicit CPU architecture token is declared at delimiter boundaries and NONE of the
+     * declared ABIs are in [supportedAbis].
+     */
+    fun isRemoteVersionAbiCompatible(
+        versionName: String?,
+        apkName: String? = null,
+        supportedAbis: Collection<String> = Build.SUPPORTED_ABIS?.toList().orEmpty()
+    ): Boolean {
+        if (supportedAbis.isEmpty()) return true
+        val supported = supportedAbis
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (supported.isEmpty()) return true
+
+        val cleanVersion = versionName?.trim().orEmpty().lowercase(Locale.ROOT)
+        val cleanApk = apkName?.trim().orEmpty().lowercase(Locale.ROOT)
+        val combined = listOf(cleanVersion, cleanApk).filter { it.isNotEmpty() }.joinToString(" ")
+        if (combined.isEmpty()) return true
+
+        if (UNIVERSAL_MARKER_REGEX.containsMatchIn(combined)) return true
+
+        val detected = LinkedHashSet<String>()
+        for (match in EXPLICIT_ABI_TOKEN_REGEX.findAll(combined)) {
+            when (match.groupValues.getOrNull(1)) {
+                "arm64-v8a", "arm64_v8a", "arm64v8a", "arm64", "aarch64" -> detected.add("arm64-v8a")
+                "armeabi-v7a", "armeabi_v7a", "armeabiv7a", "armv7a", "armv7" -> detected.add("armeabi-v7a")
+                "x86_64", "x86-64", "amd64" -> detected.add("x86_64")
+                "x86" -> detected.add("x86")
+            }
+        }
+        // Restrict bare `arm` matching to `versionName` only so package/file names like
+        // `arm.workout.apk` are never falsely rejected on 64-bit-only devices.
+        if (cleanVersion.isNotEmpty() && BARE_ARM_TOKEN_REGEX.containsMatchIn(cleanVersion)) {
+            detected.add("armeabi-v7a")
+            detected.add("armeabi")
+        }
+        if (detected.isEmpty()) return true
+        return detected.any { it in supported }
+    }
 
     /** Extracts a minimum Android API level from Play/mirror compatibility text such as "Android 12 and up". */
     fun parseMinAndroidApiFromText(raw: String?): Int? {

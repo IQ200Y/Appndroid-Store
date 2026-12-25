@@ -104,9 +104,14 @@ import com.ios27.appstore.data.repository.TranslationRepository
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.ui.components.AppOriginWarningText
 import com.ios27.appstore.ui.components.CrossfadeAsyncImage
+import com.ios27.appstore.ui.components.iosLiquidGlassIconRim
 import com.ios27.appstore.ui.components.GetButton
 import com.ios27.appstore.ui.components.IosLiquidGlassCircleButton
+import com.ios27.appstore.ui.components.CardAmbientAnchor
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.iosRefinedAppCardSurface
+import com.ios27.appstore.ui.components.rememberSubtleCardIconTint
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.morphMenuAnchor
 import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
 import com.ios27.appstore.ui.components.rememberAppOriginWarning
@@ -348,13 +353,7 @@ fun TodayStoryDetailScreen(
         drawContent()
     }
     val storyHaze = rememberHazeState()
-    val statusBlurThresholdPx = with(density) { 8.dp.toPx() }
-    val showStatusBlur by remember(listState, statusBlurThresholdPx) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > statusBlurThresholdPx
-        }
-    }
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
     val isScrolledPastHero by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 140
@@ -848,10 +847,12 @@ fun TodayStoryDetailScreen(
         }
 
         // Real hardware-accelerated progressive status-bar blur matching TodayScreen & AppDetailScreen
-        if (showStatusBlur) {
+        if (statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = storyHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = 48.dp
             )
         }
@@ -1250,11 +1251,22 @@ private fun TodayStoryHeroHeader(
                                 upgradePlayImageUrl(app.iconUrl.orEmpty(), 192)
                                     .ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
                             }
+                            val dockIconShape = RoundedCornerShape(11.dp)
                             Box(
                                 modifier = Modifier
                                     .size(44.dp)
-                                    .clip(RoundedCornerShape(11.dp))
-                                    .border(0.5.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(11.dp))
+                                    .clip(dockIconShape)
+                                    .then(
+                                        if (iconUrl.isNotBlank()) {
+                                            Modifier.iosLiquidGlassIconRim(
+                                                shape = dockIconShape,
+                                                isDarkTheme = true,
+                                                strokeWidth = 0.85.dp
+                                            )
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .clickable { onOpenApp(app) }
                             ) {
                                 CrossfadeAsyncImage(
@@ -1398,11 +1410,23 @@ private fun TodayStoryAppRow(
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        val rowIconShape = RoundedCornerShape(13.dp)
+        val isDark = LocalAppColors.current.isDark
         Box(
             modifier = Modifier
                 .size(54.dp)
-                .clip(RoundedCornerShape(13.dp))
-                .border(0.5.dp, borderColor, RoundedCornerShape(13.dp))
+                .clip(rowIconShape)
+                .then(
+                    if (iconUrl.isNotBlank()) {
+                        Modifier.iosLiquidGlassIconRim(
+                            shape = rowIconShape,
+                            isDarkTheme = isDark,
+                            strokeWidth = 0.85.dp
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             CrossfadeAsyncImage(
                 url = iconUrl,
@@ -1449,35 +1473,52 @@ private fun TodayStoryAppRow(
 @Composable
 private fun TodayStoryFeaturedAppCard(
     app: AppInfo,
-    cardSurface: Color,
-    borderColor: Color,
+    @Suppress("UNUSED_PARAMETER") cardSurface: Color,
+    @Suppress("UNUSED_PARAMETER") borderColor: Color,
     onOpenApp: (AppInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isDark = LocalAppColors.current.isDark
     val displayName = remember(app.name) { cleanDisplayName(app.name) }
     val subtitle = remember(app.packageName, app.summary, app.category) { formatAppRowSubtitle(app) }
     val iconUrl = remember(app.iconUrl) {
         upgradePlayImageUrl(app.iconUrl.orEmpty(), 256).ifBlank { rawPlayImageUrl(app.iconUrl.orEmpty()) }
     }
+    val iconTint = rememberSubtleCardIconTint(iconUrl = iconUrl.ifBlank { app.iconUrl }, isDark = isDark)
     val shape = RoundedCornerShape(22.dp)
     val contentDirStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
 
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(shape)
-            .background(cardSurface)
-            .border(0.75.dp, borderColor, shape)
+            .iosRefinedAppCardSurface(
+                shape = shape,
+                isDark = isDark,
+                ambientTint = iconTint,
+                ambientAnchor = CardAmbientAnchor.CENTER_UPPER,
+                ambientStrength = 1.15f
+            )
             .clickable { onOpenApp(app) }
             .padding(horizontal = 24.dp, vertical = 26.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
+        val featuredIconShape = RoundedCornerShape(20.dp)
         Box(
             modifier = Modifier
                 .size(88.dp)
-                .shadow(6.dp, RoundedCornerShape(20.dp), clip = false)
-                .clip(RoundedCornerShape(20.dp))
-                .border(0.5.dp, borderColor, RoundedCornerShape(20.dp))
+                .shadow(8.dp, featuredIconShape, clip = false)
+                .clip(featuredIconShape)
+                .then(
+                    if (iconUrl.isNotBlank()) {
+                        Modifier.iosLiquidGlassIconRim(
+                            shape = featuredIconShape,
+                            isDarkTheme = isDark,
+                            strokeWidth = 0.85.dp
+                        )
+                    } else {
+                        Modifier
+                    }
+                )
         ) {
             CrossfadeAsyncImage(
                 url = iconUrl,
@@ -1501,7 +1542,7 @@ private fun TodayStoryFeaturedAppCard(
             Spacer(Modifier.height(4.dp))
             Text(
                 text = subtitle,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.82f),
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,
                 style = contentDirStyle,
@@ -1510,7 +1551,17 @@ private fun TodayStoryFeaturedAppCard(
             )
         }
         Spacer(Modifier.height(16.dp))
-        GetButton(app = app, compact = false)
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .border(
+                    width = 0.5.dp,
+                    color = if (isDark) Color.White.copy(alpha = 0.11f) else Color.Black.copy(alpha = 0.06f),
+                    shape = CircleShape
+                )
+        ) {
+            GetButton(app = app, compact = false)
+        }
     }
 }
 

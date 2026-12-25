@@ -10,6 +10,7 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.ios27.appstore.data.download.DownloadEtaRegistry
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.installer.root.InstallPhase
@@ -168,6 +169,7 @@ class AppDownloadForegroundService : Service() {
     }
 
     private fun handleProgressSnapshot(byPkg: Map<String, InstallProgress>) {
+        DownloadEtaRegistry.onProgressSnapshot(byPkg)
         val prev = synchronized(stateLock) {
             val p = previousByPackage
             previousByPackage = byPkg

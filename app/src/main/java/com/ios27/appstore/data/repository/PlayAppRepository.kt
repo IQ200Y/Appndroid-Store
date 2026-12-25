@@ -854,6 +854,50 @@ class PlayAppRepository(context: Context) : AppRepository {
 
     // ------------------------------------------------------------ live paged browse
 
+    /**
+     * Fetches real per-app Google Play `"Similar apps/games"` cluster items for [packageName]
+     * (excluding developer clusters), reusing the exact recommendation pipeline from `AppDetailRepository`.
+     */
+    suspend fun fetchSimilarAppsForPackage(packageName: String): List<AppInfo> {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return emptyList()
+        val cachedShelf = AppDetailRepository.peekSimilarShelf(pkg)
+        if (cachedShelf != null && cachedShelf.apps.isNotEmpty()) {
+            return withContext(Dispatchers.Default) {
+                cachedShelf.apps.map(fallback::resolveInstallState)
+            }
+        }
+        val clusters = runCatching {
+            withContext(Dispatchers.IO) { source.fetchRelatedClusters(pkg) }
+        }.getOrDefault(emptyList())
+        if (clusters.isEmpty()) return emptyList()
+        val appMeta = runCatching { getCachedApp(pkg) }.getOrNull()
+        val targetDev = appMeta?.developer.orEmpty()
+        val allListings = clusters.flatMap { it.listings }.distinctBy { it.data.packageName }
+        val mappedByPkg = mapRelatedListings(allListings).associateBy { it.packageName }
+        val devApps = ArrayList<AppInfo>()
+        val simApps = ArrayList<AppInfo>()
+        for (cluster in clusters) {
+            val clusterApps = cluster.listings.mapNotNull { mappedByPkg[it.data.packageName] }
+            if (clusterApps.isEmpty()) continue
+            if (AppDetailRepository.isDeveloperCluster(cluster.title, clusterApps, targetDev)) {
+                devApps.addAll(clusterApps)
+            } else {
+                simApps.addAll(clusterApps)
+            }
+        }
+        val (_, cleanSim) = AppDetailRepository.cleanRecommendationCatalogs(
+            currentPackage = pkg,
+            targetDeveloper = targetDev,
+            moreByDeveloper = devApps,
+            youMightAlsoLike = simApps,
+            strictDeveloperCheck = false
+        )
+        return withContext(Dispatchers.Default) {
+            cleanSim.map(fallback::resolveInstallState)
+        }
+    }
+
     override suspend fun browseFeed(feed: String, pageToken: String?): BrowsePage {
         withContext(Dispatchers.IO) {
             ensurePricingContextCurrent()
@@ -868,6 +912,77 @@ class PlayAppRepository(context: Context) : AppRepository {
 
         val requiresGameOnly = isGameFeed(feed)
         val requiresAppOnly = !requiresGameOnly && isNonGameAppFeed(feed)
+
+        // Per-app "You Might Also Like" See All shelf — never falls back to generic category charts.
+        if (feed.startsWith("similar:", ignoreCase = true)) {
+            val pkg = feed.substringAfter("similar:").trim()
+            if (pkg.isEmpty()) return BrowsePage(emptyList(), null)
+            val cachedShelf = AppDetailRepository.peekSimilarShelf(pkg)
+            if (pageToken == null) {
+                if (cachedShelf != null && cachedShelf.apps.isNotEmpty()) {
+                    return withContext(Dispatchers.Default) {
+                        BrowsePage(
+                            apps = cachedShelf.apps.map(fallback::resolveInstallState),
+                            nextPageToken = cachedShelf.nextPageToken
+                        )
+                    }
+                }
+                val clusters = runCatching { source.fetchRelatedClusters(pkg) }.getOrDefault(emptyList())
+                val appMeta = runCatching { getCachedApp(pkg) }.getOrNull()
+                val targetDev = appMeta?.developer.orEmpty()
+                val allListings = clusters.flatMap { it.listings }.distinctBy { it.data.packageName }
+                val mappedByPkg = mapRelatedListings(allListings).associateBy { it.packageName }
+                val devApps = ArrayList<AppInfo>()
+                val simApps = ArrayList<AppInfo>()
+                var simNextToken: String? = null
+                for (cluster in clusters) {
+                    val clusterApps = cluster.listings.mapNotNull { mappedByPkg[it.data.packageName] }
+                    if (clusterApps.isEmpty()) continue
+                    if (AppDetailRepository.isDeveloperCluster(cluster.title, clusterApps, targetDev)) {
+                        devApps.addAll(clusterApps)
+                    } else {
+                        simApps.addAll(clusterApps)
+                        if (simNextToken == null && !cluster.nextPageToken.isNullOrBlank()) {
+                            simNextToken = cluster.nextPageToken
+                        }
+                    }
+                }
+                val (_, cleanSim) = AppDetailRepository.cleanRecommendationCatalogs(
+                    currentPackage = pkg,
+                    targetDeveloper = targetDev,
+                    moreByDeveloper = devApps,
+                    youMightAlsoLike = simApps,
+                    strictDeveloperCheck = false
+                )
+                return withContext(Dispatchers.Default) {
+                    BrowsePage(
+                        apps = cleanSim.map(fallback::resolveInstallState),
+                        nextPageToken = simNextToken
+                    )
+                }
+            } else {
+                val paged = runCatching {
+                    source.chartPage(
+                        PlaySource.CONTENT_TYPE_APPLICATION,
+                        PlaySource.CHART_TOP_SELLING_FREE,
+                        pageToken
+                    )
+                }.getOrNull() ?: return BrowsePage(emptyList(), null)
+                val mapped = mapRelatedListings(paged.listings)
+                val targetDev = cachedShelf?.targetDeveloper.orEmpty()
+                val excludeDev = cachedShelf?.excludeSameDeveloper == true && targetDev.isNotBlank()
+                val filtered = mapped.filter { candidate ->
+                    candidate.packageName != pkg &&
+                        (!excludeDev || !isSameDeveloper(targetDev, candidate.developer))
+                }
+                return withContext(Dispatchers.Default) {
+                    BrowsePage(
+                        apps = filtered.map(fallback::resolveInstallState),
+                        nextPageToken = paged.nextPageToken
+                    )
+                }
+            }
+        }
 
         // Special composite game-only editorial & collection feeds with 6h TTL
         if (pageToken == null && feed.startsWith("arcade_collection:", ignoreCase = true) ||
@@ -1030,11 +1145,56 @@ class PlayAppRepository(context: Context) : AppRepository {
                             feed.contains("movers", ignoreCase = true) -> PlaySource.CHART_MOVERS_SHAKERS
                             else -> PlaySource.CHART_TOP_SELLING_FREE
                         }
-                        source.chartPage(
+                        val primary = source.chartPage(
                             if (isGame) PlaySource.CONTENT_TYPE_GAME else PlaySource.CONTENT_TYPE_APPLICATION,
                             type,
                             pageToken
                         )
+                        if (pageToken == null &&
+                            isGame &&
+                            type == PlaySource.CHART_TOP_SELLING_PAID &&
+                            primary.listings.size < 15
+                        ) {
+                            val combinedPaid = ArrayList<PlayListing>(primary.listings)
+                            val seen = combinedPaid.mapTo(HashSet()) { it.data.packageName }
+                            val supplementLists = coroutineScope {
+                                val subCats = listOf(
+                                    "GAME_ACTION",
+                                    "GAME_ADVENTURE",
+                                    "GAME_ROLE_PLAYING",
+                                    "GAME_STRATEGY",
+                                    "GAME_PUZZLE",
+                                    "GAME_SIMULATION"
+                                )
+                                val jobs = subCats.map { sub ->
+                                    async {
+                                        runCatching {
+                                            source.chartPage(sub, PlaySource.CHART_TOP_SELLING_PAID, null).listings
+                                        }.getOrDefault(emptyList())
+                                    }
+                                } + async {
+                                    runCatching {
+                                        source.streamPage(
+                                            PlaySource.STREAM_PREMIUM_GAMES,
+                                            PlaySource.CONTENT_TYPE_GAME,
+                                            null
+                                        ).listings
+                                    }.getOrDefault(emptyList())
+                                }
+                                jobs.awaitAll().flatten()
+                            }
+                            for (item in supplementLists) {
+                                val isPaidItem = !item.data.free ||
+                                    item.rawPriceMicros > 0L ||
+                                    (item.data.price.isNotBlank() && !item.data.price.equals("Free", ignoreCase = true))
+                                if (isPaidItem && seen.add(item.data.packageName)) {
+                                    combinedPaid += item
+                                }
+                            }
+                            PlayPaged(listings = combinedPaid, nextPageToken = primary.nextPageToken)
+                        } else {
+                            primary
+                        }
                     }
                 }
             }
@@ -1077,14 +1237,28 @@ class PlayAppRepository(context: Context) : AppRepository {
                 overlay(base ?: play, play).also { detailCache[regionCacheKey(it.packageName)] = CachedDetail(it) }
             }
             val filtered = (when {
+                requiresGameOnly && feed.contains("paid", ignoreCase = true) -> {
+                    val paidSpec = ShelfRelevanceFilter.buildSpec(
+                        feedKey = feed,
+                        shelfTitle = "Top Paid Games",
+                        isGamesOrArcade = true,
+                        seedApps = emptyList()
+                    )
+                    ShelfRelevanceFilter.filterCandidates(mapped, paidSpec)
+                }
                 requiresGameOnly && isFamilyFeed(feed) ->
                     deduplicateFranchiseVariants(mapped.filter { isGameOnly(it) })
                 requiresGameOnly ->
                     deduplicateFranchiseVariants(mapped.filter { isGeneralArcadeEligible(it) })
-                requiresAppOnly ->
-                    deduplicateFranchiseVariants(
-                        mapped.filter { isNonGameAppEligible(it, allowKids = feed.contains("kids", true)) }
+                requiresAppOnly -> {
+                    val appSpec = ShelfRelevanceFilter.buildSpec(
+                        feedKey = feed,
+                        shelfTitle = "",
+                        isGamesOrArcade = false,
+                        seedApps = emptyList()
                     )
+                    ShelfRelevanceFilter.filterCandidates(mapped, appSpec)
+                }
                 else -> mapped
             }).distinctBy { it.packageName }
             val page = BrowsePage(filtered.map(::applyCachedSale), paged.nextPageToken)
@@ -1589,9 +1763,13 @@ class PlayAppRepository(context: Context) : AppRepository {
                     )
                 }
                 val artD = async { runCatching { source.chartPage("ART_AND_DESIGN", PlaySource.CHART_TOP_SELLING_FREE, null) }.getOrNull() }
-                val lifeD = async { runCatching { source.chartPage("LIFESTYLE", PlaySource.CHART_TOP_SELLING_FREE, null) }.getOrNull() }
-                rawListings = pinnedD.await() + artD.await()?.listings.orEmpty() + lifeD.await()?.listings.orEmpty()
-                nextToken = artD.await()?.nextPageToken
+                val photoD = async { runCatching { source.chartPage("PHOTOGRAPHY", PlaySource.CHART_TOP_SELLING_FREE, null) }.getOrNull() }
+                val prodD = async { runCatching { source.chartPage("PRODUCTIVITY", PlaySource.CHART_TOP_SELLING_FREE, null) }.getOrNull() }
+                rawListings = pinnedD.await() +
+                    artD.await()?.listings.orEmpty() +
+                    photoD.await()?.listings.orEmpty() +
+                    prodD.await()?.listings.orEmpty()
+                nextToken = artD.await()?.nextPageToken ?: photoD.await()?.nextPageToken ?: prodD.await()?.nextPageToken
             }
             "apps_shelf:latest_finds" -> {
                 val pinnedD = async {
@@ -2554,52 +2732,67 @@ class PlayAppRepository(context: Context) : AppRepository {
     }
 
     override suspend fun appsByDeveloper(developer: String): List<AppInfo> {
-        if (developer.isBlank()) return emptyList()
-        val key = regionCacheKey("developer:$developer")
+        val cleanDev = developer.trim()
+        if (cleanDev.isBlank()) return emptyList()
+        val key = regionCacheKey("developer:$cleanDev")
         browseCache[key]?.takeIf { isFresh(it.cachedAtMs) }?.let { cached ->
             return withContext(Dispatchers.Default) {
-                cached.page.apps.map(fallback::resolveInstallState)
+                cached.page.apps
+                    .filter { isSameDeveloper(cleanDev, it.developer) }
+                    .map(fallback::resolveInstallState)
             }
         }
-        val results = runCatching { searchLive(developer).apps + fallback.search(developer) }
+        val pubQueryResults = runCatching { searchLive("pub:\"$cleanDev\"").apps }
             .getOrDefault(emptyList())
+        val fallbackSearchResults = if (pubQueryResults.count { isSameDeveloper(cleanDev, it.developer) } < 4) {
+            runCatching { searchLive(cleanDev).apps }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val localResults = runCatching { fallback.search(cleanDev) }.getOrDefault(emptyList())
+        val results = pubQueryResults + fallbackSearchResults + localResults
         return withContext(Dispatchers.Default) {
-            val owned = results.filter {
-                it.developer.equals(developer, ignoreCase = true) ||
-                    it.developer.contains(developer, ignoreCase = true) ||
-                    developer.contains(it.developer, ignoreCase = true)
-            }.distinctBy { it.packageName }
+            val owned = results
+                .filter { isSameDeveloper(cleanDev, it.developer) }
+                .distinctBy { it.packageName }
             browseCache[key] = CachedBrowse(BrowsePage(owned))
             owned.map(fallback::resolveInstallState)
         }
     }
 
     override suspend fun relatedApps(app: AppInfo): List<AppInfo> {
-        val key = regionCacheKey("related:${app.packageName}")
+        val pkg = app.packageName.trim()
+        if (pkg.isEmpty()) return emptyList()
+        val key = regionCacheKey("related:$pkg")
         browseCache[key]?.takeIf { isFresh(it.cachedAtMs) }?.let { cached ->
             return withContext(Dispatchers.Default) {
                 cached.page.apps.map(fallback::resolveInstallState)
             }
         }
-        val categoryQuery = app.category.ifBlank { app.name }
-        val localCandidates = withContext(Dispatchers.IO) {
-            appDao.relatedCandidates(app.category, app.developer, 40)
-                .ifEmpty { appDao.topApps(20) }
-                .map { entityToInfo(it) }
+        val clusters = runCatching { source.fetchRelatedClusters(pkg) }.getOrDefault(emptyList())
+        if (clusters.isEmpty()) return emptyList()
+        val allListings = clusters.flatMap { it.listings }.distinctBy { it.data.packageName }
+        val mappedByPkg = mapRelatedListings(allListings).associateBy { it.packageName }
+        val devApps = ArrayList<AppInfo>()
+        val simApps = ArrayList<AppInfo>()
+        for (cluster in clusters) {
+            val clusterApps = cluster.listings.mapNotNull { mappedByPkg[it.data.packageName] }
+            if (clusterApps.isEmpty()) continue
+            if (AppDetailRepository.isDeveloperCluster(cluster.title, clusterApps, app.developer)) {
+                devApps.addAll(clusterApps)
+            } else {
+                simApps.addAll(clusterApps)
+            }
         }
-        val candidates = runCatching { searchLive(categoryQuery).apps }
-            .getOrDefault(emptyList()) + localCandidates
+        val (_, related) = AppDetailRepository.cleanRecommendationCatalogs(
+            currentPackage = pkg,
+            targetDeveloper = app.developer,
+            moreByDeveloper = devApps,
+            youMightAlsoLike = simApps,
+            strictDeveloperCheck = false
+        )
+        browseCache[key] = CachedBrowse(BrowsePage(related))
         return withContext(Dispatchers.Default) {
-            val related = candidates
-                .filterNot { it.packageName == app.packageName }
-                .distinctBy { it.packageName }
-                .sortedByDescending {
-                    (if (it.category.equals(app.category, ignoreCase = true)) 10 else 0) +
-                        (if (it.developer.equals(app.developer, ignoreCase = true)) 5 else 0) +
-                        it.rating
-                }
-                .take(12)
-            browseCache[key] = CachedBrowse(BrowsePage(related))
             related.map(fallback::resolveInstallState)
         }
     }
@@ -2942,6 +3135,7 @@ class PlayAppRepository(context: Context) : AppRepository {
         versionName = play.versionName.ifBlank { base.versionName },
         versionCode = if (play.versionCode > 0L) play.versionCode else base.versionCode,
         sizeBytes = if (play.sizeBytes > 0L) play.sizeBytes else base.sizeBytes,
+        updatedAt = if (play.updatedAt > 0L) play.updatedAt else base.updatedAt,
         apkUrl = play.apkUrl ?: base.apkUrl,
         apkName = play.apkName.ifBlank { base.apkName },
         permissions = play.permissions.ifEmpty { base.permissions },

@@ -51,10 +51,10 @@ import java.util.concurrent.atomic.AtomicInteger
 object BackgroundTabPrefetchCoordinator {
 
     private const val TAG = "BgTabPrefetch"
-    private const val STARTUP_BREATHER_MS = 600L
-    private const val INTER_TAB_BREATHER_MS = 350L
-    private const val MAX_BG_PLAY_CONCURRENCY = 2
-    private const val MAX_COIL_IMAGES_PER_TAB = 4
+    private const val STARTUP_BREATHER_MS = 4_500L
+    private const val INTER_TAB_BREATHER_MS = 1_200L
+    private const val MAX_BG_PLAY_CONCURRENCY = 1
+    private const val MAX_COIL_IMAGES_PER_TAB = 2
     private const val SEARCH_YIELD_STEP_MS = 250L
     private const val SEARCH_YIELD_MAX_STEPS = 40 // 10s max pause
     private val APPS_FRESH_TTL_MS = TimeUnit.HOURS.toMillis(4)
@@ -186,12 +186,16 @@ object BackgroundTabPrefetchCoordinator {
         val langCode = AppleGamesTabSource.activeLanguageCode()
         val gamesRepo = GamesFeedRepository(appCtx, repository)
 
-        // Check existing fresh disk snapshot first
+        // Check existing fresh & complete disk snapshot first
         val existing = gamesRepo.loadDiskSnapshot(storefront, langCode)
-        if (existing != null && (existing.heroes.isNotEmpty() || existing.shelves.isNotEmpty()) && !gamesRepo.isSnapshotStale(existing)) {
+        if (existing != null &&
+            (existing.heroes.isNotEmpty() || existing.shelves.isNotEmpty()) &&
+            gamesRepo.isSnapshotFreshAndComplete(existing)
+        ) {
             warmCoilArtworks(appCtx, existing.heroes.map { it.artworkUrl })
             return
         }
+        val hasCompleteStaleSnapshot = existing != null && existing.isComplete
         if (!shouldPrefetchTab(TAB_GAMES, contextKey)) return
 
         val gate = Semaphore(MAX_BG_PLAY_CONCURRENCY)
@@ -296,19 +300,24 @@ object BackgroundTabPrefetchCoordinator {
         }
 
         if (resolvedHeroes.isNotEmpty() || resolvedShelves.isNotEmpty()) {
-            val now = System.currentTimeMillis()
-            gamesRepo.saveDiskSnapshot(
-                GamesTabDiskSnapshot(
-                    storefront = storefront,
-                    langCode = langCode,
-                    ribbonPills = applePage.ribbonPills,
-                    heroes = resolvedHeroes,
-                    shelves = resolvedShelves,
-                    savedAtMs = now,
-                    fetchedAtMillis = now
-                )
-            )
             warmCoilArtworks(appCtx, resolvedHeroes.map { it.artworkUrl })
+            // NEVER overwrite a complete (even stale) disk snapshot with a partial Wave-0 snapshot;
+            // only save partial Wave-0 when no complete snapshot exists yet (cold first launch).
+            if (!hasCompleteStaleSnapshot) {
+                val now = System.currentTimeMillis()
+                gamesRepo.saveDiskSnapshot(
+                    GamesTabDiskSnapshot(
+                        storefront = storefront,
+                        langCode = langCode,
+                        ribbonPills = applePage.ribbonPills,
+                        heroes = resolvedHeroes,
+                        shelves = resolvedShelves,
+                        savedAtMs = now,
+                        fetchedAtMillis = now,
+                        isComplete = false
+                    )
+                )
+            }
         }
     }
 
@@ -373,10 +382,14 @@ object BackgroundTabPrefetchCoordinator {
         val arcadeRepo = ArcadeFeedRepository(appCtx, repository)
 
         val existing = arcadeRepo.loadTabSnapshot(storefront, langCode)
-        if (existing != null && (existing.heroes.isNotEmpty() || existing.shelves.isNotEmpty()) && !arcadeRepo.isTabSnapshotStale(existing)) {
+        if (existing != null &&
+            (existing.heroes.isNotEmpty() || existing.shelves.isNotEmpty()) &&
+            arcadeRepo.isTabSnapshotFreshAndComplete(existing)
+        ) {
             warmCoilArtworks(appCtx, existing.heroes.map { it.previewArtworkUrl })
             return
         }
+        val hasCompleteStaleSnapshot = existing != null && existing.isComplete
         if (!shouldPrefetchTab(TAB_ARCADE, contextKey)) return
 
         val gate = Semaphore(MAX_BG_PLAY_CONCURRENCY)
@@ -446,18 +459,23 @@ object BackgroundTabPrefetchCoordinator {
         }
 
         if (resolvedHeroes.isNotEmpty() || resolvedShelves.isNotEmpty()) {
-            arcadeRepo.saveTabSnapshot(
-                ArcadeTabDiskSnapshot(
-                    storefront = storefront,
-                    langCode = langCode,
-                    ribbonPills = applePage.ribbonPills,
-                    heroes = resolvedHeroes,
-                    shelves = resolvedShelves,
-                    footer = applePage.footer,
-                    fetchedAtMillis = System.currentTimeMillis()
-                )
-            )
             warmCoilArtworks(appCtx, resolvedHeroes.map { it.previewArtworkUrl })
+            // NEVER overwrite a complete (even stale) disk snapshot with a partial Wave-0 snapshot;
+            // only save partial Wave-0 when no complete snapshot exists yet (cold first launch).
+            if (!hasCompleteStaleSnapshot) {
+                arcadeRepo.saveTabSnapshot(
+                    ArcadeTabDiskSnapshot(
+                        storefront = storefront,
+                        langCode = langCode,
+                        ribbonPills = applePage.ribbonPills,
+                        heroes = resolvedHeroes,
+                        shelves = resolvedShelves,
+                        footer = applePage.footer,
+                        fetchedAtMillis = System.currentTimeMillis(),
+                        isComplete = false
+                    )
+                )
+            }
         }
     }
 
@@ -481,7 +499,7 @@ object BackgroundTabPrefetchCoordinator {
                     loader.enqueue(
                         ImageRequest.Builder(appCtx)
                             .data(url)
-                            .size(1080, 1080)
+                            .size(640, 640)
                             .precision(Precision.INEXACT)
                             .build()
                     )

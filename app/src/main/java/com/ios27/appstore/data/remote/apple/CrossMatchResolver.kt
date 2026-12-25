@@ -181,7 +181,8 @@ class CrossMatchResolver internal constructor(
         searchPlay: suspend (String) -> List<AppInfo>,
         lookupPackage: suspend (String) -> AppInfo?,
         maxHeroes: Int = 24,
-        maxEvents: Int = 24
+        maxEvents: Int = 24,
+        batchLookupPackages: (suspend (List<String>) -> Map<String, AppInfo>)? = null
     ): MatchedAppleEditorial = withContext(Dispatchers.IO) {
         if (feed.heroes.isEmpty() && feed.events.isEmpty()) {
             return@withContext MatchedAppleEditorial()
@@ -194,7 +195,9 @@ class CrossMatchResolver internal constructor(
             .filter { isNonGameAppEligible(it) }
             .distinctBy { it.packageName }
             .toList()
-        val eligiblePoolByPkg = eligiblePool.associateBy { it.packageName }
+        val eligiblePoolByPkg = ConcurrentHashMap<String, AppInfo>(eligiblePool.size.coerceAtLeast(16)).apply {
+            eligiblePool.forEach { put(it.packageName, it) }
+        }
 
         val netSemaphore = Semaphore(MAX_CONCURRENT_SEARCHES)
         val inFlight = ConcurrentHashMap<String, CompletableDeferred<AppInfo?>>()
@@ -213,6 +216,53 @@ class CrossMatchResolver internal constructor(
                 memoryCache[titleKey] = entry
             }
             cacheMutated.set(true)
+        }
+
+        // Fast pre-batch phase: refresh all cached positive packageNames whose summary is null in ONE RPC (chunks of 25).
+        if (batchLookupPackages != null) {
+            val nowBatch = nowMs()
+            val pkgsToBatch = LinkedHashSet<String>()
+            fun collectCachedPkg(appName: String, developerName: String) {
+                val ck = buildCacheKey(appName, developerName)
+                val tk = normalizeTitleKey(appName)
+                val entry = memoryCache[ck]?.takeIf { isCacheFresh(it.cachedAtMs, nowBatch, it.packageName == MISS_SENTINEL) }
+                    ?: tk.takeIf { it.isNotEmpty() }?.let { memoryCache[it] }
+                        ?.takeIf { it.packageName != MISS_SENTINEL && isCacheFresh(it.cachedAtMs, nowBatch, false) }
+                if (entry != null && entry.packageName != MISS_SENTINEL && entry.summary == null && !eligiblePoolByPkg.containsKey(entry.packageName)) {
+                    pkgsToBatch += entry.packageName
+                }
+            }
+            feed.heroes.forEach { collectCachedPkg(it.appName, it.developerName) }
+            feed.events.forEach { collectCachedPkg(it.appName, it.developerName) }
+            if (pkgsToBatch.isNotEmpty()) {
+                val fetched = HashMap<String, AppInfo>(pkgsToBatch.size)
+                for (chunk in pkgsToBatch.chunked(25)) {
+                    val res = withTimeoutOrNull(8_000L) {
+                        runCatching { batchLookupPackages(chunk) }.getOrNull()
+                    }
+                    if (res != null) fetched.putAll(res)
+                }
+                if (fetched.isNotEmpty()) {
+                    val ts = nowMs()
+                    for ((pkg, app) in fetched) {
+                        if (isNonGameAppEligible(app)) {
+                            eligiblePoolByPkg[pkg] = app
+                        }
+                    }
+                    fun hydrateEntry(appName: String, developerName: String) {
+                        val ck = buildCacheKey(appName, developerName)
+                        val tk = normalizeTitleKey(appName)
+                        val existing = memoryCache[ck] ?: tk.takeIf { it.isNotEmpty() }?.let { memoryCache[it] }
+                        val pkg = existing?.packageName ?: return
+                        val freshApp = fetched[pkg] ?: return
+                        if (isNonGameAppEligible(freshApp)) {
+                            putVerifiedCacheEntry(ck, tk, freshApp, ts)
+                        }
+                    }
+                    feed.heroes.forEach { hydrateEntry(it.appName, it.developerName) }
+                    feed.events.forEach { hydrateEntry(it.appName, it.developerName) }
+                }
+            }
         }
 
         suspend fun resolveItem(
@@ -246,10 +296,11 @@ class CrossMatchResolver internal constructor(
 
                 // 2. 7-day memory/disk cache lookup (0ms from PlayAppSummary with zero network calls)
                 val current = nowMs()
-                val cached = memoryCache[cacheKey]?.takeIf { isCacheFresh(it.cachedAtMs, current) }
-                    ?: titleKey.takeIf { it.isNotEmpty() }
-                        ?.let { memoryCache[it] }
-                        ?.takeIf { it.packageName != MISS_SENTINEL && isCacheFresh(it.cachedAtMs, current) }
+                val cached = memoryCache[cacheKey]?.takeIf {
+                    isCacheFresh(it.cachedAtMs, current, isMiss = it.packageName == MISS_SENTINEL)
+                } ?: titleKey.takeIf { it.isNotEmpty() }
+                    ?.let { memoryCache[it] }
+                    ?.takeIf { it.packageName != MISS_SENTINEL && isCacheFresh(it.cachedAtMs, current, isMiss = false) }
 
                 if (cached != null) {
                     if (cached.packageName == MISS_SENTINEL) {
@@ -446,6 +497,24 @@ class CrossMatchResolver internal constructor(
         }
     }
 
+    /**
+     * Drops cached Play metadata summaries and negative misses while keeping verified
+     * Apple -> Android `packageName` mappings intact so account/region switches refresh
+     * prices and localized titles via a single `bulkDetails` batch instead of re-searching.
+     */
+    fun invalidateSummariesKeepPackages() {
+        val keys = memoryCache.keys.toList()
+        for (key in keys) {
+            val entry = memoryCache[key] ?: continue
+            if (entry.packageName == MISS_SENTINEL) {
+                memoryCache.remove(key)
+            } else if (entry.summary != null) {
+                memoryCache[key] = entry.copy(summary = null)
+            }
+        }
+        loadedLocaleContext = currentLocaleContext()
+    }
+
     private suspend fun enrichIfLightweightSearchCard(
         candidate: AppInfo,
         appleTitle: String,
@@ -503,7 +572,7 @@ class CrossMatchResolver internal constructor(
         cacheMutex.withLock {
             if (cacheLoaded && loadedLocaleContext.equals(targetCtx, ignoreCase = true)) return
             if (loadedLocaleContext.isNotEmpty() && !loadedLocaleContext.equals(targetCtx, ignoreCase = true)) {
-                memoryCache.clear()
+                invalidateSummariesKeepPackages()
             }
             val currentMs = nowMs()
             runCatching {
@@ -519,19 +588,22 @@ class CrossMatchResolver internal constructor(
                         ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
                         ?.asString
                         .orEmpty()
-                    if (!storedCtx.equals(targetCtx, ignoreCase = true)) {
-                        runCatching { file.delete() }
-                    } else {
-                        for ((key, value) in root.entrySet()) {
-                            if (!value.isJsonObject) continue
-                            val obj = value.asJsonObject
-                            val pkg = obj.get("packageName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-                            val ts = obj.get("cachedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
-                            if (pkg.isNotBlank() && isCacheFresh(ts, currentMs)) {
-                                val summary = obj.get("summary")?.takeIf { it.isJsonObject }?.asJsonObject
-                                    ?.let { PlayAppSummary.fromJson(it) }
-                                memoryCache[key] = CacheEntry(pkg, ts, summary)
+                    val sameLocale = storedCtx.equals(targetCtx, ignoreCase = true)
+                    for ((key, value) in root.entrySet()) {
+                        if (!value.isJsonObject) continue
+                        val obj = value.asJsonObject
+                        val pkg = obj.get("packageName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                        val ts = obj.get("cachedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+                        val isMiss = pkg == MISS_SENTINEL
+                        if (pkg.isBlank() || !isCacheFresh(ts, currentMs, isMiss)) continue
+                        if (!sameLocale) {
+                            if (!isMiss) {
+                                memoryCache.putIfAbsent(key, CacheEntry(pkg, ts, null))
                             }
+                        } else {
+                            val summary = obj.get("summary")?.takeIf { it.isJsonObject }?.asJsonObject
+                                ?.let { PlayAppSummary.fromJson(it) }
+                            memoryCache[key] = CacheEntry(pkg, ts, summary)
                         }
                     }
                 }
@@ -550,7 +622,7 @@ class CrossMatchResolver internal constructor(
                 val obj = JsonObject()
                 obj.addProperty(META_LOCALE_KEY, ctx)
                 for ((key, entry) in memoryCache.entries) {
-                    if (!isCacheFresh(entry.cachedAtMs, currentMs)) continue
+                    if (!isCacheFresh(entry.cachedAtMs, currentMs, entry.packageName == MISS_SENTINEL)) continue
                     obj.add(key, JsonObject().apply {
                         addProperty("packageName", entry.packageName)
                         addProperty("cachedAtMs", entry.cachedAtMs)
@@ -570,8 +642,10 @@ class CrossMatchResolver internal constructor(
         }
     }
 
-    private fun isCacheFresh(cachedAtMs: Long, currentMs: Long): Boolean =
-        cachedAtMs > 0L && currentMs >= cachedAtMs && (currentMs - cachedAtMs) < CACHE_TTL_MS
+    private fun isCacheFresh(cachedAtMs: Long, currentMs: Long, isMiss: Boolean = false): Boolean {
+        val ttl = if (isMiss) MISS_TTL_MS else CACHE_TTL_MS
+        return cachedAtMs > 0L && currentMs >= cachedAtMs && (currentMs - cachedAtMs) < ttl
+    }
 
     companion object {
         private const val TAG = "AppleEditorial"
@@ -582,6 +656,7 @@ class CrossMatchResolver internal constructor(
         )
         private const val CACHE_FILE_NAME = "apple_play_crossmatch_v3.json"
         const val CACHE_TTL_MS = 7L * 24L * 60L * 60L * 1000L
+        const val MISS_TTL_MS = 6L * 60L * 60L * 1000L
         const val MISS_SENTINEL = "__MISS__"
         private const val MAX_CONCURRENT_SEARCHES = 6
         private const val PER_ITEM_TIMEOUT_MS = 4_000L

@@ -28,6 +28,7 @@ import com.ios27.appstore.data.settings.PurchasesRepository
 import com.ios27.appstore.data.settings.PurchasesUiState
 import com.ios27.appstore.data.settings.RegionManager
 import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.data.settings.SideNavBarEdge
 import com.ios27.appstore.data.settings.SourceHealthResult
 import com.ios27.appstore.data.settings.SourceTestStatus
 import com.ios27.appstore.data.settings.SpeedUnit
@@ -172,12 +173,35 @@ class AccountSettingsViewModel(
         SettingsRepository.updateNavBarConfig(appContext, transform)
     }
 
+    fun setSideNavBarEdge(edge: SideNavBarEdge) {
+        SettingsRepository.setSideNavBarEdge(appContext, edge)
+    }
+
+    fun setSideNavBarVerticalBias(bias: Float) {
+        SettingsRepository.setSideNavBarVerticalBias(appContext, bias)
+    }
+
     fun resetNavBarDefaults() {
         SettingsRepository.resetNavBarDefaults(appContext)
     }
 
     fun updateLiquidGlassConfig(transform: (LiquidGlassConfig) -> LiquidGlassConfig) {
         SettingsRepository.updateLiquidGlassConfig(appContext, transform)
+    }
+
+    fun setApplyBarTuningToAll(enabled: Boolean) {
+        SettingsRepository.setApplyBarTuningToAll(appContext, enabled)
+    }
+
+    fun setAdvancedGlassCustomization(enabled: Boolean) {
+        SettingsRepository.setAdvancedGlassCustomization(appContext, enabled)
+    }
+
+    fun setCustomSurfaceTuning(
+        section: com.ios27.appstore.data.settings.GlassSurfaceSection,
+        tuning: com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning?
+    ) {
+        SettingsRepository.setCustomSurfaceTuning(appContext, section, tuning)
     }
 
     fun applyGlassPreset(style: GlassSurfaceStyle) {
@@ -294,6 +318,18 @@ class AccountSettingsViewModel(
         SettingsRepository.setAutoUpdateAppsEnabled(appContext, enabled)
     }
 
+    fun setAutoUpdateScope(scope: com.ios27.appstore.data.settings.AutoUpdateScope) {
+        SettingsRepository.setAutoUpdateScope(appContext, scope)
+    }
+
+    fun toggleAutoUpdatePackage(packageName: String) {
+        SettingsRepository.toggleAutoUpdatePackage(appContext, packageName)
+    }
+
+    fun setAutoUpdateSelectedPackages(packages: Set<String>) {
+        SettingsRepository.setAutoUpdateSelectedPackages(appContext, packages)
+    }
+
     fun setIncludeSideloadedUpdates(enabled: Boolean) {
         SettingsRepository.setIncludeSideloadedUpdates(appContext, enabled)
     }
@@ -302,12 +338,44 @@ class AccountSettingsViewModel(
         SettingsRepository.setShowGoToPlayButton(appContext, enabled)
     }
 
+    fun setExternalStoreTarget(target: com.ios27.appstore.data.settings.ExternalStoreTarget) {
+        SettingsRepository.setExternalStoreTarget(appContext, target)
+    }
+
     fun setShowAppMirrorSelector(enabled: Boolean) {
         SettingsRepository.setShowAppMirrorSelector(appContext, enabled)
     }
 
     fun setShowVersionsButton(enabled: Boolean) {
         SettingsRepository.setShowVersionsButton(appContext, enabled)
+    }
+
+    fun setMergeUpdatesWithInstalled(enabled: Boolean) {
+        SettingsRepository.setMergeUpdatesWithInstalled(appContext, enabled)
+    }
+
+    fun setMoveInstalledAppsToSettings(enabled: Boolean) {
+        SettingsRepository.setMoveInstalledAppsToSettings(appContext, enabled)
+    }
+
+    fun setAutoFocusSearchOnTabTap(enabled: Boolean) {
+        SettingsRepository.setAutoFocusSearchOnTabTap(appContext, enabled)
+    }
+
+    fun setShowAppPageBanners(enabled: Boolean) {
+        SettingsRepository.setShowAppPageBanners(appContext, enabled)
+    }
+
+    fun setShowDownloadTimeRemaining(enabled: Boolean) {
+        SettingsRepository.setShowDownloadTimeRemaining(appContext, enabled)
+    }
+
+    fun setFoldInnerLayoutMode(mode: com.ios27.appstore.data.settings.FoldInnerLayoutMode) {
+        SettingsRepository.setFoldInnerLayoutMode(appContext, mode)
+    }
+
+    fun setFoldDualTabDetailMode(mode: com.ios27.appstore.data.settings.FoldDualTabDetailMode) {
+        SettingsRepository.setFoldDualTabDetailMode(appContext, mode)
     }
 
     fun setDownloadNotificationsEnabled(enabled: Boolean) {
@@ -343,6 +411,12 @@ class AccountSettingsViewModel(
 
     fun selectInstallerMode(mode: InstallerMode) {
         InstallerEngine.setMode(appContext, mode)
+        if (mode == InstallerMode.DHIZUKU) {
+            val snap = InstallerEngine.status.value
+            if (snap.dhizukuRunning && !snap.dhizukuGranted) {
+                InstallerEngine.requestDhizukuPermission(appContext)
+            }
+        }
     }
 
     fun refreshInstallerStatus() {
@@ -379,6 +453,10 @@ class AccountSettingsViewModel(
 
     fun grantShizukuPermission() {
         InstallerEngine.requestShizukuPermission()
+    }
+
+    fun grantDhizukuPermission() {
+        InstallerEngine.requestDhizukuPermission(appContext)
     }
 
     fun syncGooglePlayAvatar() {

@@ -157,20 +157,10 @@ class AppDetailDataMappingTest {
                 "android.permission.INTERNET"
             )
         )
-        assertEquals(1, withPermissions.size)
-        assertEquals(PrivacyCardKind.SAFETY_SUMMARY, withPermissions[0].kind)
-        assertEquals("Privacy Details", withPermissions[0].title)
-        assertEquals(
-            "Review the developer's privacy policy and Google Play permissions before installing.",
-            withPermissions[0].subtitle
-        )
-        assertEquals(listOf("Camera", "Location", "Network Access"), withPermissions[0].items.map { it.label })
-        assertFalse(withPermissions.any { it.kind == PrivacyCardKind.TRACKING })
+        assertTrue(withPermissions.isEmpty())
 
         val withoutPermissions = AppDetailRepository.mapDataSafetyToPrivacySections(null, emptyList())
-        assertEquals(1, withoutPermissions.size)
-        assertEquals(PrivacyCardKind.SAFETY_SUMMARY, withoutPermissions[0].kind)
-        assertTrue(withoutPermissions[0].items.isEmpty())
+        assertTrue(withoutPermissions.isEmpty())
     }
 
     @Test
@@ -217,7 +207,7 @@ class AppDetailDataMappingTest {
         assertNull(state.editorialNote)
         assertEquals("", state.whatsNewChangelog)
         assertEquals("Everyone", state.ageRating)
-        assertEquals("Varies with device", state.sizeFormatted)
+        assertEquals("", state.sizeFormatted)
         assertEquals("", state.sizeNumberOnly)
         assertEquals("", state.sizeUnitOnly)
         // Preserve exact Play pricing/currency micros on AppInfo.

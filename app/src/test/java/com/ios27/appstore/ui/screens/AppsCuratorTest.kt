@@ -341,7 +341,8 @@ class AppsCuratorTest {
             ),
             appleEditorial = MatchedAppleEditorial(),
             daySeed = 0L,
-            isRefreshing = false
+            isRefreshing = false,
+            allowLocalCatalogFallback = true
         )
 
         // Offline fallback bans artwork-less plain-color hero boxes: only Snapseed (with verified landscape URL) appears.
@@ -382,7 +383,8 @@ class AppsCuratorTest {
             verifiedLandscapePhotoMap = emptyMap(),
             appleEditorial = MatchedAppleEditorial(),
             daySeed = 0L,
-            isRefreshing = false
+            isRefreshing = false,
+            allowLocalCatalogFallback = true
         )
         assertTrue("Hero carousel must stay empty until real artwork arrives", noArtState.heroes.isEmpty())
 
@@ -420,7 +422,9 @@ class AppsCuratorTest {
         assertEquals(1, partialState.heroes.count { it.isAppleEditorial })
         assertTrue(partialState.heroes.none { it.app.packageName == "com.game.invalid" })
 
-        assertEquals(4, partialState.whatsHappeningEvents.size)
+        // Online partial Apple fallback bans artwork-less blue event cards: only Snapseed appears.
+        assertEquals(1, partialState.whatsHappeningEvents.size)
+        assertTrue(partialState.whatsHappeningEvents.all { !it.artworkUrl.isNullOrBlank() })
         assertEquals("com.niksoftware.snapseed", partialState.whatsHappeningEvents[0].app.packageName)
         assertTrue(partialState.whatsHappeningEvents[0].isAppleEditorial)
         assertTrue(partialState.whatsHappeningEvents.none { it.app.packageName == "com.twitter.android" })

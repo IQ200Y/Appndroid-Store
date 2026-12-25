@@ -195,8 +195,10 @@ object GooglePlayAuthManager {
         } ?: return null
 
         val ageMs = System.currentTimeMillis() - cachedTokenTimestampMs
-        val resolved = if (ageMs >= AUTH_TOKEN_TTL_MS) {
-            refreshSessionIfNeeded(appContext, force = false).getOrNull() ?: existing
+        val abiStale = !com.ios27.appstore.installer.root.ApkCompatibilityValidator
+            .isDeviceProfileAbiCompatibleWithHost(existing.device.properties["Platforms"])
+        val resolved = if (ageMs >= AUTH_TOKEN_TTL_MS || abiStale) {
+            refreshSessionIfNeeded(appContext, force = abiStale).getOrNull() ?: existing
         } else {
             existing
         }
@@ -694,6 +696,24 @@ object GooglePlayAuthManager {
             cachedDeviceProfile?.let { return@synchronized it }
             val profile = if (isProbablyEmulator()) {
                 PlayDeviceProfiles.pixel8Pro()
+            } else if (com.ios27.appstore.installer.root.ApkCompatibilityValidator.isHost32BitOnly()) {
+                val arm32Abis = Build.SUPPORTED_ABIS
+                    .filter { it.isNotBlank() && !it.contains("64", ignoreCase = true) }
+                    .ifEmpty { listOf("armeabi-v7a", "armeabi") }
+                runCatching {
+                    val props = NativeDeviceProperties.read(context.applicationContext)
+                    PlayDeviceProfiles.fromNativeWithBundledDefaults(
+                        nativeProps = props,
+                        deviceId = "native32_${Build.DEVICE.ifBlank { "android" }}",
+                        enforce32BitOnlyAbis = arm32Abis
+                    )
+                }.getOrElse {
+                    PlayDeviceProfiles.arm32Fallback(
+                        sdkInt = Build.VERSION.SDK_INT,
+                        release = Build.VERSION.RELEASE,
+                        supportedAbis = Build.SUPPORTED_ABIS
+                    )
+                }
             } else {
                 runCatching {
                     val props = NativeDeviceProperties.read(context.applicationContext)
@@ -723,6 +743,78 @@ object GooglePlayAuthManager {
                     ?: throw PlayException.RequiresAccount("Google Play account required")
             }
         )
+    }
+
+    /**
+     * Fetches full [App] details for a single package using the signed-in Google Play session,
+     * retrying once on 401/403 after token refresh. Returns `null` when signed out.
+     */
+    suspend fun fetchAuthenticatedAppDetails(
+        context: Context,
+        packageName: String
+    ): Result<com.aurora.gplayapi.model.App>? = withContext(Dispatchers.IO) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return@withContext null
+        val appContext = context.applicationContext
+        val initial = currentAuthenticatedSession(appContext)
+            ?: refreshSessionIfNeeded(appContext, force = false).getOrNull()
+            ?: return@withContext null
+        try {
+            val client = PlayClient(engine = fdfeHttpClient, sessions = PlaySessions { initial })
+            Result.success(client.apps.fdfeDetails(pkg))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PlayException) {
+            val retryable = e is PlayException.Unauthorized ||
+                (e is PlayException.AppNotPurchased && e.code == 403)
+            if (!retryable) return@withContext Result.failure(e)
+            val refreshed = refreshSessionIfNeeded(appContext, force = true).getOrNull()
+                ?: return@withContext Result.failure(e)
+            runCatching {
+                val client = PlayClient(engine = fdfeHttpClient, sessions = PlaySessions { refreshed })
+                client.apps.fdfeDetails(pkg)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
+    }
+
+    /**
+     * Fetches full [App] details in bulk using the signed-in Google Play session,
+     * retrying once on 401/403 after token refresh. Returns `null` when signed out.
+     */
+    suspend fun fetchAuthenticatedBulkAppDetails(
+        context: Context,
+        packageNames: List<String>
+    ): Result<List<com.aurora.gplayapi.model.App>>? = withContext(Dispatchers.IO) {
+        val distinct = packageNames.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        if (distinct.isEmpty()) return@withContext Result.success(emptyList())
+        val appContext = context.applicationContext
+        val initial = currentAuthenticatedSession(appContext)
+            ?: refreshSessionIfNeeded(appContext, force = false).getOrNull()
+            ?: return@withContext null
+        try {
+            val client = PlayClient(engine = fdfeHttpClient, sessions = PlaySessions { initial })
+            Result.success(client.apps.fdfeBulkDetails(distinct))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PlayException) {
+            val retryable = e is PlayException.Unauthorized ||
+                (e is PlayException.AppNotPurchased && e.code == 403)
+            if (!retryable) return@withContext Result.failure(e)
+            val refreshed = refreshSessionIfNeeded(appContext, force = true).getOrNull()
+                ?: return@withContext Result.failure(e)
+            runCatching {
+                val client = PlayClient(engine = fdfeHttpClient, sessions = PlaySessions { refreshed })
+                client.apps.fdfeBulkDetails(distinct)
+            }
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     /**
@@ -1235,11 +1327,14 @@ object GooglePlayAuthManager {
         email: String,
         aasToken: String
     ): AuthenticatedSession {
-        val device = current?.device ?: resolveDeviceProfile(appContext)
+        val currentAbiCompatible = current != null &&
+            com.ios27.appstore.installer.root.ApkCompatibilityValidator
+                .isDeviceProfileAbiCompatibleWithHost(current.device.properties["Platforms"])
+        val device = if (currentAbiCompatible) current!!.device else resolveDeviceProfile(appContext)
         val locale = current?.locale ?: Locale.getDefault()
 
-        return if (current != null &&
-            current.gsfId.isNotBlank() &&
+        return if (currentAbiCompatible &&
+            current!!.gsfId.isNotBlank() &&
             current.deviceConfigToken.isNotBlank()
         ) {
             val newAuthToken = mintPlayBearerToken(

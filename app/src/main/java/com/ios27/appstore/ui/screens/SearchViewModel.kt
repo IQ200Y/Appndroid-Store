@@ -47,6 +47,331 @@ import kotlin.math.roundToInt
 enum class SearchMode { IdleBrowse, ActiveTyping, Searching, Results, CategoryDrillDown }
 enum class SearchBrowseTileKind { ICON_3D, COLLECTION_DUAL_ICON }
 enum class SearchSourceFilter { RELEVANT, ALL_SOURCES, FDROID, ARCHIVE }
+enum class FossFilterLabelKind { FDROID, IZZYONDROID, FOSS }
+
+internal fun resolveFossFilterLabelKind(
+    enabledRepoIdsAndUrls: List<Pair<String, String>>
+): FossFilterLabelKind {
+    if (enabledRepoIdsAndUrls.isEmpty()) return FossFilterLabelKind.FDROID
+    if (enabledRepoIdsAndUrls.size == 1) {
+        val (id, baseUrl) = enabledRepoIdsAndUrls.first()
+        if (id == com.ios27.appstore.data.repos.FdroidRepositoryManager.IZZYONDROID_URL ||
+            baseUrl.contains("izzysoft.de", ignoreCase = true)
+        ) {
+            return FossFilterLabelKind.IZZYONDROID
+        }
+        if (id == com.ios27.appstore.data.repos.FdroidRepositoryManager.FDROID_OFFICIAL_URL ||
+            baseUrl.contains("f-droid.org", ignoreCase = true)
+        ) {
+            return FossFilterLabelKind.FDROID
+        }
+    }
+    return FossFilterLabelKind.FOSS
+}
+
+private val SEARCH_TOKEN_SPLIT_REGEX = Regex("""[^\p{L}\p{N}]+""")
+
+private fun normalizeSearchText(raw: String): String =
+    SEARCH_TOKEN_SPLIT_REGEX.replace(raw.lowercase(java.util.Locale.ROOT), " ").trim()
+
+private fun tokenizeSearchQuery(normalizedQuery: String): List<String> {
+    if (normalizedQuery.isEmpty()) return emptyList()
+    val rawTokens = normalizedQuery.split(' ').filter { it.isNotEmpty() }
+    val significant = rawTokens.filter { it.length >= 2 }.distinct()
+    return if (significant.isNotEmpty()) significant else rawTokens.distinct()
+}
+
+private fun containsWholePhrase(normalizedText: String, normalizedPhrase: String): Boolean {
+    if (normalizedPhrase.isEmpty() || normalizedText.isEmpty()) return false
+    if (normalizedText == normalizedPhrase) return true
+    return normalizedText.startsWith("$normalizedPhrase ") ||
+        normalizedText.endsWith(" $normalizedPhrase") ||
+        normalizedText.contains(" $normalizedPhrase ")
+}
+
+private fun sourcePriorityForRanking(source: String): Int = when {
+    source.equals("play", ignoreCase = true) -> 3
+    source.startsWith("fdroid", ignoreCase = true) ||
+        source.startsWith("github", ignoreCase = true) -> 2
+    source.startsWith("archive:", ignoreCase = true) -> 1
+    else -> 0
+}
+
+/**
+ * Pure, Unicode-safe relevance gate used on pagination pages 2+ so unrelated Play
+ * filler recommendations stop loading immediately.
+ */
+internal fun isResultRelevantToQuery(query: String, item: SearchResultItem): Boolean {
+    val normQuery = normalizeSearchText(query)
+    if (normQuery.isEmpty()) return false
+
+    val haystack = normalizeSearchText(
+        buildString {
+            append(item.cleanTitle)
+            append(' ')
+            append(item.app.name)
+            append(' ')
+            append(item.app.packageName.replace('.', ' ').replace('_', ' '))
+            append(' ')
+            append(item.developerName)
+            append(' ')
+            append(item.subtitle)
+        }
+    )
+    if (haystack.isEmpty()) return false
+    if (haystack.contains(normQuery)) return true
+
+    val compactQuery = normQuery.replace(" ", "")
+    if (compactQuery.length >= 3 && haystack.replace(" ", "").contains(compactQuery)) {
+        return true
+    }
+
+    val tokens = tokenizeSearchQuery(normQuery)
+    if (tokens.isEmpty()) return false
+
+    val required = kotlin.math.ceil(tokens.size * 0.5).toInt().coerceAtLeast(1)
+    val matched = tokens.count { haystack.contains(it) }
+    return matched >= required
+}
+
+internal data class SearchRelevanceAnchor(
+    val query: String,
+    val normalizedQuery: String,
+    val queryTokens: List<String>,
+    val dominantCategories: Set<String>,
+    val anchorDevelopers: Set<String>,
+    val topicKeywords: Set<String>
+)
+
+private val ANCHOR_STOPWORDS = setOf(
+    "app", "apps", "free", "pro", "new", "best", "game", "games",
+    "the", "for", "and", "with", "your", "from", "you", "all",
+    "one", "get", "top", "plus", "lite", "mobile", "android",
+    "official", "online", "live", "super", "easy", "fast", "smart",
+    "tools", "tool", "studio", "store", "home", "more", "now", "by",
+    "تطبيق", "تطبيقات", "لعبة", "العاب", "ألعاب", "مجاني", "مجانا", "جديد", "افضل", "أفضل"
+)
+
+private val ANCHOR_SHORT_DOMAIN_TOKENS = setOf(
+    "ai", "ar", "vr", "3d", "2d", "tv", "ui", "ux", "hd", "4k", "ip", "os", "qr"
+)
+
+private fun extractAnchorTokens(text: String): Set<String> {
+    val norm = normalizeSearchText(text)
+    if (norm.isEmpty()) return emptySet()
+    val out = LinkedHashSet<String>()
+    for (token in norm.split(' ')) {
+        if (token.isEmpty()) continue
+        if (token in ANCHOR_STOPWORDS) continue
+        if (token.length >= 3 || token in ANCHOR_SHORT_DOMAIN_TOKENS) {
+            out.add(token)
+        }
+    }
+    return out
+}
+
+internal fun buildRelevanceAnchor(
+    query: String,
+    page1Items: List<SearchResultItem>
+): SearchRelevanceAnchor {
+    val normQuery = normalizeSearchText(query)
+    val queryTokens = tokenizeSearchQuery(normQuery)
+    val queryTokenSet = queryTokens.toSet()
+
+    val top12 = page1Items.take(12)
+    val categoryCounts = LinkedHashMap<String, Int>()
+    val anchorDevelopers = LinkedHashSet<String>()
+
+    for (item in top12) {
+        val normCat = normalizeSearchText(item.app.category)
+        if (normCat.isNotEmpty() && normCat != "unknown" && normCat != "apps" && normCat != "app") {
+            categoryCounts[normCat] = (categoryCounts[normCat] ?: 0) + 1
+        }
+        val normDev = normalizeSearchText(item.developerName.ifBlank { item.app.developer })
+        if (normDev.length >= 2) {
+            anchorDevelopers.add(normDev)
+        }
+    }
+    val dominantCategories = categoryCounts.entries
+        .sortedByDescending { it.value }
+        .take(3)
+        .mapTo(LinkedHashSet()) { it.key }
+
+    val tokenItemFrequency = LinkedHashMap<String, Int>()
+    val titleTokensFallback = LinkedHashSet<String>()
+    for (item in page1Items.take(15)) {
+        val itemTokens = extractAnchorTokens("${item.cleanTitle} ${item.app.name} ${item.subtitle}")
+        for (tok in itemTokens) {
+            tokenItemFrequency[tok] = (tokenItemFrequency[tok] ?: 0) + 1
+        }
+        val titleTokens = extractAnchorTokens("${item.cleanTitle} ${item.app.name}")
+        for (tok in titleTokens) {
+            if (tok !in queryTokenSet) {
+                titleTokensFallback.add(tok)
+            }
+        }
+    }
+
+    val repeatedTopicKeywords = tokenItemFrequency.entries
+        .filter { (tok, count) -> count >= 2 && tok !in queryTokenSet }
+        .sortedByDescending { it.value }
+        .take(16)
+        .mapTo(LinkedHashSet()) { it.key }
+
+    val topicKeywords = if (repeatedTopicKeywords.isNotEmpty()) {
+        repeatedTopicKeywords
+    } else if (page1Items.size <= 6 && titleTokensFallback.isNotEmpty()) {
+        titleTokensFallback.take(16).toCollection(LinkedHashSet())
+    } else {
+        emptySet()
+    }
+
+    return SearchRelevanceAnchor(
+        query = query,
+        normalizedQuery = normQuery,
+        queryTokens = queryTokens,
+        dominantCategories = dominantCategories,
+        anchorDevelopers = anchorDevelopers,
+        topicKeywords = topicKeywords
+    )
+}
+
+internal fun isSimilarToQueryOrAnchor(
+    anchor: SearchRelevanceAnchor,
+    item: SearchResultItem,
+    pageNumber: Int = 2
+): Boolean {
+    if (isResultRelevantToQuery(anchor.query, item)) return true
+
+    val normDev = normalizeSearchText(item.developerName.ifBlank { item.app.developer })
+    if (normDev.length >= 2 && normDev in anchor.anchorDevelopers) return true
+
+    if (anchor.topicKeywords.isNotEmpty()) {
+        val itemTokens = extractAnchorTokens(
+            "${item.cleanTitle} ${item.app.name} ${item.subtitle} ${item.app.packageName.replace('.', ' ').replace('_', ' ')}"
+        )
+        if (anchor.topicKeywords.any { it in itemTokens }) return true
+    }
+
+    if (pageNumber <= 3 && anchor.topicKeywords.isEmpty() && anchor.dominantCategories.isNotEmpty()) {
+        val normCat = normalizeSearchText(item.app.category)
+        if (normCat.isNotEmpty() && normCat in anchor.dominantCategories) return true
+    }
+
+    return false
+}
+
+/**
+ * Deterministic, non-random relevance ranker for `ALL_SOURCES`:
+ * - Deduplicates by `packageName` (preserving Play > FOSS/GitHub > Archive).
+ * - Ranks by relevance tier (Exact=4, Prefix/Whole-phrase=3, All-tokens=2, Partial=1, Indirect=0),
+ *   source priority, popularity, and deterministic title/package tie-breakers.
+ */
+internal fun rankAllSourcesResults(
+    query: String,
+    items: List<SearchResultItem>
+): List<SearchResultItem> {
+    if (items.isEmpty()) return emptyList()
+
+    val deduped = LinkedHashMap<String, SearchResultItem>(items.size)
+    for (item in items) {
+        val pkg = item.app.packageName
+        val existing = deduped[pkg]
+        if (existing == null) {
+            deduped[pkg] = item
+        } else {
+            val newPrio = sourcePriorityForRanking(item.app.source)
+            val oldPrio = sourcePriorityForRanking(existing.app.source)
+            if (newPrio > oldPrio ||
+                (newPrio == oldPrio && item.screenshots.size > existing.screenshots.size)
+            ) {
+                deduped[pkg] = item
+            }
+        }
+    }
+
+    val rawQueryLower = query.trim().lowercase(java.util.Locale.ROOT)
+    val normQuery = normalizeSearchText(query)
+    val compactQuery = normQuery.replace(" ", "")
+    val tokens = tokenizeSearchQuery(normQuery)
+
+    data class ScoredItem(
+        val item: SearchResultItem,
+        val tier: Int,
+        val score: Int,
+        val popularity: Int,
+        val sourcePrio: Int
+    )
+
+    val scored = deduped.values.map { item ->
+        val normTitle = normalizeSearchText(item.cleanTitle)
+        val normName = normalizeSearchText(item.app.name)
+        val pkgLower = item.app.packageName.lowercase(java.util.Locale.ROOT)
+        val normPkg = normalizeSearchText(pkgLower.replace('.', ' ').replace('_', ' '))
+        val normDev = normalizeSearchText(item.developerName)
+        val normSub = normalizeSearchText(item.subtitle)
+        val primaryHaystack = "$normTitle $normName $normPkg $normDev"
+        val fullHaystack = "$primaryHaystack $normSub"
+
+        val tier = when {
+            normQuery.isNotEmpty() && (
+                normTitle == normQuery ||
+                    normName == normQuery ||
+                    pkgLower == rawQueryLower
+                ) -> 4
+            normQuery.isNotEmpty() && (
+                normTitle.startsWith(normQuery) ||
+                    normName.startsWith(normQuery) ||
+                    containsWholePhrase(normTitle, normQuery) ||
+                    containsWholePhrase(normName, normQuery) ||
+                    (compactQuery.length >= 3 && normTitle.replace(" ", "") == compactQuery)
+                ) -> 3
+            tokens.isNotEmpty() && tokens.all { primaryHaystack.contains(it) } -> 2
+            normQuery.isNotEmpty() && (
+                fullHaystack.contains(normQuery) ||
+                    (compactQuery.length >= 3 && fullHaystack.replace(" ", "").contains(compactQuery)) ||
+                    tokens.any { fullHaystack.contains(it) }
+                ) -> 1
+            else -> 0
+        }
+
+        val sourcePrio = sourcePriorityForRanking(item.app.source)
+        val popularity = when {
+            item.app.downloadCount >= 100_000_000L || item.app.ratingCount >= 1_000_000L -> 180
+            item.app.downloadCount >= 10_000_000L || item.app.ratingCount >= 100_000L -> 140
+            item.app.downloadCount >= 1_000_000L || item.app.ratingCount >= 10_000L -> 100
+            item.app.downloadCount >= 100_000L || item.app.ratingCount >= 1_000L -> 60
+            item.app.downloadCount >= 10_000L || item.app.ratingCount >= 100L -> 30
+            else -> 0
+        }
+        val titleTokenBonus = if (tokens.isNotEmpty()) {
+            val hits = tokens.count { normTitle.contains(it) || normName.contains(it) }
+            (hits * 100) / tokens.size
+        } else {
+            0
+        }
+        val score = tier * 1000 + sourcePrio * 120 + popularity + titleTokenBonus
+
+        ScoredItem(
+            item = item,
+            tier = tier,
+            score = score,
+            popularity = popularity,
+            sourcePrio = sourcePrio
+        )
+    }
+
+    return scored
+        .sortedWith(
+            compareByDescending<ScoredItem> { it.tier }
+                .thenByDescending { it.score }
+                .thenByDescending { it.popularity }
+                .thenByDescending { it.sourcePrio }
+                .thenBy { it.item.cleanTitle.lowercase(java.util.Locale.ROOT) }
+                .thenBy { it.item.app.packageName.lowercase(java.util.Locale.ROOT) }
+        )
+        .map { it.item }
+}
 
 @Immutable
 data class SearchBrowseTile(
@@ -90,9 +415,15 @@ data class SearchUiState(
     val isLoadingSuggestions: Boolean = false,
     val recentSearches: ImmutableList<String> = emptyImmutableList(),
     val results: ImmutableList<SearchResultItem> = emptyImmutableList(),
+    val rawResultCount: Int = 0,
+    val advancedFilters: SearchAdvancedFilters = SearchAdvancedFilters.Default,
+    val isHydratingFilters: Boolean = false,
     val isSearching: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val hasMoreResults: Boolean = false,
     val fdroidFilterOnly: Boolean = false,
     val hasFdroidReposEnabled: Boolean = false,
+    val fossFilterLabelKind: FossFilterLabelKind = FossFilterLabelKind.FDROID,
     val sourceFilter: SearchSourceFilter = SearchSourceFilter.RELEVANT,
     val archivedAppsEnabled: Boolean = true,
     val drillDownTile: SearchBrowseTile? = null,
@@ -124,11 +455,223 @@ class SearchViewModel(
     )
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
+    private data class CachedFilterPageState(
+        val items: List<SearchResultItem>,
+        val playNextToken: String? = null,
+        val playAnchor: SearchRelevanceAnchor? = null,
+        val fdroidOffset: Int = 0,
+        val fdroidHasMore: Boolean = false,
+        val archiveOffset: Int = 0,
+        val archiveHasMore: Boolean = false,
+        val pagesLoaded: Int = 1,
+        val hasMore: Boolean = false
+    )
+
     private var autocompleteJob: Job? = null
     private var searchJob: Job? = null
+    private var loadMoreJob: Job? = null
     private var drillDownJob: Job? = null
+    private var filterHydrationJob: Job? = null
+    @Volatile
+    private var currentRawResults: List<SearchResultItem> = emptyList()
     private var drillDownRequestSeq: Long = 0L
     private var recentTouchedByUser = false
+    @Volatile
+    private var hasUserScrolledResults = false
+    private val filterResultsCacheLock = Any()
+    private val filterResultsCache =
+        LinkedHashMap<Pair<String, SearchSourceFilter>, CachedFilterPageState>(10, 0.75f, true)
+    private var cachedFilterQueryNorm: String? = null
+
+    fun setResultsScrolled(scrolled: Boolean) {
+        hasUserScrolledResults = scrolled
+    }
+
+    private fun applyAdvancedFilters(
+        raw: List<SearchResultItem>,
+        filters: SearchAdvancedFilters = _uiState.value.advancedFilters,
+        sourceFilter: SearchSourceFilter = _uiState.value.sourceFilter
+    ): List<SearchResultItem> {
+        if (filters.isDefault) return raw
+        val supportedAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+        val hostSdkInt = android.os.Build.VERSION.SDK_INT
+        val currencyRates = com.ios27.appstore.data.settings.CurrencyRepository.state.value
+        return applySearchFiltersAndSort(
+            raw = raw,
+            filters = filters,
+            sourceFilter = sourceFilter,
+            supportedAbis = supportedAbis,
+            hostSdkInt = hostSdkInt,
+            currencyRates = currencyRates,
+            archiveMinSdkLookup = { pkg ->
+                com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(pkg)?.minSdk
+            },
+            archiveAbisLookup = { pkg ->
+                com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(pkg)?.supportedAbis.orEmpty()
+            }
+        )
+    }
+
+    fun updateAdvancedFilters(nextFilters: SearchAdvancedFilters) {
+        val state = _uiState.value
+        val coerced = nextFilters.coerceValidSourcesInAll(
+            previous = state.advancedFilters,
+            hasFoss = state.hasFdroidReposEnabled,
+            hasArchive = state.archivedAppsEnabled
+        )
+        if (coerced == state.advancedFilters) return
+        val raw = currentRawResults
+        val filtered = applyAdvancedFilters(raw, coerced, state.sourceFilter)
+        _uiState.update {
+            it.copy(
+                advancedFilters = coerced,
+                results = filtered.toImmutableList(),
+                rawResultCount = raw.size
+            )
+        }
+        if (coerced.needsFullMetadataHydration()) {
+            maybeLaunchFilterHydration(state.submittedQuery.trim(), state.sourceFilter)
+        } else {
+            filterHydrationJob?.cancel()
+            _uiState.update { it.copy(isHydratingFilters = false) }
+        }
+    }
+
+    fun resetAdvancedFilters() {
+        updateAdvancedFilters(SearchAdvancedFilters.Default)
+    }
+
+    private fun maybeLaunchFilterHydration(query: String, filter: SearchSourceFilter) {
+        val state = _uiState.value
+        if (!state.advancedFilters.needsFullMetadataHydration()) return
+        if (state.mode != SearchMode.Results || !NetworkMonitor.isOnline.value) return
+        val rawSnapshot = currentRawResults
+        val needsPlayHydration = rawSnapshot.any { item ->
+            item.app.source.equals("play", ignoreCase = true) &&
+                (
+                    item.app.sizeBytes <= 0L ||
+                        item.app.downloadCount <= 0L ||
+                        item.app.containsAds == null ||
+                        item.app.offersIap == null
+                    )
+        }
+        if (!needsPlayHydration) {
+            _uiState.update { it.copy(isHydratingFilters = false) }
+            return
+        }
+        filterHydrationJob?.cancel()
+        _uiState.update { it.copy(isHydratingFilters = true) }
+        filterHydrationJob = viewModelScope.launch {
+            try {
+                val hydratedMap = searchRepository.hydrateItemsForFiltering(rawSnapshot)
+                if (hydratedMap.isNotEmpty()) {
+                    val live = _uiState.value
+                    if (live.mode == SearchMode.Results &&
+                        live.submittedQuery.trim() == query &&
+                        live.sourceFilter == filter
+                    ) {
+                        val latestInstalled = InstalledPackageMonitor.currentInstalledVersions()
+                        val updatedRaw = currentRawResults.map { existing ->
+                            val hydrated = hydratedMap[existing.app.packageName]
+                            if (hydrated != null && existing.app.source.equals("play", ignoreCase = true)) {
+                                if (latestInstalled != null) {
+                                    hydrated.copy(app = SearchRepository.resolveAppInstallState(hydrated.app, latestInstalled))
+                                } else {
+                                    hydrated
+                                }
+                            } else {
+                                existing
+                            }
+                        }
+                        currentRawResults = updatedRaw
+                        updateCachedItems(query, filter, updatedRaw)
+                        _uiState.update { cur ->
+                            if (cur.mode == SearchMode.Results &&
+                                cur.submittedQuery.trim() == query &&
+                                cur.sourceFilter == filter
+                            ) {
+                                cur.copy(
+                                    results = applyAdvancedFilters(updatedRaw, cur.advancedFilters, filter).toImmutableList(),
+                                    rawResultCount = updatedRaw.size
+                                )
+                            } else {
+                                cur
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Non-fatal filter metadata hydration failure.
+            } finally {
+                _uiState.update { it.copy(isHydratingFilters = false) }
+            }
+        }
+    }
+
+    private fun clearFilterResultsCache() {
+        synchronized(filterResultsCacheLock) {
+            filterResultsCache.clear()
+            cachedFilterQueryNorm = null
+        }
+    }
+
+    private fun putFilterPageState(
+        query: String,
+        filter: SearchSourceFilter,
+        state: CachedFilterPageState
+    ) {
+        val norm = query.trim().lowercase(java.util.Locale.ROOT)
+        synchronized(filterResultsCacheLock) {
+            if (cachedFilterQueryNorm != null && cachedFilterQueryNorm != norm) {
+                filterResultsCache.clear()
+            }
+            cachedFilterQueryNorm = norm
+            filterResultsCache[norm to filter] = state
+            while (filterResultsCache.size > MAX_FILTER_CACHE_ENTRIES) {
+                val eldestKey = filterResultsCache.entries.firstOrNull()?.key ?: break
+                filterResultsCache.remove(eldestKey)
+            }
+        }
+    }
+
+    private fun updateCachedItems(
+        query: String,
+        filter: SearchSourceFilter,
+        items: List<SearchResultItem>
+    ) {
+        val norm = query.trim().lowercase(java.util.Locale.ROOT)
+        synchronized(filterResultsCacheLock) {
+            val existing = filterResultsCache[norm to filter]
+            if (existing != null) {
+                filterResultsCache[norm to filter] = existing.copy(items = items)
+            } else {
+                filterResultsCache[norm to filter] = CachedFilterPageState(items = items)
+            }
+        }
+    }
+
+    private fun getFilterPageState(
+        query: String,
+        filter: SearchSourceFilter
+    ): CachedFilterPageState? {
+        val norm = query.trim().lowercase(java.util.Locale.ROOT)
+        return synchronized(filterResultsCacheLock) {
+            filterResultsCache[norm to filter]
+        }
+    }
+
+    private fun filterPlayNextPageWithAnchor(
+        anchor: SearchRelevanceAnchor,
+        existingPkgs: Set<String>,
+        rawNextPage: List<SearchResultItem>,
+        pageNumber: Int
+    ): List<SearchResultItem> {
+        val deduped = rawNextPage.filter { it.app.packageName !in existingPkgs }
+        if (deduped.isEmpty()) return emptyList()
+        return deduped.filter { isSimilarToQueryOrAnchor(anchor, it, pageNumber) }
+    }
 
     init {
         if (initialSuggested.isNotEmpty()) {
@@ -137,6 +680,10 @@ class SearchViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             SettingsRepository.settings.collect { settings ->
                 val enabled = settings.enableArchivedApps
+                val prevEnabled = _uiState.value.archivedAppsEnabled
+                if (prevEnabled != enabled) {
+                    clearFilterResultsCache()
+                }
                 val wasArchive = _uiState.value.sourceFilter == SearchSourceFilter.ARCHIVE
                 _uiState.update { state ->
                     val nextFilter = if (!enabled && state.sourceFilter == SearchSourceFilter.ARCHIVE) {
@@ -167,10 +714,20 @@ class SearchViewModel(
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
+            var lastEnabledRepoIds: Set<String>? = null
             com.ios27.appstore.data.repos.FdroidRepositoryManager
                 .observeRepos(appContext)
                 .collect { repos ->
-                    val anyEnabled = repos.any { it.enabled }
+                    val enabledRepos = repos.filter { it.enabled }
+                    val enabledIds = enabledRepos.mapTo(HashSet(enabledRepos.size)) { it.id }
+                    if (lastEnabledRepoIds != null && lastEnabledRepoIds != enabledIds) {
+                        clearFilterResultsCache()
+                    }
+                    lastEnabledRepoIds = enabledIds
+                    val anyEnabled = enabledRepos.isNotEmpty()
+                    val labelKind = resolveFossFilterLabelKind(
+                        enabledRepos.map { it.id to it.baseUrl }
+                    )
                     val wasFdroidOnly = _uiState.value.sourceFilter == SearchSourceFilter.FDROID
                     _uiState.update { state ->
                         val nextFilter = if (!anyEnabled && state.sourceFilter == SearchSourceFilter.FDROID) {
@@ -180,6 +737,7 @@ class SearchViewModel(
                         }
                         state.copy(
                             hasFdroidReposEnabled = anyEnabled,
+                            fossFilterLabelKind = labelKind,
                             sourceFilter = nextFilter,
                             fdroidFilterOnly = nextFilter == SearchSourceFilter.FDROID
                         )
@@ -301,7 +859,9 @@ class SearchViewModel(
     private fun handleStoreContextChanged() {
         autocompleteJob?.cancel()
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         drillDownJob?.cancel()
+        clearFilterResultsCache()
         searchRepository.invalidateCaches()
         val refreshedTiles = searchRepository.buildBaseBrowseTiles()
         _uiState.update { cur ->
@@ -470,6 +1030,38 @@ class SearchViewModel(
         return apps.map { SearchRepository.resolveAppInstallState(it, snapshot) }
     }
 
+    private var lastHandledAutoFocusToken: Long = 0L
+    private var lastHandledDeepLinkQueryVersion: Long = 0L
+
+    /**
+     * Consumes a Search-tab auto-focus token exactly once across `NavHost` push/pop
+     * transitions (such as opening `AppDetailScreen` from Search Results and pressing Back).
+     * Never hijacks active `Results`, `Searching`, or `CategoryDrillDown` states back into
+     * `ActiveTyping`.
+     */
+    fun consumeAutoFocusToken(token: Long, autoFocusEnabled: Boolean): Boolean {
+        val decision = evaluateAutoFocusToken(
+            token = token,
+            lastHandledToken = lastHandledAutoFocusToken,
+            autoFocusEnabled = autoFocusEnabled,
+            currentMode = _uiState.value.mode
+        )
+        if (decision.markHandled) {
+            lastHandledAutoFocusToken = token
+        }
+        if (decision.shouldFocusSearchBar) {
+            onSearchBarFocused()
+            return true
+        }
+        return false
+    }
+
+    fun consumeDeepLinkQueryVersion(version: Long): Boolean {
+        if (version <= 0L || version == lastHandledDeepLinkQueryVersion) return false
+        lastHandledDeepLinkQueryVersion = version
+        return true
+    }
+
     fun onSearchBarFocused() {
         drillDownJob?.cancel()
         val currentQuery = _uiState.value.query
@@ -552,7 +1144,10 @@ class SearchViewModel(
     fun onCancelSearch() {
         autocompleteJob?.cancel()
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         drillDownJob?.cancel()
+        filterHydrationJob?.cancel()
+        currentRawResults = emptyList()
         _uiState.update {
             it.copy(
                 mode = SearchMode.IdleBrowse,
@@ -561,6 +1156,9 @@ class SearchViewModel(
                 suggestions = emptyImmutableList(),
                 isLoadingSuggestions = false,
                 results = emptyImmutableList(),
+                rawResultCount = 0,
+                advancedFilters = SearchAdvancedFilters.Default,
+                isHydratingFilters = false,
                 isSearching = false,
                 drillDownTile = null,
                 drillDownApps = emptyImmutableList(),
@@ -575,15 +1173,48 @@ class SearchViewModel(
 
         autocompleteJob?.cancel()
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         drillDownJob?.cancel()
+        hasUserScrolledResults = false
         recentTouchedByUser = true
+        val normQuery = trimmed.lowercase(java.util.Locale.ROOT)
+        synchronized(filterResultsCacheLock) {
+            if (cachedFilterQueryNorm != null && cachedFilterQueryNorm != normQuery) {
+                filterResultsCache.clear()
+                cachedFilterQueryNorm = null
+            }
+        }
 
         if (!NetworkMonitor.isOnline.value) {
             searchJob = viewModelScope.launch {
-                val fdroidOffline = runCatching {
-                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 30)
-                }.getOrDefault(emptyList())
-                val mappedFdroid = mapFdroidAppsToSearchItems(fdroidOffline)
+                val fdroidPage = runCatching {
+                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledAppsPaged(
+                        context = appContext,
+                        query = trimmed,
+                        limit = FDROID_PAGE_SIZE,
+                        offset = 0
+                    )
+                }.getOrDefault(
+                    com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                        apps = emptyList(),
+                        nextOffset = 0,
+                        hasMore = false
+                    )
+                )
+                val mappedFdroid = mapFdroidAppsToSearchItems(fdroidPage.apps)
+                val activeFilter = _uiState.value.sourceFilter
+                currentRawResults = mappedFdroid
+                putFilterPageState(
+                    query = trimmed,
+                    filter = activeFilter,
+                    state = CachedFilterPageState(
+                        items = mappedFdroid,
+                        fdroidOffset = fdroidPage.nextOffset,
+                        fdroidHasMore = fdroidPage.hasMore,
+                        pagesLoaded = 1,
+                        hasMore = fdroidPage.hasMore
+                    )
+                )
                 _uiState.update {
                     it.copy(
                         mode = SearchMode.Results,
@@ -591,8 +1222,11 @@ class SearchViewModel(
                         submittedQuery = trimmed,
                         suggestions = emptyImmutableList(),
                         isLoadingSuggestions = false,
-                        results = mappedFdroid.toImmutableList(),
+                        results = applyAdvancedFilters(mappedFdroid, it.advancedFilters, activeFilter).toImmutableList(),
+                        rawResultCount = mappedFdroid.size,
                         isSearching = false,
+                        isLoadingMore = false,
+                        hasMoreResults = fdroidPage.hasMore,
                         hasFdroidReposEnabled = it.hasFdroidReposEnabled || mappedFdroid.isNotEmpty(),
                         drillDownTile = null,
                         drillDownApps = emptyImmutableList(),
@@ -612,6 +1246,8 @@ class SearchViewModel(
                 isLoadingSuggestions = false,
                 results = emptyImmutableList(),
                 isSearching = true,
+                isLoadingMore = false,
+                hasMoreResults = false,
                 drillDownTile = null,
                 drillDownApps = emptyImmutableList(),
                 isLoadingDrillDown = false
@@ -631,20 +1267,45 @@ class SearchViewModel(
             val unifiedArchiveDeferred = if (activeFilter == SearchSourceFilter.ALL_SOURCES && _uiState.value.archivedAppsEnabled) {
                 async(Dispatchers.IO) {
                     runCatching {
-                        com.ios27.appstore.data.remote.archive.ArchiveAppsClient.search(trimmed)
-                    }.getOrDefault(emptyList())
+                        com.ios27.appstore.data.remote.archive.ArchiveAppsClient.searchPage(
+                            query = trimmed,
+                            aptoideOffset = 0
+                        )
+                    }.getOrDefault(
+                        com.ios27.appstore.data.remote.archive.ArchiveAppsClient.ArchiveSearchPage(
+                            apps = emptyList(),
+                            nextAptoideOffset = 0,
+                            hasMore = false
+                        )
+                    )
                 }
             } else {
                 null
             }
+
+            var playNextToken: String? = null
+            var playAnchor: SearchRelevanceAnchor? = null
+            var fdroidOffset = 0
+            var fdroidHasMore = false
+            var archiveOffset = 0
+            var archiveHasMore = false
 
             val combinedResults: List<SearchResultItem> = when (activeFilter) {
                 SearchSourceFilter.ARCHIVE -> {
                     val archiveApps = if (_uiState.value.archivedAppsEnabled) {
                         val rawArchiveDeferred = async(Dispatchers.IO) {
                             runCatching {
-                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.search(trimmed)
-                            }.getOrDefault(emptyList())
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.searchPage(
+                                    query = trimmed,
+                                    aptoideOffset = 0
+                                )
+                            }.getOrDefault(
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.ArchiveSearchPage(
+                                    apps = emptyList(),
+                                    nextAptoideOffset = 0,
+                                    hasMore = false
+                                )
+                            )
                         }
                         val livePlayHintDeferred = async(Dispatchers.IO) {
                             withTimeoutOrNull(4_000L) {
@@ -654,13 +1315,16 @@ class SearchViewModel(
                                 }.getOrDefault(emptySet())
                             }.orEmpty()
                         }
-                        val rawArchive = rawArchiveDeferred.await()
+                        val archivePage = rawArchiveDeferred.await()
                         val livePlayHint = livePlayHintDeferred.await()
-                        com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
+                        archiveOffset = archivePage.nextAptoideOffset
+                        val filtered = com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
                             context = appContext,
-                            candidates = rawArchive,
+                            candidates = archivePage.apps,
                             livePlayPackagesHint = livePlayHint
                         )
+                        archiveHasMore = archivePage.hasMore && archiveOffset > 0
+                        filtered
                     } else {
                         emptyList()
                     }
@@ -670,17 +1334,41 @@ class SearchViewModel(
                     mapArchiveAppsToSearchItems(archiveApps)
                 }
                 SearchSourceFilter.FDROID -> {
-                    val fdroidApps = runCatching {
-                        com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
-                    }.getOrDefault(emptyList())
-                    mapFdroidAppsToSearchItems(fdroidApps)
+                    val fdroidPage = runCatching {
+                        com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledAppsPaged(
+                            context = appContext,
+                            query = trimmed,
+                            limit = FDROID_PAGE_SIZE,
+                            offset = 0
+                        )
+                    }.getOrDefault(
+                        com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                            apps = emptyList(),
+                            nextOffset = 0,
+                            hasMore = false
+                        )
+                    )
+                    fdroidOffset = fdroidPage.nextOffset
+                    fdroidHasMore = fdroidPage.hasMore
+                    mapFdroidAppsToSearchItems(fdroidPage.apps)
                 }
                 SearchSourceFilter.ALL_SOURCES -> {
                     val fdroidDeferred = if (_uiState.value.hasFdroidReposEnabled) {
                         async(Dispatchers.IO) {
                             runCatching {
-                                com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
-                            }.getOrDefault(emptyList())
+                                com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledAppsPaged(
+                                    context = appContext,
+                                    query = trimmed,
+                                    limit = FDROID_PAGE_SIZE,
+                                    offset = 0
+                                )
+                            }.getOrDefault(
+                                com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                                    apps = emptyList(),
+                                    nextOffset = 0,
+                                    hasMore = false
+                                )
+                            )
                         }
                     } else {
                         null
@@ -690,42 +1378,50 @@ class SearchViewModel(
                             searchTrackedGitHubApps(trimmed)
                         }.getOrDefault(emptyList())
                     }
-                    val primaryResults = try {
-                        searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
+                    val playPage = try {
+                        searchRepository.searchPrimaryPaged(
+                            query = trimmed,
+                            pageToken = null,
+                            limit = SEARCH_RESULTS_LIMIT
+                        )
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
-                        emptyList()
+                        SearchRepository.PagedSearchResults(emptyList(), null)
                     }
-                    val fdroidResults = mapFdroidAppsToSearchItems(fdroidDeferred?.await().orEmpty())
+                    playNextToken = playPage.nextPageToken
+                    playAnchor = buildRelevanceAnchor(trimmed, playPage.items)
+                    val fdroidPage = fdroidDeferred?.await()
+                        ?: com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                            apps = emptyList(),
+                            nextOffset = 0,
+                            hasMore = false
+                        )
+                    fdroidOffset = fdroidPage.nextOffset
+                    fdroidHasMore = fdroidPage.hasMore
+                    val fdroidResults = mapFdroidAppsToSearchItems(fdroidPage.apps)
                     val githubResults = mapGitHubAppsToSearchItems(githubDeferred.await())
-                    val seenPkgs = primaryResults.mapTo(HashSet(primaryResults.size + fdroidResults.size)) { it.app.packageName }
-                    val merged = ArrayList<SearchResultItem>(primaryResults.size + fdroidResults.size + githubResults.size)
-                    merged.addAll(primaryResults)
-                    for (item in fdroidResults) {
-                        if (seenPkgs.add(item.app.packageName)) merged.add(item)
-                    }
-                    for (item in githubResults) {
-                        if (seenPkgs.add(item.app.packageName)) merged.add(item)
-                    }
-                    merged
+                    rankAllSourcesResults(
+                        query = trimmed,
+                        items = playPage.items + fdroidResults + githubResults
+                    )
                 }
                 SearchSourceFilter.RELEVANT -> {
-                    val fdroidDeferred = async(Dispatchers.IO) {
-                        runCatching {
-                            com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledApps(appContext, trimmed, limit = 25)
-                        }.getOrDefault(emptyList())
-                    }
-                    val primaryResults = try {
-                        searchRepository.searchPrimary(trimmed, limit = SEARCH_RESULTS_LIMIT)
+                    // Pure Google Play ONLY (zero F-Droid/FOSS, zero Archive, zero GitHub).
+                    val playPage = try {
+                        searchRepository.searchPrimaryPaged(
+                            query = trimmed,
+                            pageToken = null,
+                            limit = SEARCH_RESULTS_LIMIT
+                        )
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
-                        emptyList()
+                        SearchRepository.PagedSearchResults(emptyList(), null)
                     }
-                    val fdroidResults = mapFdroidAppsToSearchItems(fdroidDeferred.await())
-                    val primaryPkgs = primaryResults.mapTo(HashSet(primaryResults.size)) { it.app.packageName }
-                    primaryResults + fdroidResults.filterNot { it.app.packageName in primaryPkgs }
+                    playNextToken = playPage.nextPageToken
+                    playAnchor = buildRelevanceAnchor(trimmed, playPage.items)
+                    playPage.items
                 }
             }
 
@@ -738,17 +1434,44 @@ class SearchViewModel(
                 combinedResults
             }
 
+            val initialHasMore = when (activeFilter) {
+                SearchSourceFilter.RELEVANT -> playNextToken != null && resolvedPrimary.isNotEmpty()
+                SearchSourceFilter.FDROID -> fdroidHasMore
+                SearchSourceFilter.ARCHIVE -> archiveHasMore
+                SearchSourceFilter.ALL_SOURCES -> playNextToken != null || fdroidHasMore || archiveHasMore
+            }
+
             val current = _uiState.value
             if (current.submittedQuery == trimmed &&
                 (current.mode == SearchMode.Searching || current.mode == SearchMode.Results)
             ) {
+                currentRawResults = resolvedPrimary
+                putFilterPageState(
+                    query = trimmed,
+                    filter = activeFilter,
+                    state = CachedFilterPageState(
+                        items = resolvedPrimary,
+                        playNextToken = playNextToken,
+                        playAnchor = playAnchor,
+                        fdroidOffset = fdroidOffset,
+                        fdroidHasMore = fdroidHasMore,
+                        archiveOffset = archiveOffset,
+                        archiveHasMore = archiveHasMore,
+                        pagesLoaded = 1,
+                        hasMore = initialHasMore
+                    )
+                )
                 _uiState.update {
                     it.copy(
                         mode = SearchMode.Results,
-                        results = resolvedPrimary.toImmutableList(),
-                        isSearching = false
+                        results = applyAdvancedFilters(resolvedPrimary, it.advancedFilters, activeFilter).toImmutableList(),
+                        rawResultCount = resolvedPrimary.size,
+                        isSearching = false,
+                        isLoadingMore = false,
+                        hasMoreResults = initialHasMore
                     )
                 }
+                maybeLaunchFilterHydration(trimmed, activeFilter)
 
                 // Progressive non-blocking screenshot & HD icon enrichment for Archive results.
                 if (activeFilter == SearchSourceFilter.ARCHIVE && resolvedPrimary.isNotEmpty()) {
@@ -760,18 +1483,50 @@ class SearchViewModel(
                     )
                 }
 
-                // For unified All Sources, append non-duplicate Archive/Regional results asynchronously once ready.
+                // For unified All Sources, merge Archive/Regional results deterministically once ready.
                 if (activeFilter == SearchSourceFilter.ALL_SOURCES && unifiedArchiveDeferred != null) {
                     launch(Dispatchers.IO) {
-                        val rawArchive = runCatching { unifiedArchiveDeferred.await() }.getOrDefault(emptyList())
-                        if (rawArchive.isEmpty()) return@launch
-                        val existingPkgs = _uiState.value.results.mapTo(HashSet()) { it.app.packageName }
-                        val filteredArchive = com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
-                            context = appContext,
-                            candidates = rawArchive,
-                            livePlayPackagesHint = existingPkgs
-                        ).filterNot { it.packageName in existingPkgs }
-                        if (filteredArchive.isEmpty()) return@launch
+                        val archivePage = runCatching { unifiedArchiveDeferred.await() }
+                            .getOrDefault(
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.ArchiveSearchPage(
+                                    apps = emptyList(),
+                                    nextAptoideOffset = 0,
+                                    hasMore = false
+                                )
+                            )
+                        val existingPlayPkgs = currentRawResults
+                            .filter { it.app.source.equals("play", ignoreCase = true) }
+                            .mapTo(HashSet()) { it.app.packageName }
+                        val filteredArchive = if (archivePage.apps.isNotEmpty()) {
+                            com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
+                                context = appContext,
+                                candidates = archivePage.apps,
+                                livePlayPackagesHint = existingPlayPkgs
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        val nextArchOffset = archivePage.nextAptoideOffset
+                        val nextArchHasMore = archivePage.hasMore && filteredArchive.isNotEmpty()
+
+                        if (filteredArchive.isEmpty()) {
+                            val existingCache = getFilterPageState(trimmed, SearchSourceFilter.ALL_SOURCES)
+                            if (existingCache != null) {
+                                val updatedHasMore = (existingCache.playNextToken != null ||
+                                    existingCache.fdroidHasMore ||
+                                    nextArchHasMore) && existingCache.pagesLoaded < MAX_PAGINATION_PAGES
+                                putFilterPageState(
+                                    query = trimmed,
+                                    filter = SearchSourceFilter.ALL_SOURCES,
+                                    state = existingCache.copy(
+                                        archiveOffset = nextArchOffset,
+                                        archiveHasMore = nextArchHasMore,
+                                        hasMore = updatedHasMore
+                                    )
+                                )
+                            }
+                            return@launch
+                        }
 
                         filteredArchive.forEach {
                             com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(it)
@@ -785,7 +1540,8 @@ class SearchViewModel(
                             }
                         }
 
-                        var appendedItems: List<SearchResultItem> = emptyList()
+                        var mergedArchiveAdded: List<SearchResultItem> = emptyList()
+                        var mergedAllSourcesSnapshot: List<SearchResultItem>? = null
                         _uiState.update { state ->
                             if (state.submittedQuery != trimmed ||
                                 state.sourceFilter != SearchSourceFilter.ALL_SOURCES ||
@@ -793,17 +1549,49 @@ class SearchViewModel(
                             ) {
                                 return@update state
                             }
-                            val livePkgs = state.results.mapTo(HashSet(state.results.size)) { it.app.packageName }
+                            val baseRaw = currentRawResults
+                            val livePkgs = baseRaw.mapTo(HashSet(baseRaw.size)) { it.app.packageName }
                             val toAppend = archiveItems.filter { it.app.packageName !in livePkgs }
                             if (toAppend.isEmpty()) return@update state
-                            appendedItems = toAppend
-                            state.copy(results = (state.results + toAppend).toImmutableList())
+                            mergedArchiveAdded = toAppend
+                            val nextRaw = if (!hasUserScrolledResults) {
+                                rankAllSourcesResults(trimmed, baseRaw + toAppend)
+                            } else {
+                                baseRaw + rankAllSourcesResults(trimmed, toAppend)
+                            }
+                            currentRawResults = nextRaw
+                            mergedAllSourcesSnapshot = nextRaw
+                            val existingCache = getFilterPageState(trimmed, SearchSourceFilter.ALL_SOURCES)
+                            val updatedHasMore = ((existingCache?.playNextToken != null) ||
+                                (existingCache?.fdroidHasMore == true) ||
+                                nextArchHasMore) && (existingCache?.pagesLoaded ?: 1) < MAX_PAGINATION_PAGES
+                            state.copy(
+                                results = applyAdvancedFilters(nextRaw, state.advancedFilters, SearchSourceFilter.ALL_SOURCES).toImmutableList(),
+                                rawResultCount = nextRaw.size,
+                                hasMoreResults = updatedHasMore
+                            )
                         }
-                        if (appendedItems.isNotEmpty()) {
-                            warmSearchResultIcons(appendedItems)
+                        mergedAllSourcesSnapshot?.let { snapshotList ->
+                            val existingCache = getFilterPageState(trimmed, SearchSourceFilter.ALL_SOURCES)
+                            val updatedHasMore = ((existingCache?.playNextToken != null) ||
+                                (existingCache?.fdroidHasMore == true) ||
+                                nextArchHasMore) && (existingCache?.pagesLoaded ?: 1) < MAX_PAGINATION_PAGES
+                            putFilterPageState(
+                                query = trimmed,
+                                filter = SearchSourceFilter.ALL_SOURCES,
+                                state = (existingCache ?: CachedFilterPageState(items = snapshotList)).copy(
+                                    items = snapshotList,
+                                    archiveOffset = nextArchOffset,
+                                    archiveHasMore = nextArchHasMore,
+                                    hasMore = updatedHasMore
+                                )
+                            )
+                        }
+                        if (mergedArchiveAdded.isNotEmpty()) {
+                            warmSearchResultIcons(mergedArchiveAdded)
                             launchArchivePreviewEnrichment(
                                 scope = this,
-                                items = appendedItems.take(15),
+                                items = mergedArchiveAdded.take(15),
                                 submittedQuery = trimmed,
                                 expectedFilter = SearchSourceFilter.ALL_SOURCES
                             )
@@ -815,38 +1603,57 @@ class SearchViewModel(
                 return@launch
             }
 
-            // Archive results use their own non-Play enrichment above; never overwrite with Play enricher!
-            if (resolvedPrimary.isEmpty() || activeFilter == SearchSourceFilter.ARCHIVE) return@launch
+            // Archive & F-Droid results use their own metadata; never overwrite with Play enricher!
+            if (resolvedPrimary.isEmpty() ||
+                activeFilter == SearchSourceFilter.ARCHIVE ||
+                activeFilter == SearchSourceFilter.FDROID
+            ) {
+                return@launch
+            }
 
             try {
                 searchRepository.enrichSearchResults(trimmed, resolvedPrimary).collect { enrichedList ->
                     val liveState = _uiState.value
-                    if (liveState.mode != SearchMode.Results || liveState.submittedQuery != trimmed) {
+                    if (liveState.mode != SearchMode.Results ||
+                        liveState.submittedQuery != trimmed ||
+                        liveState.sourceFilter != activeFilter
+                    ) {
                         return@collect
                     }
                     val latestInstalled = InstalledPackageMonitor.currentInstalledVersions()
-                    val resolvedEnriched = if (latestInstalled != null) {
-                        enrichedList.map { item ->
+                    val enrichedByPkg = enrichedList.associate { item ->
+                        val resolved = if (latestInstalled != null) {
                             item.copy(app = SearchRepository.resolveAppInstallState(item.app, latestInstalled))
+                        } else {
+                            item
                         }
-                    } else {
-                        enrichedList
+                        resolved.app.packageName to resolved
                     }
+                    var updatedEnrichedSnapshot: List<SearchResultItem>? = null
                     _uiState.update { state ->
-                        if (state.mode == SearchMode.Results && state.submittedQuery == trimmed) {
-                            if (state.sourceFilter == SearchSourceFilter.ALL_SOURCES) {
-                                val enrichedPkgs = resolvedEnriched.mapTo(HashSet(resolvedEnriched.size)) { it.app.packageName }
-                                val preservedArchive = state.results.filter {
-                                    it.app.source.startsWith("archive:", ignoreCase = true) &&
-                                        it.app.packageName !in enrichedPkgs
+                        if (state.mode == SearchMode.Results &&
+                            state.submittedQuery == trimmed &&
+                            state.sourceFilter == activeFilter
+                        ) {
+                            val nextRaw = currentRawResults.map { existing ->
+                                if (existing.app.source.equals("play", ignoreCase = true)) {
+                                    enrichedByPkg[existing.app.packageName] ?: existing
+                                } else {
+                                    existing
                                 }
-                                state.copy(results = (resolvedEnriched + preservedArchive).toImmutableList())
-                            } else {
-                                state.copy(results = resolvedEnriched.toImmutableList())
                             }
+                            currentRawResults = nextRaw
+                            updatedEnrichedSnapshot = nextRaw
+                            state.copy(
+                                results = applyAdvancedFilters(nextRaw, state.advancedFilters, activeFilter).toImmutableList(),
+                                rawResultCount = nextRaw.size
+                            )
                         } else {
                             state
                         }
+                    }
+                    updatedEnrichedSnapshot?.let { snapshotList ->
+                        updateCachedItems(trimmed, activeFilter, snapshotList)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -1097,25 +1904,575 @@ class SearchViewModel(
             SearchSourceFilter.RELEVANT -> SearchSourceFilter.RELEVANT
         }
         if (_uiState.value.sourceFilter == effective) return
+        loadMoreJob?.cancel()
+        filterHydrationJob?.cancel()
+        hasUserScrolledResults = false
         _uiState.update {
             it.copy(
                 sourceFilter = effective,
-                fdroidFilterOnly = effective == SearchSourceFilter.FDROID
+                fdroidFilterOnly = effective == SearchSourceFilter.FDROID,
+                isLoadingMore = false,
+                isHydratingFilters = false
             )
         }
         val submitted = _uiState.value.submittedQuery.trim()
         if (submitted.isNotBlank()) {
-            onSubmitQuery(submitted)
+            val cachedState = getFilterPageState(submitted, effective)
+            if (cachedState != null) {
+                searchJob?.cancel()
+                val snapshot = InstalledPackageMonitor.currentInstalledVersions()
+                val resolvedCached = if (snapshot != null) {
+                    cachedState.items.map { item ->
+                        item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
+                    }
+                } else {
+                    cachedState.items
+                }
+                currentRawResults = resolvedCached
+                _uiState.update {
+                    it.copy(
+                        mode = SearchMode.Results,
+                        results = applyAdvancedFilters(resolvedCached, it.advancedFilters, effective).toImmutableList(),
+                        rawResultCount = resolvedCached.size,
+                        isSearching = false,
+                        isLoadingMore = false,
+                        hasMoreResults = cachedState.hasMore
+                    )
+                }
+                maybeLaunchFilterHydration(submitted, effective)
+            } else {
+                onSubmitQuery(submitted)
+            }
         } else if (effective == SearchSourceFilter.FDROID) {
             browseFdroidCatalog()
         } else if (effective == SearchSourceFilter.ARCHIVE) {
             searchJob?.cancel()
+            currentRawResults = emptyList()
             _uiState.update {
                 it.copy(
                     mode = SearchMode.Results,
                     results = emptyImmutableList(),
-                    isSearching = false
+                    rawResultCount = 0,
+                    isSearching = false,
+                    isLoadingMore = false,
+                    hasMoreResults = false
                 )
+            }
+        }
+    }
+
+    fun loadMoreResults() {
+        val state = _uiState.value
+        if (loadMoreJob?.isActive == true ||
+            state.isSearching ||
+            state.isLoadingMore ||
+            !state.hasMoreResults ||
+            state.mode != SearchMode.Results
+        ) {
+            return
+        }
+        val query = state.submittedQuery.trim()
+        val activeFilter = state.sourceFilter
+        val pageState = getFilterPageState(query, activeFilter) ?: return
+        if (!pageState.hasMore || pageState.pagesLoaded >= MAX_PAGINATION_PAGES) {
+            _uiState.update { it.copy(hasMoreResults = false, isLoadingMore = false) }
+            return
+        }
+
+        _uiState.update { it.copy(isLoadingMore = true) }
+
+        loadMoreJob = viewModelScope.launch {
+            try {
+                val existingPkgs = currentRawResults.mapTo(HashSet()) { it.app.packageName }
+                val snapshot = InstalledPackageMonitor.currentInstalledVersions()
+
+                when (activeFilter) {
+                    SearchSourceFilter.RELEVANT -> {
+                        var currentToken = pageState.playNextToken
+                        var currentPagesLoaded = pageState.pagesLoaded
+                        if (currentToken.isNullOrBlank() || !NetworkMonitor.isOnline.value) {
+                            finalizePaginationState(
+                                query,
+                                activeFilter,
+                                pageState.copy(playNextToken = null, hasMore = false),
+                                emptyList()
+                            )
+                            return@launch
+                        }
+                        val anchor = pageState.playAnchor
+                            ?: buildRelevanceAnchor(query, _uiState.value.results)
+                        var matchedItems: List<SearchResultItem> = emptyList()
+                        var attempts = 0
+                        while (attempts < 2 &&
+                            !currentToken.isNullOrBlank() &&
+                            currentPagesLoaded < MAX_PAGINATION_PAGES
+                        ) {
+                            attempts++
+                            val nextPage = runCatching {
+                                searchRepository.searchPrimaryPaged(
+                                    query = query,
+                                    pageToken = currentToken,
+                                    limit = SEARCH_RESULTS_LIMIT
+                                )
+                            }.getOrDefault(SearchRepository.PagedSearchResults(emptyList(), null))
+                            currentPagesLoaded++
+                            if (nextPage.items.isEmpty()) {
+                                currentToken = null
+                                break
+                            }
+                            val filtered = filterPlayNextPageWithAnchor(
+                                anchor = anchor,
+                                existingPkgs = existingPkgs,
+                                rawNextPage = nextPage.items,
+                                pageNumber = currentPagesLoaded
+                            )
+                            currentToken = nextPage.nextPageToken
+                            if (filtered.isNotEmpty()) {
+                                matchedItems = filtered
+                                break
+                            }
+                        }
+                        val resolvedNew = if (snapshot != null) {
+                            matchedItems.map { it.copy(app = SearchRepository.resolveAppInstallState(it.app, snapshot)) }
+                        } else {
+                            matchedItems
+                        }
+                        val nextHasMore = resolvedNew.isNotEmpty() &&
+                            currentToken != null &&
+                            currentPagesLoaded < MAX_PAGINATION_PAGES
+                        finalizePaginationState(
+                            query = query,
+                            filter = activeFilter,
+                            nextPageState = pageState.copy(
+                                playNextToken = if (nextHasMore) currentToken else null,
+                                playAnchor = anchor,
+                                pagesLoaded = currentPagesLoaded,
+                                hasMore = nextHasMore
+                            ),
+                            appended = resolvedNew
+                        )
+                        if (resolvedNew.isNotEmpty()) {
+                            warmSearchResultIcons(resolvedNew)
+                            enrichAppendedPlayItems(query, activeFilter, resolvedNew)
+                        }
+                    }
+
+                    SearchSourceFilter.FDROID -> {
+                        var currentOffset = pageState.fdroidOffset
+                        var currentHasMore = pageState.fdroidHasMore
+                        var currentPagesLoaded = pageState.pagesLoaded
+                        var mappedNew: List<SearchResultItem> = emptyList()
+                        var attempts = 0
+                        while (attempts < 2 &&
+                            currentHasMore &&
+                            currentPagesLoaded < MAX_PAGINATION_PAGES
+                        ) {
+                            attempts++
+                            val fdroidPage = runCatching {
+                                if (query.isBlank()) {
+                                    com.ios27.appstore.data.repos.FdroidRepositoryManager.getEnabledBrowseAppsPaged(
+                                        context = appContext,
+                                        limit = FDROID_PAGE_SIZE,
+                                        offset = currentOffset
+                                    )
+                                } else {
+                                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledAppsPaged(
+                                        context = appContext,
+                                        query = query,
+                                        limit = FDROID_PAGE_SIZE,
+                                        offset = currentOffset
+                                    )
+                                }
+                            }.getOrDefault(
+                                com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                                    apps = emptyList(),
+                                    nextOffset = currentOffset,
+                                    hasMore = false
+                                )
+                            )
+                            currentPagesLoaded++
+                            val progressed = fdroidPage.nextOffset > currentOffset
+                            currentOffset = fdroidPage.nextOffset
+                            currentHasMore = fdroidPage.hasMore && progressed
+                            val mapped = mapFdroidAppsToSearchItems(fdroidPage.apps)
+                                .filter { it.app.packageName !in existingPkgs }
+                                .map { item ->
+                                    if (snapshot != null) {
+                                        item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
+                                    } else {
+                                        item
+                                    }
+                                }
+                            if (mapped.isNotEmpty()) {
+                                mappedNew = mapped
+                                break
+                            }
+                            if (!progressed) break
+                        }
+                        val nextHasMore = mappedNew.isNotEmpty() &&
+                            currentHasMore &&
+                            currentPagesLoaded < MAX_PAGINATION_PAGES
+                        finalizePaginationState(
+                            query = query,
+                            filter = activeFilter,
+                            nextPageState = pageState.copy(
+                                fdroidOffset = currentOffset,
+                                fdroidHasMore = nextHasMore,
+                                pagesLoaded = currentPagesLoaded,
+                                hasMore = nextHasMore
+                            ),
+                            appended = mappedNew
+                        )
+                        if (mappedNew.isNotEmpty()) warmSearchResultIcons(mappedNew)
+                    }
+
+                    SearchSourceFilter.ARCHIVE -> {
+                        if (!pageState.archiveHasMore || pageState.archiveOffset <= 0 || !NetworkMonitor.isOnline.value) {
+                            finalizePaginationState(
+                                query,
+                                activeFilter,
+                                pageState.copy(archiveHasMore = false, hasMore = false),
+                                emptyList()
+                            )
+                            return@launch
+                        }
+                        var currentOffset = pageState.archiveOffset
+                        var currentHasMore = pageState.archiveHasMore
+                        var currentPagesLoaded = pageState.pagesLoaded
+                        var mappedNew: List<SearchResultItem> = emptyList()
+                        var attempts = 0
+                        while (attempts < 2 &&
+                            currentHasMore &&
+                            currentOffset > 0 &&
+                            currentPagesLoaded < MAX_PAGINATION_PAGES
+                        ) {
+                            attempts++
+                            val nextArchivePage = runCatching {
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.searchPage(
+                                    query = query,
+                                    aptoideOffset = currentOffset
+                                )
+                            }.getOrDefault(
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.ArchiveSearchPage(
+                                    apps = emptyList(),
+                                    nextAptoideOffset = 0,
+                                    hasMore = false
+                                )
+                            )
+                            currentPagesLoaded++
+                            val progressed = nextArchivePage.nextAptoideOffset > currentOffset
+                            currentOffset = nextArchivePage.nextAptoideOffset
+                            currentHasMore = nextArchivePage.hasMore && progressed
+                            val filtered = if (nextArchivePage.apps.isNotEmpty()) {
+                                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
+                                    context = appContext,
+                                    candidates = nextArchivePage.apps,
+                                    livePlayPackagesHint = existingPkgs
+                                ).filterNot { it.packageName in existingPkgs }
+                            } else {
+                                emptyList()
+                            }
+                            if (filtered.isNotEmpty()) {
+                                filtered.forEach {
+                                    com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(it)
+                                }
+                                mappedNew = mapArchiveAppsToSearchItems(filtered).map { item ->
+                                    if (snapshot != null) {
+                                        item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
+                                    } else {
+                                        item
+                                    }
+                                }
+                                break
+                            }
+                            if (!progressed) break
+                        }
+                        val nextHasMore = mappedNew.isNotEmpty() &&
+                            currentHasMore &&
+                            currentPagesLoaded < MAX_PAGINATION_PAGES
+                        finalizePaginationState(
+                            query = query,
+                            filter = activeFilter,
+                            nextPageState = pageState.copy(
+                                archiveOffset = currentOffset,
+                                archiveHasMore = nextHasMore,
+                                pagesLoaded = currentPagesLoaded,
+                                hasMore = nextHasMore
+                            ),
+                            appended = mappedNew
+                        )
+                        if (mappedNew.isNotEmpty()) {
+                            warmSearchResultIcons(mappedNew)
+                            launchArchivePreviewEnrichment(
+                                scope = this,
+                                items = mappedNew.take(15),
+                                submittedQuery = query,
+                                expectedFilter = SearchSourceFilter.ARCHIVE
+                            )
+                        }
+                    }
+
+                    SearchSourceFilter.ALL_SOURCES -> {
+                        val anchor = pageState.playAnchor
+                            ?: buildRelevanceAnchor(
+                                query,
+                                _uiState.value.results.filter { it.app.source.equals("play", ignoreCase = true) }
+                            )
+                        val nextPageNumber = pageState.pagesLoaded + 1
+
+                        val playDeferred = if (!pageState.playNextToken.isNullOrBlank() && NetworkMonitor.isOnline.value) {
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    searchRepository.searchPrimaryPaged(
+                                        query = query,
+                                        pageToken = pageState.playNextToken,
+                                        limit = SEARCH_RESULTS_LIMIT
+                                    )
+                                }.getOrDefault(SearchRepository.PagedSearchResults(emptyList(), null))
+                            }
+                        } else null
+
+                        val fdroidDeferred = if (pageState.fdroidHasMore && _uiState.value.hasFdroidReposEnabled) {
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    com.ios27.appstore.data.repos.FdroidRepositoryManager.searchEnabledAppsPaged(
+                                        context = appContext,
+                                        query = query,
+                                        limit = FDROID_PAGE_SIZE,
+                                        offset = pageState.fdroidOffset
+                                    )
+                                }.getOrDefault(
+                                    com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                                        apps = emptyList(),
+                                        nextOffset = pageState.fdroidOffset,
+                                        hasMore = false
+                                    )
+                                )
+                            }
+                        } else null
+
+                        val archiveDeferred = if (pageState.archiveHasMore &&
+                            pageState.archiveOffset > 0 &&
+                            _uiState.value.archivedAppsEnabled &&
+                            NetworkMonitor.isOnline.value
+                        ) {
+                            async(Dispatchers.IO) {
+                                runCatching {
+                                    com.ios27.appstore.data.remote.archive.ArchiveAppsClient.searchPage(
+                                        query = query,
+                                        aptoideOffset = pageState.archiveOffset
+                                    )
+                                }.getOrDefault(
+                                    com.ios27.appstore.data.remote.archive.ArchiveAppsClient.ArchiveSearchPage(
+                                        apps = emptyList(),
+                                        nextAptoideOffset = 0,
+                                        hasMore = false
+                                    )
+                                )
+                            }
+                        } else null
+
+                        val playPage = playDeferred?.await()
+                        val playNew = if (playPage != null && playPage.items.isNotEmpty()) {
+                            filterPlayNextPageWithAnchor(
+                                anchor = anchor,
+                                existingPkgs = existingPkgs,
+                                rawNextPage = playPage.items,
+                                pageNumber = nextPageNumber
+                            )
+                        } else {
+                            emptyList()
+                        }
+                        val nextPlayToken = if (playPage != null && playNew.isNotEmpty()) {
+                            playPage.nextPageToken
+                        } else if (playDeferred == null) {
+                            pageState.playNextToken
+                        } else {
+                            null
+                        }
+
+                        val fdroidPage = fdroidDeferred?.await()
+                        val fdroidNew = mapFdroidAppsToSearchItems(fdroidPage?.apps.orEmpty())
+                            .filter { it.app.packageName !in existingPkgs }
+                        val nextFdroidOffset = fdroidPage?.nextOffset ?: pageState.fdroidOffset
+                        val nextFdroidHasMore = if (fdroidPage != null) {
+                            fdroidPage.hasMore && fdroidPage.nextOffset > pageState.fdroidOffset && fdroidNew.isNotEmpty()
+                        } else {
+                            pageState.fdroidHasMore
+                        }
+
+                        val archivePage = archiveDeferred?.await()
+                        val playNewPkgs = playNew.mapTo(HashSet(existingPkgs)) { it.app.packageName }
+                        val archiveFiltered = if (archivePage != null && archivePage.apps.isNotEmpty()) {
+                            com.ios27.appstore.data.remote.archive.ArchiveAppsClient.filterOutLivePlayApps(
+                                context = appContext,
+                                candidates = archivePage.apps,
+                                livePlayPackagesHint = playNewPkgs
+                            ).filterNot { it.packageName in playNewPkgs }
+                        } else {
+                            emptyList()
+                        }
+                        archiveFiltered.forEach {
+                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(it)
+                        }
+                        val archiveNew = mapArchiveAppsToSearchItems(archiveFiltered)
+                        val nextArchiveOffset = archivePage?.nextAptoideOffset ?: pageState.archiveOffset
+                        val nextArchiveHasMore = if (archivePage != null) {
+                            archivePage.hasMore && archivePage.nextAptoideOffset > pageState.archiveOffset && archiveNew.isNotEmpty()
+                        } else {
+                            pageState.archiveHasMore
+                        }
+
+                        val rankedBatch = rankAllSourcesResults(
+                            query = query,
+                            items = playNew + fdroidNew + archiveNew
+                        ).filter { it.app.packageName !in existingPkgs }.map { item ->
+                            if (snapshot != null) {
+                                item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
+                            } else {
+                                item
+                            }
+                        }
+
+                        val nextHasMore = (nextPlayToken != null || nextFdroidHasMore || nextArchiveHasMore) &&
+                            rankedBatch.isNotEmpty() &&
+                            nextPageNumber < MAX_PAGINATION_PAGES
+
+                        finalizePaginationState(
+                            query = query,
+                            filter = activeFilter,
+                            nextPageState = pageState.copy(
+                                playNextToken = if (nextHasMore) nextPlayToken else null,
+                                playAnchor = anchor,
+                                fdroidOffset = nextFdroidOffset,
+                                fdroidHasMore = nextFdroidHasMore && nextHasMore,
+                                archiveOffset = nextArchiveOffset,
+                                archiveHasMore = nextArchiveHasMore && nextHasMore,
+                                pagesLoaded = nextPageNumber,
+                                hasMore = nextHasMore
+                            ),
+                            appended = rankedBatch
+                        )
+                        if (rankedBatch.isNotEmpty()) {
+                            warmSearchResultIcons(rankedBatch)
+                            val newPlayItems = rankedBatch.filter { it.app.source.equals("play", ignoreCase = true) }
+                            if (newPlayItems.isNotEmpty()) {
+                                enrichAppendedPlayItems(query, activeFilter, newPlayItems)
+                            }
+                            val newArchiveItems = rankedBatch.filter {
+                                it.app.source.startsWith("archive:", ignoreCase = true)
+                            }
+                            if (newArchiveItems.isNotEmpty()) {
+                                launchArchivePreviewEnrichment(
+                                    scope = this,
+                                    items = newArchiveItems.take(15),
+                                    submittedQuery = query,
+                                    expectedFilter = SearchSourceFilter.ALL_SOURCES
+                                )
+                            }
+                        }
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                _uiState.update { it.copy(isLoadingMore = false) }
+            }
+        }
+    }
+
+    private fun finalizePaginationState(
+        query: String,
+        filter: SearchSourceFilter,
+        nextPageState: CachedFilterPageState,
+        appended: List<SearchResultItem>
+    ) {
+        var combinedSnapshot: List<SearchResultItem>? = null
+        _uiState.update { cur ->
+            if (cur.submittedQuery.trim() != query ||
+                cur.sourceFilter != filter ||
+                cur.mode != SearchMode.Results
+            ) {
+                return@update cur.copy(isLoadingMore = false)
+            }
+            val baseRaw = currentRawResults
+            val existingPkgs = baseRaw.mapTo(HashSet(baseRaw.size)) { it.app.packageName }
+            val uniqueAppended = appended.filter { it.app.packageName !in existingPkgs }
+            val nextRaw = if (uniqueAppended.isNotEmpty()) baseRaw + uniqueAppended else baseRaw
+            currentRawResults = nextRaw
+            combinedSnapshot = nextRaw
+            cur.copy(
+                results = applyAdvancedFilters(nextRaw, cur.advancedFilters, filter).toImmutableList(),
+                rawResultCount = nextRaw.size,
+                isLoadingMore = false,
+                hasMoreResults = nextPageState.hasMore
+            )
+        }
+        val persistedItems = combinedSnapshot ?: nextPageState.items
+        putFilterPageState(
+            query = query,
+            filter = filter,
+            state = nextPageState.copy(items = persistedItems)
+        )
+        if (appended.isNotEmpty()) {
+            maybeLaunchFilterHydration(query, filter)
+        }
+    }
+
+    private fun enrichAppendedPlayItems(
+        query: String,
+        filter: SearchSourceFilter,
+        newPlayItems: List<SearchResultItem>
+    ) {
+        if (newPlayItems.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                searchRepository.enrichSearchResults(query, newPlayItems).collect { enrichedList ->
+                    val live = _uiState.value
+                    if (live.mode != SearchMode.Results ||
+                        live.submittedQuery.trim() != query ||
+                        live.sourceFilter != filter
+                    ) {
+                        return@collect
+                    }
+                    val latestInstalled = InstalledPackageMonitor.currentInstalledVersions()
+                    val byPkg = enrichedList.associate { item ->
+                        val resolved = if (latestInstalled != null) {
+                            item.copy(app = SearchRepository.resolveAppInstallState(item.app, latestInstalled))
+                        } else {
+                            item
+                        }
+                        resolved.app.packageName to resolved
+                    }
+                    var updatedList: List<SearchResultItem>? = null
+                    _uiState.update { cur ->
+                        if (cur.mode == SearchMode.Results &&
+                            cur.submittedQuery.trim() == query &&
+                            cur.sourceFilter == filter
+                        ) {
+                            val nextRaw = currentRawResults.map { existing ->
+                                if (existing.app.source.equals("play", ignoreCase = true)) {
+                                    byPkg[existing.app.packageName] ?: existing
+                                } else {
+                                    existing
+                                }
+                            }
+                            currentRawResults = nextRaw
+                            updatedList = nextRaw
+                            cur.copy(
+                                results = applyAdvancedFilters(nextRaw, cur.advancedFilters, filter).toImmutableList(),
+                                rawResultCount = nextRaw.size
+                            )
+                        } else {
+                            cur
+                        }
+                    }
+                    updatedList?.let { updateCachedItems(query, filter, it) }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Non-fatal background enrichment
             }
         }
     }
@@ -1146,13 +2503,14 @@ class SearchViewModel(
                         apkUrl = preview.apkUrl ?: item.app.apkUrl
                     )
                     com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(updatedApp)
+                    var enrichedArchiveSnapshot: List<SearchResultItem>? = null
                     _uiState.update { state ->
                         if (state.submittedQuery != submittedQuery ||
                             state.sourceFilter != expectedFilter
                         ) {
                             return@update state
                         }
-                        val updatedList = state.results.map { existing ->
+                        val updatedRaw = currentRawResults.map { existing ->
                             if (existing.app.packageName != updatedApp.packageName ||
                                 !existing.app.source.startsWith("archive:", ignoreCase = true)
                             ) {
@@ -1182,7 +2540,15 @@ class SearchViewModel(
                                 )
                             }
                         }
-                        state.copy(results = updatedList.toImmutableList())
+                        currentRawResults = updatedRaw
+                        enrichedArchiveSnapshot = updatedRaw
+                        state.copy(
+                            results = applyAdvancedFilters(updatedRaw, state.advancedFilters, expectedFilter).toImmutableList(),
+                            rawResultCount = updatedRaw.size
+                        )
+                    }
+                    enrichedArchiveSnapshot?.let { snapshotList ->
+                        updateCachedItems(submittedQuery, expectedFilter, snapshotList)
                     }
                 }
             }
@@ -1252,24 +2618,58 @@ class SearchViewModel(
 
     fun browseFdroidCatalog() {
         searchJob?.cancel()
+        loadMoreJob?.cancel()
         searchJob = viewModelScope.launch {
-            _uiState.update { it.copy(mode = SearchMode.Searching, isSearching = true, fdroidFilterOnly = true) }
-            val apps = runCatching {
-                com.ios27.appstore.data.repos.FdroidRepositoryManager.getEnabledBrowseApps(appContext, limit = 80)
-            }.getOrDefault(emptyList())
+            _uiState.update {
+                it.copy(
+                    mode = SearchMode.Searching,
+                    isSearching = true,
+                    isLoadingMore = false,
+                    hasMoreResults = false,
+                    fdroidFilterOnly = true
+                )
+            }
+            val fdroidPage = runCatching {
+                com.ios27.appstore.data.repos.FdroidRepositoryManager.getEnabledBrowseAppsPaged(
+                    context = appContext,
+                    limit = FDROID_PAGE_SIZE,
+                    offset = 0
+                )
+            }.getOrDefault(
+                com.ios27.appstore.data.repos.FdroidRepositoryManager.FdroidPagedApps(
+                    apps = emptyList(),
+                    nextOffset = 0,
+                    hasMore = false
+                )
+            )
             val snapshot = InstalledPackageMonitor.currentInstalledVersions()
-            val mapped = mapFdroidAppsToSearchItems(apps).map { item ->
+            val mapped = mapFdroidAppsToSearchItems(fdroidPage.apps).map { item ->
                 if (snapshot != null) {
                     item.copy(app = SearchRepository.resolveAppInstallState(item.app, snapshot))
                 } else {
                     item
                 }
             }
+            currentRawResults = mapped
+            putFilterPageState(
+                query = "",
+                filter = SearchSourceFilter.FDROID,
+                state = CachedFilterPageState(
+                    items = mapped,
+                    fdroidOffset = fdroidPage.nextOffset,
+                    fdroidHasMore = fdroidPage.hasMore,
+                    pagesLoaded = 1,
+                    hasMore = fdroidPage.hasMore
+                )
+            )
             _uiState.update {
                 it.copy(
                     mode = SearchMode.Results,
-                    results = mapped.toImmutableList(),
+                    results = applyAdvancedFilters(mapped, it.advancedFilters, SearchSourceFilter.FDROID).toImmutableList(),
+                    rawResultCount = mapped.size,
                     isSearching = false,
+                    isLoadingMore = false,
+                    hasMoreResults = fdroidPage.hasMore,
                     hasFdroidReposEnabled = it.hasFdroidReposEnabled || mapped.isNotEmpty()
                 )
             }
@@ -1301,8 +2701,11 @@ class SearchViewModel(
     companion object {
         private const val AUTOCOMPLETE_DEBOUNCE_MS = 180L
         private const val AUTOCOMPLETE_LIMIT = 10
-        private const val SEARCH_RESULTS_LIMIT = 20
+        private const val SEARCH_RESULTS_LIMIT = 30
+        private const val FDROID_PAGE_SIZE = 25
         private const val DRILL_DOWN_TIMEOUT_MS = 12_000L
+        private const val MAX_FILTER_CACHE_ENTRIES = 8
+        private const val MAX_PAGINATION_PAGES = 6
 
         fun factory(
             application: Application,
@@ -1314,4 +2717,31 @@ class SearchViewModel(
             }
         }
     }
+}
+
+internal data class AutoFocusTokenDecision(
+    val markHandled: Boolean,
+    val shouldFocusSearchBar: Boolean
+)
+
+/**
+ * Pure decision rule for Search-tab auto-focus tokens:
+ * - Already-handled or non-positive tokens are ignored.
+ * - New tokens are always marked handled, and ONLY focus the search bar when auto-focus is
+ *   enabled AND the user is not already viewing `Results`, `Searching`, or `CategoryDrillDown`.
+ */
+internal fun evaluateAutoFocusToken(
+    token: Long,
+    lastHandledToken: Long,
+    autoFocusEnabled: Boolean,
+    currentMode: SearchMode
+): AutoFocusTokenDecision {
+    if (token <= 0L || token == lastHandledToken) {
+        return AutoFocusTokenDecision(markHandled = false, shouldFocusSearchBar = false)
+    }
+    if (!autoFocusEnabled) {
+        return AutoFocusTokenDecision(markHandled = true, shouldFocusSearchBar = false)
+    }
+    val canAutoFocus = currentMode == SearchMode.IdleBrowse || currentMode == SearchMode.ActiveTyping
+    return AutoFocusTokenDecision(markHandled = true, shouldFocusSearchBar = canAutoFocus)
 }

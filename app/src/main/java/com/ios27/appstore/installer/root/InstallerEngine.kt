@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import android.util.Log
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.InstallState
@@ -19,6 +20,9 @@ import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.DownloadSourceId
 import com.ios27.appstore.data.settings.PurchasesRepository
+import com.rosan.dhizuku.api.Dhizuku
+import com.rosan.dhizuku.api.DhizukuRequestPermissionListener
+import com.rosan.dhizuku.api.DhizukuUserServiceArgs
 import com.topjohnwu.superuser.Shell
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -38,6 +42,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
 
 /** User-selectable installation backend preference persisted across launches. */
@@ -46,6 +51,7 @@ enum class InstallerMode(
 ) {
     AUTO("Auto"),
     SHIZUKU("Shizuku (Silent)"),
+    DHIZUKU("Dhizuku (Silent)"),
     ROOT("Root (Silent)"),
     STANDARD("Standard");
 
@@ -59,6 +65,7 @@ enum class InstallerMode(
 enum class ResolvedBackend {
     ROOT,
     SHIZUKU,
+    DHIZUKU,
     STANDARD
 }
 
@@ -66,6 +73,7 @@ enum class ResolvedBackend {
 internal enum class UninstallStrategy {
     SILENT_ROOT,
     SILENT_SHIZUKU,
+    SILENT_DHIZUKU,
     STANDARD_INTENT
 }
 
@@ -76,15 +84,25 @@ data class InstallerStatus(
     val rootChecked: Boolean = false,
     val shizukuRunning: Boolean = false,
     val shizukuGranted: Boolean = false,
+    val dhizukuRunning: Boolean = false,
+    val dhizukuGranted: Boolean = false,
     val checkingRoot: Boolean = false
 ) {
     val activeBackend: ResolvedBackend
-        get() = InstallerEngine.resolveBackend(mode, rootGranted, shizukuRunning, shizukuGranted)
+        get() = InstallerEngine.resolveBackend(
+            mode = mode,
+            rootGranted = rootGranted,
+            shizukuRunning = shizukuRunning,
+            shizukuGranted = shizukuGranted,
+            dhizukuRunning = dhizukuRunning,
+            dhizukuGranted = dhizukuGranted
+        )
 
     val isSilentReady: Boolean
         get() = when (activeBackend) {
             ResolvedBackend.ROOT -> rootGranted
             ResolvedBackend.SHIZUKU -> shizukuRunning && shizukuGranted
+            ResolvedBackend.DHIZUKU -> dhizukuRunning && dhizukuGranted
             ResolvedBackend.STANDARD -> false
         }
 }
@@ -125,9 +143,10 @@ object InstallerEngine {
     private const val PREFS_NAME = "ios27_appstore_installer"
     private const val KEY_INSTALLER_MODE = "installer_mode"
     private const val VENDING_INSTALLER = "com.android.vending"
+    private const val DHIZUKU_PACKAGE = "com.rosan.dhizuku"
     private const val SHIZUKU_PERMISSION_REQUEST_CODE = 2701
     private const val SHELL_TIMEOUT_SECONDS = 20L
-    private const val BIND_TIMEOUT_MS = 15_000L
+    private const val BIND_TIMEOUT_MS = 6_000L
 
     private val SESSION_ID_REGEX = Regex("\\[(\\d+)]")
     private val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9._-]+$")
@@ -290,13 +309,23 @@ object InstallerEngine {
             val installedVer = values[4] as Long?
             val isPrevInstalled = values[5] as Boolean
             val isOwned = values[6] as Boolean
-            val appHasNewerStoreVersion = app.versionCode > 0L &&
-                installedVer != null &&
-                installedVer < app.versionCode
-            val legacyFlaggedUpdate = app.installState == InstallState.UPDATE &&
-                (app.versionCode <= 0L || installedVer == null || installedVer < app.versionCode)
-            val hasUpdate = isInstalled &&
-                (isKnownUpdate || appHasNewerStoreVersion || legacyFlaggedUpdate)
+            val installedVerName = InstalledAppsRepository.installedApps.value
+                .firstOrNull { it.packageName == pkg }
+                ?.versionName
+            val hasUpdate = evaluateHasPendingUpdate(
+                app = app,
+                isInstalled = isInstalled,
+                isKnownUpdate = isKnownUpdate,
+                installedVersionCode = installedVer,
+                installedVersionName = installedVerName,
+                isIgnoredUpdate = pkg in com.ios27.appstore.data.settings.IgnoredUpdatesManager.ignoredPackages.value ||
+                    com.ios27.appstore.data.settings.IgnoredUpdatesManager.isVersionSkipped(
+                        packageName = pkg,
+                        remoteVersionCode = app.versionCode,
+                        remoteVersionName = app.versionName
+                    ),
+                isArchivedDelisted = pkg in InstallSourceTracker.archivedDelistedPackages.value
+            )
             resolveDownloadActionState(
                 packageName = pkg,
                 isInstalled = isInstalled,
@@ -306,6 +335,47 @@ object InstallerEngine {
                 pausedState = paused
             )
         }.distinctUntilChanged()
+    }
+
+    /**
+     * Single-source-of-truth update eligibility rule shared across search cards, feeds,
+     * app details, and [observePackageState]. Play-sourced items with blank `versionName`
+     * rely strictly on [isKnownUpdate] (`UpdatesRepository.availableUpdatePackages`).
+     */
+    internal fun evaluateHasPendingUpdate(
+        app: AppInfo,
+        isInstalled: Boolean,
+        isKnownUpdate: Boolean,
+        installedVersionCode: Long?,
+        installedVersionName: String?,
+        isIgnoredUpdate: Boolean = false,
+        isArchivedDelisted: Boolean = false
+    ): Boolean {
+        if (!isInstalled) return false
+        val isUpdateSuppressed = isIgnoredUpdate ||
+            isArchivedDelisted ||
+            app.metadataSource.equals("archive-delisted", ignoreCase = true)
+        if (isUpdateSuppressed) return false
+        val isPlaySource = app.source.equals("play", ignoreCase = true)
+        val isSignedInPlay = UpdatesRepository.isSignedInPlaySource(app.source)
+        val canEvaluateLocalUpdate = !isPlaySource ||
+            isSignedInPlay ||
+            (app.versionName.isNotBlank() && !installedVersionName.isNullOrBlank())
+        val appHasNewerStoreVersion = installedVersionCode != null &&
+            canEvaluateLocalUpdate &&
+            UpdatesRepository.isEligibleVersionUpdate(
+                installedVersionCode = installedVersionCode,
+                installedVersionName = installedVersionName,
+                remoteVersionCode = app.versionCode,
+                remoteVersionName = app.versionName,
+                allowLowerSemVerOnHigherVersionCode = isPlaySource,
+                allowSameVersionNameOnHigherVersionCode = isSignedInPlay,
+                packageName = app.packageName
+            )
+        val legacyFlaggedUpdate = !isPlaySource &&
+            app.installState == InstallState.UPDATE &&
+            (app.versionCode <= 0L || installedVersionCode == null || appHasNewerStoreVersion)
+        return isKnownUpdate || appHasNewerStoreVersion || legacyFlaggedUpdate
     }
 
     fun resolveDownloadActionState(
@@ -460,6 +530,40 @@ object InstallerEngine {
         }
     }
 
+    /** Requests Dhizuku runtime permission; result updates [status] via listener callback. */
+    fun requestDhizukuPermission(context: Context): Boolean {
+        val ctx = context.applicationContext
+        if (!isDhizukuInstalled(ctx)) {
+            _status.update { it.copy(dhizukuRunning = false, dhizukuGranted = false) }
+            return false
+        }
+        return runCatching {
+            val initialized = Dhizuku.init(ctx)
+            if (!initialized) {
+                _status.update { it.copy(dhizukuRunning = false, dhizukuGranted = false) }
+                return@runCatching false
+            }
+            if (Dhizuku.isPermissionGranted()) {
+                _status.update { it.copy(dhizukuRunning = true, dhizukuGranted = true) }
+                return@runCatching true
+            }
+            Dhizuku.requestPermission(object : DhizukuRequestPermissionListener() {
+                override fun onRequestPermission(grantResult: Int) {
+                    val granted = grantResult == PackageManager.PERMISSION_GRANTED
+                    _status.update {
+                        it.copy(
+                            dhizukuRunning = true,
+                            dhizukuGranted = granted
+                        )
+                    }
+                }
+            })
+            false
+        }.onFailure { error ->
+            Log.w(TAG, "Dhizuku permission request failed", error)
+        }.getOrDefault(false)
+    }
+
     /**
      * Returns true when [Buttons] can proceed straight to [InstallManager] without forcing
      * Android's "Install unknown apps" permission screen.
@@ -469,7 +573,8 @@ object InstallerEngine {
         val snap = _status.value
         return when (snap.mode) {
             InstallerMode.ROOT,
-            InstallerMode.SHIZUKU -> true
+            InstallerMode.SHIZUKU,
+            InstallerMode.DHIZUKU -> true
             InstallerMode.STANDARD -> false
             InstallerMode.AUTO -> snap.isSilentReady
         }
@@ -485,19 +590,33 @@ object InstallerEngine {
         return snap.mode == InstallerMode.SHIZUKU && snap.shizukuRunning && !snap.shizukuGranted
     }
 
-    /** Pure selection rule implementing `AUTO`: Root -> Shizuku -> Standard. */
+    /**
+     * True when the user explicitly chose [InstallerMode.DHIZUKU], Dhizuku is active,
+     * and runtime permission has not yet been granted.
+     */
+    fun needsDhizukuPermissionPrompt(context: Context): Boolean {
+        init(context)
+        val snap = _status.value
+        return snap.mode == InstallerMode.DHIZUKU && snap.dhizukuRunning && !snap.dhizukuGranted
+    }
+
+    /** Pure selection rule implementing `AUTO`: Root -> Shizuku -> Dhizuku -> Standard. */
     internal fun resolveBackend(
         mode: InstallerMode,
         rootGranted: Boolean,
         shizukuRunning: Boolean,
-        shizukuGranted: Boolean
+        shizukuGranted: Boolean,
+        dhizukuRunning: Boolean = false,
+        dhizukuGranted: Boolean = false
     ): ResolvedBackend = when (mode) {
         InstallerMode.ROOT -> ResolvedBackend.ROOT
         InstallerMode.SHIZUKU -> ResolvedBackend.SHIZUKU
+        InstallerMode.DHIZUKU -> ResolvedBackend.DHIZUKU
         InstallerMode.STANDARD -> ResolvedBackend.STANDARD
         InstallerMode.AUTO -> when {
             rootGranted -> ResolvedBackend.ROOT
             shizukuRunning && shizukuGranted -> ResolvedBackend.SHIZUKU
+            dhizukuRunning && dhizukuGranted -> ResolvedBackend.DHIZUKU
             else -> ResolvedBackend.STANDARD
         }
     }
@@ -548,7 +667,10 @@ object InstallerEngine {
         apkFiles: List<File>,
         allowDowngrade: Boolean = false,
         onProgress: (Float) -> Unit = {},
-        bypassLowTargetSdk: Boolean = false
+        bypassLowTargetSdk: Boolean = false,
+        isUpdate: Boolean = false,
+        requestUpdateOwnership: Boolean = false,
+        isSilentBackgroundAutoUpdate: Boolean = false
     ): InstallSubmission {
         if (apkFiles.isEmpty()) {
             return InstallSubmission(false, false, "No APK files to install")
@@ -594,15 +716,217 @@ object InstallerEngine {
                 }
             }
 
+            InstallerMode.DHIZUKU -> {
+                when {
+                    !snap.dhizukuRunning -> InstallSubmission(
+                        accepted = false,
+                        usedFallback = true,
+                        message = "Dhizuku is not active. Activate Dhizuku or switch Installer Engine to Auto."
+                    )
+                    !snap.dhizukuGranted -> {
+                        requestDhizukuPermission(ctx)
+                        InstallSubmission(
+                            accepted = false,
+                            usedFallback = true,
+                            message = "Dhizuku permission needed — grant access in the prompt and retry."
+                        )
+                    }
+                    else -> installWithDhizukuSession(ctx, apkFiles, onProgress)
+                }
+            }
+
             InstallerMode.STANDARD ->
-                installViaStandard(ctx, packageName, apkFiles, onProgress)
+                installViaStandard(
+                    ctx,
+                    packageName,
+                    apkFiles,
+                    onProgress,
+                    isUpdate = isUpdate,
+                    requestUpdateOwnership = requestUpdateOwnership,
+                    isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                )
 
             InstallerMode.AUTO -> when (snap.activeBackend) {
-                ResolvedBackend.ROOT -> installWithRootSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
-                ResolvedBackend.SHIZUKU -> installWithShizukuSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
-                ResolvedBackend.STANDARD -> installViaStandard(ctx, packageName, apkFiles, onProgress)
+                ResolvedBackend.ROOT -> {
+                    val rootResult = installWithRootSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
+                    if (rootResult.accepted || !isBackendTransportFailure(rootResult.message)) {
+                        rootResult
+                    } else {
+                        Log.w(TAG, "AUTO install: Root failed with transport error (${rootResult.message}); failing over")
+                        invalidateDeadRootShell()
+                        val afterShizuku = if (snap.shizukuRunning && snap.shizukuGranted) {
+                            val shizukuResult = installWithShizukuSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
+                            if (shizukuResult.accepted || !isBackendTransportFailure(shizukuResult.message)) {
+                                shizukuResult
+                            } else {
+                                Log.w(TAG, "AUTO install: Shizuku failed with transport error (${shizukuResult.message}); failing over")
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        if (afterShizuku != null) {
+                            afterShizuku
+                        } else if (snap.dhizukuRunning && snap.dhizukuGranted && !allowDowngrade && !bypassLowTargetSdk) {
+                            val dhizukuResult = installWithDhizukuSession(ctx, apkFiles, onProgress)
+                            if (dhizukuResult.accepted || !isBackendTransportFailure(dhizukuResult.message)) {
+                                dhizukuResult
+                            } else {
+                                Log.w(TAG, "AUTO install: Dhizuku failed with transport error (${dhizukuResult.message}); falling back to Standard")
+                                installViaStandard(
+                                    ctx,
+                                    packageName,
+                                    apkFiles,
+                                    onProgress,
+                                    isUpdate = isUpdate,
+                                    requestUpdateOwnership = requestUpdateOwnership,
+                                    isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                                )
+                            }
+                        } else {
+                            installViaStandard(
+                                ctx,
+                                packageName,
+                                apkFiles,
+                                onProgress,
+                                isUpdate = isUpdate,
+                                requestUpdateOwnership = requestUpdateOwnership,
+                                isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                            )
+                        }
+                    }
+                }
+                ResolvedBackend.SHIZUKU -> {
+                    val shizukuResult = installWithShizukuSession(ctx, apkFiles, allowDowngrade, bypassLowTargetSdk, onProgress)
+                    if (shizukuResult.accepted || !isBackendTransportFailure(shizukuResult.message)) {
+                        shizukuResult
+                    } else if (snap.dhizukuRunning && snap.dhizukuGranted && !allowDowngrade && !bypassLowTargetSdk) {
+                        Log.w(TAG, "AUTO install: Shizuku failed with transport error (${shizukuResult.message}); failing over to Dhizuku")
+                        val dhizukuResult = installWithDhizukuSession(ctx, apkFiles, onProgress)
+                        if (dhizukuResult.accepted || !isBackendTransportFailure(dhizukuResult.message)) {
+                            dhizukuResult
+                        } else {
+                            Log.w(TAG, "AUTO install: Dhizuku failed with transport error (${dhizukuResult.message}); falling back to Standard")
+                            installViaStandard(
+                                ctx,
+                                packageName,
+                                apkFiles,
+                                onProgress,
+                                isUpdate = isUpdate,
+                                requestUpdateOwnership = requestUpdateOwnership,
+                                isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                            )
+                        }
+                    } else {
+                        Log.w(TAG, "AUTO install: Shizuku failed with transport error (${shizukuResult.message}); falling back to Standard")
+                        installViaStandard(
+                            ctx,
+                            packageName,
+                            apkFiles,
+                            onProgress,
+                            isUpdate = isUpdate,
+                            requestUpdateOwnership = requestUpdateOwnership,
+                            isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                        )
+                    }
+                }
+                ResolvedBackend.DHIZUKU -> {
+                    val dhizukuResult = installWithDhizukuSession(ctx, apkFiles, onProgress)
+                    if (dhizukuResult.accepted || !isBackendTransportFailure(dhizukuResult.message)) {
+                        dhizukuResult
+                    } else {
+                        Log.w(TAG, "AUTO install: Dhizuku failed with transport error (${dhizukuResult.message}); falling back to Standard")
+                        installViaStandard(
+                            ctx,
+                            packageName,
+                            apkFiles,
+                            onProgress,
+                            isUpdate = isUpdate,
+                            requestUpdateOwnership = requestUpdateOwnership,
+                            isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                        )
+                    }
+                }
+                ResolvedBackend.STANDARD -> installViaStandard(
+                    ctx,
+                    packageName,
+                    apkFiles,
+                    onProgress,
+                    isUpdate = isUpdate,
+                    requestUpdateOwnership = requestUpdateOwnership,
+                    isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                )
             }
         }
+    }
+
+    /**
+     * Returns true ONLY when [message] indicates a backend/privilege/binding/transport failure
+     * (e.g. Shizuku binder dead, bind timeout, root denied) and NOT a genuine Android package
+     * rejection (incompatible signature, version downgrade, ABI mismatch, parse failure, etc.).
+     */
+    internal fun isBackendTransportFailure(message: String?): Boolean {
+        if (message.isNullOrBlank()) return true
+        val lower = message.lowercase()
+        val packageRejectionTokens = listOf(
+            "install_failed_",
+            "install_parse_failed",
+            "version_downgrade",
+            "signature mismatch",
+            "delete_failed_",
+            "invalid package name",
+            "not installed"
+        )
+        if (packageRejectionTokens.any { lower.contains(it) }) {
+            return false
+        }
+        val transportTokens = listOf(
+            "could not bind shizuku",
+            "shizuku is not running",
+            "shizuku permission",
+            "shizuku binder",
+            "shizuku userservice",
+            "shizuku session failed",
+            "shizuku write failed",
+            "shizuku commit failed",
+            "shizuku install failed",
+            "shizuku uninstall failed",
+            "could not bind dhizuku",
+            "dhizuku is not running",
+            "dhizuku is not active",
+            "dhizuku permission",
+            "dhizuku device owner",
+            "dhizuku binder",
+            "dhizuku userservice",
+            "dhizuku session failed",
+            "dhizuku write failed",
+            "dhizuku commit failed",
+            "dhizuku install failed",
+            "dhizuku uninstall failed",
+            "root access not granted",
+            "root session failed",
+            "root write failed",
+            "root commit failed",
+            "pm uninstall failed",
+            "deadobjectexception",
+            "remoteexception",
+            "securityexception",
+            "illegalstateexception",
+            "binder",
+            "broken pipe",
+            "permission denied",
+            "timed out",
+            "timeout",
+            "service died",
+            "no such file or directory",
+            "su: not found",
+            "cannot run program \"su\"",
+            "exited with",
+            "exit 1",
+            "exit 127",
+            "exit 255"
+        )
+        return transportTokens.any { lower.contains(it) }
     }
 
     /**
@@ -635,10 +959,78 @@ object InstallerEngine {
                     else -> uninstallWithShizuku(ctx, packageName)
                 }
             }
+            InstallerMode.DHIZUKU -> {
+                when {
+                    !snap.dhizukuRunning -> InstallSubmission(false, true, "Dhizuku is not active")
+                    !snap.dhizukuGranted -> {
+                        requestDhizukuPermission(ctx)
+                        InstallSubmission(false, true, "Dhizuku permission needed")
+                    }
+                    else -> uninstallWithDhizuku(ctx, packageName)
+                }
+            }
             InstallerMode.STANDARD -> RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
             InstallerMode.AUTO -> when (snap.activeBackend) {
-                ResolvedBackend.ROOT -> uninstallWithRoot(packageName)
-                ResolvedBackend.SHIZUKU -> uninstallWithShizuku(ctx, packageName)
+                ResolvedBackend.ROOT -> {
+                    val rootResult = uninstallWithRoot(packageName)
+                    if (rootResult.accepted || !isBackendTransportFailure(rootResult.message)) {
+                        rootResult
+                    } else {
+                        Log.w(TAG, "AUTO uninstall: Root failed with transport error (${rootResult.message}); failing over")
+                        invalidateDeadRootShell()
+                        val afterShizuku = if (snap.shizukuRunning && snap.shizukuGranted) {
+                            val shizukuResult = uninstallWithShizuku(ctx, packageName)
+                            if (shizukuResult.accepted || !isBackendTransportFailure(shizukuResult.message)) {
+                                shizukuResult
+                            } else {
+                                Log.w(TAG, "AUTO uninstall: Shizuku failed with transport error (${shizukuResult.message}); failing over")
+                                null
+                            }
+                        } else {
+                            null
+                        }
+                        if (afterShizuku != null) {
+                            afterShizuku
+                        } else if (snap.dhizukuRunning && snap.dhizukuGranted) {
+                            val dhizukuResult = uninstallWithDhizuku(ctx, packageName)
+                            if (dhizukuResult.accepted || !isBackendTransportFailure(dhizukuResult.message)) {
+                                dhizukuResult
+                            } else {
+                                Log.w(TAG, "AUTO uninstall: Dhizuku failed with transport error (${dhizukuResult.message}); falling back to Standard")
+                                RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
+                            }
+                        } else {
+                            RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
+                        }
+                    }
+                }
+                ResolvedBackend.SHIZUKU -> {
+                    val shizukuResult = uninstallWithShizuku(ctx, packageName)
+                    if (shizukuResult.accepted || !isBackendTransportFailure(shizukuResult.message)) {
+                        shizukuResult
+                    } else if (snap.dhizukuRunning && snap.dhizukuGranted) {
+                        Log.w(TAG, "AUTO uninstall: Shizuku failed with transport error (${shizukuResult.message}); failing over to Dhizuku")
+                        val dhizukuResult = uninstallWithDhizuku(ctx, packageName)
+                        if (dhizukuResult.accepted || !isBackendTransportFailure(dhizukuResult.message)) {
+                            dhizukuResult
+                        } else {
+                            Log.w(TAG, "AUTO uninstall: Dhizuku failed with transport error (${dhizukuResult.message}); falling back to Standard")
+                            RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
+                        }
+                    } else {
+                        Log.w(TAG, "AUTO uninstall: Shizuku failed with transport error (${shizukuResult.message}); falling back to Standard")
+                        RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
+                    }
+                }
+                ResolvedBackend.DHIZUKU -> {
+                    val dhizukuResult = uninstallWithDhizuku(ctx, packageName)
+                    if (dhizukuResult.accepted || !isBackendTransportFailure(dhizukuResult.message)) {
+                        dhizukuResult
+                    } else {
+                        Log.w(TAG, "AUTO uninstall: Dhizuku failed with transport error (${dhizukuResult.message}); falling back to Standard")
+                        RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
+                    }
+                }
                 ResolvedBackend.STANDARD -> RootPackageInstaller.uninstallWithPackageInstaller(ctx, packageName)
             }
         }
@@ -652,7 +1044,9 @@ object InstallerEngine {
     fun isSilentUninstallActive(context: Context): Boolean {
         init(context)
         val backend = _status.value.activeBackend
-        return backend == ResolvedBackend.ROOT || backend == ResolvedBackend.SHIZUKU
+        return backend == ResolvedBackend.ROOT ||
+            backend == ResolvedBackend.SHIZUKU ||
+            backend == ResolvedBackend.DHIZUKU
     }
 
     /** Pure rule mapping [InstallerMode] and live privilege flags to [UninstallStrategy]. */
@@ -660,15 +1054,27 @@ object InstallerEngine {
         mode: InstallerMode,
         rootGranted: Boolean,
         shizukuRunning: Boolean,
-        shizukuGranted: Boolean
-    ): UninstallStrategy = when (resolveBackend(mode, rootGranted, shizukuRunning, shizukuGranted)) {
+        shizukuGranted: Boolean,
+        dhizukuRunning: Boolean = false,
+        dhizukuGranted: Boolean = false
+    ): UninstallStrategy = when (
+        resolveBackend(
+            mode = mode,
+            rootGranted = rootGranted,
+            shizukuRunning = shizukuRunning,
+            shizukuGranted = shizukuGranted,
+            dhizukuRunning = dhizukuRunning,
+            dhizukuGranted = dhizukuGranted
+        )
+    ) {
         ResolvedBackend.ROOT -> UninstallStrategy.SILENT_ROOT
         ResolvedBackend.SHIZUKU -> UninstallStrategy.SILENT_SHIZUKU
+        ResolvedBackend.DHIZUKU -> UninstallStrategy.SILENT_DHIZUKU
         ResolvedBackend.STANDARD -> UninstallStrategy.STANDARD_INTENT
     }
 
     /**
-     * Uninstalls [packageName] silently on [Dispatchers.IO] when Root or Shizuku is active,
+     * Uninstalls [packageName] silently on [Dispatchers.IO] when Root, Shizuku, or Dhizuku is active,
      * otherwise launches the standard system uninstall confirmation dialog (`ACTION_DELETE`).
      */
     fun uninstallApp(context: Context, packageName: String) {
@@ -678,36 +1084,88 @@ object InstallerEngine {
         }
         val ctx = context.applicationContext
         init(ctx)
-        val snap = _status.value
-        val strategy = resolveUninstallStrategy(
-            mode = snap.mode,
-            rootGranted = snap.rootGranted,
-            shizukuRunning = snap.shizukuRunning,
-            shizukuGranted = snap.shizukuGranted
-        )
-        if (strategy == UninstallStrategy.SILENT_ROOT || strategy == UninstallStrategy.SILENT_SHIZUKU) {
-            scope.launch {
-                val result = uninstall(ctx, packageName)
-                if (result.accepted) {
+        scope.launch {
+            val snap = refreshStatusBlocking(ctx, forceRootRecheck = false)
+            val strategy = resolveUninstallStrategy(
+                mode = snap.mode,
+                rootGranted = snap.rootGranted,
+                shizukuRunning = snap.shizukuRunning,
+                shizukuGranted = snap.shizukuGranted,
+                dhizukuRunning = snap.dhizukuRunning,
+                dhizukuGranted = snap.dhizukuGranted
+            )
+            if (strategy == UninstallStrategy.SILENT_ROOT ||
+                strategy == UninstallStrategy.SILENT_SHIZUKU ||
+                strategy == UninstallStrategy.SILENT_DHIZUKU
+            ) {
+                val silentResult = when (strategy) {
+                    UninstallStrategy.SILENT_ROOT -> {
+                        val rootResult = uninstallWithRoot(packageName)
+                        if (rootResult.accepted || snap.mode != InstallerMode.AUTO || !isBackendTransportFailure(rootResult.message)) {
+                            rootResult
+                        } else {
+                            Log.w(TAG, "uninstallApp AUTO: Root failed (${rootResult.message}); failing over")
+                            invalidateDeadRootShell()
+                            val afterShizuku = if (snap.shizukuRunning && snap.shizukuGranted) {
+                                val shizukuRes = uninstallWithShizuku(ctx, packageName)
+                                if (shizukuRes.accepted || !isBackendTransportFailure(shizukuRes.message)) shizukuRes else null
+                            } else {
+                                null
+                            }
+                            when {
+                                afterShizuku != null -> afterShizuku
+                                snap.dhizukuRunning && snap.dhizukuGranted -> uninstallWithDhizuku(ctx, packageName)
+                                else -> rootResult
+                            }
+                        }
+                    }
+                    UninstallStrategy.SILENT_SHIZUKU -> {
+                        val shizukuRes = uninstallWithShizuku(ctx, packageName)
+                        if (shizukuRes.accepted || snap.mode != InstallerMode.AUTO || !isBackendTransportFailure(shizukuRes.message)) {
+                            shizukuRes
+                        } else if (snap.dhizukuRunning && snap.dhizukuGranted) {
+                            uninstallWithDhizuku(ctx, packageName)
+                        } else {
+                            shizukuRes
+                        }
+                    }
+                    UninstallStrategy.SILENT_DHIZUKU -> uninstallWithDhizuku(ctx, packageName)
+                    UninstallStrategy.STANDARD_INTENT -> InstallSubmission(false, false, "")
+                }
+
+                if (silentResult.accepted) {
                     InstalledPackageMonitor.refreshPackageSync(ctx, packageName)
                     InstalledAppsRepository.refreshInstalledApps(ctx)
+                    if (silentResult.message.isNotBlank()) {
+                        InstallManager.notifyUser(silentResult.message)
+                    }
+                } else if (snap.mode == InstallerMode.AUTO && isBackendTransportFailure(silentResult.message)) {
+                    Log.w(TAG, "uninstallApp AUTO: Silent uninstall failed (${silentResult.message}); launching ACTION_DELETE")
+                    withContext(Dispatchers.Main) {
+                        launchStandardUninstallIntent(ctx, packageName)
+                    }
+                } else {
+                    InstallManager.notifyUser(silentResult.message.ifBlank { "Uninstall failed" })
                 }
-                if (result.message.isNotBlank()) {
-                    InstallManager.notifyUser(result.message)
+            } else {
+                withContext(Dispatchers.Main) {
+                    launchStandardUninstallIntent(ctx, packageName)
                 }
             }
-        } else {
-            val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                ctx.startActivity(intent)
-            } catch (e: ActivityNotFoundException) {
-                InstallManager.notifyUser("No uninstaller available: ${e.message ?: "not found"}")
-            } catch (t: Throwable) {
-                InstallManager.notifyUser(
-                    "Uninstall failed: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}"
-                )
-            }
+        }
+    }
+
+    private fun launchStandardUninstallIntent(ctx: Context, packageName: String) {
+        val intent = Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            ctx.startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            InstallManager.notifyUser("No uninstaller available: ${e.message ?: "not found"}")
+        } catch (t: Throwable) {
+            InstallManager.notifyUser(
+                "Uninstall failed: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}"
+            )
         }
     }
 
@@ -715,7 +1173,10 @@ object InstallerEngine {
         context: Context,
         packageName: String,
         apkFiles: List<File>,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        isUpdate: Boolean = false,
+        requestUpdateOwnership: Boolean = false,
+        isSilentBackgroundAutoUpdate: Boolean = false
     ): InstallSubmission {
         if (!RootPackageInstaller.canRequestUnknownSources(context)) {
             InstallManager.notifyUser("Allow this store to install unknown apps to continue.")
@@ -726,7 +1187,15 @@ object InstallerEngine {
                 message = "Allow “Install unknown apps” permission and tap Get again."
             )
         }
-        return RootPackageInstaller.installWithPackageInstaller(context, packageName, apkFiles, onProgress)
+        return RootPackageInstaller.installWithPackageInstaller(
+            context = context,
+            packageName = packageName,
+            apkFiles = apkFiles,
+            onProgress = onProgress,
+            isUpdate = isUpdate,
+            requestUpdateOwnership = requestUpdateOwnership,
+            isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+        )
     }
 
     private fun installWithRootSession(
@@ -789,7 +1258,7 @@ object InstallerEngine {
 
         val commitResult = Shell.cmd(buildCommitSessionCommand(sessionId)).exec()
         val commitText = (commitResult.out + commitResult.err).joinToString("; ").trim()
-        if (!commitResult.isSuccess) {
+        if (!isPmOutputSuccess(commitResult.code, commitText)) {
             runCatching { Shell.cmd(buildAbandonSessionCommand(sessionId)).exec() }
             return InstallSubmission(
                 accepted = false,
@@ -809,15 +1278,24 @@ object InstallerEngine {
         )
     }
 
+    /**
+     * Parses `pm install-commit` / `pm uninstall` stdout & exit code defensively:
+     * rejects any `Failure` / `INSTALL_FAILED` / `INSTALL_PARSE_FAILED` / `DELETE_FAILED` /
+     * `Exception` output even when exit code is 0, and requires `"Success"` in stdout.
+     */
+    internal fun isPmOutputSuccess(exitCode: Int, output: String): Boolean =
+        ShizukuInstallUserService.isPmSuccessOutput(exitCode, output)
+
     private fun uninstallWithRoot(packageName: String): InstallSubmission {
         requireBackgroundThread("Root uninstall")
         ensureShellConfigured()
         val result = Shell.cmd("pm uninstall ${quoteShellArg(packageName)}").exec()
         val msg = (result.out + result.err).joinToString("; ").trim()
+        val ok = isPmOutputSuccess(result.code, msg)
         return InstallSubmission(
-            accepted = result.isSuccess,
+            accepted = ok,
             usedFallback = true,
-            message = if (result.isSuccess) {
+            message = if (ok) {
                 "Uninstalled via Root"
             } else {
                 "pm uninstall failed: ${msg.ifBlank { "exit ${result.code}" }}"
@@ -945,6 +1423,12 @@ object InstallerEngine {
         context: Context,
         block: (IShellInstallService) -> T
     ): T {
+        val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
+        if (!binderAlive) {
+            Log.e(TAG, "withShizukuService: Shizuku.pingBinder() returned false; aborting bind")
+            throw IllegalStateException("Shizuku is not running (binder unreachable)")
+        }
+
         val versionCode = resolveVersionCode(context)
         val isDebuggable = (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         val args = Shizuku.UserServiceArgs(
@@ -986,17 +1470,248 @@ object InstallerEngine {
             }
         }
 
-        Shizuku.bindUserService(args, connection)
+        try {
+            Shizuku.bindUserService(args, connection)
+        } catch (se: SecurityException) {
+            Log.e(TAG, "withShizukuService: SecurityException calling bindUserService", se)
+            throw IllegalStateException("Shizuku permission denied: ${se.message ?: "SecurityException"}", se)
+        } catch (ise: IllegalStateException) {
+            Log.e(TAG, "withShizukuService: IllegalStateException calling bindUserService", ise)
+            throw IllegalStateException("Shizuku is not running: ${ise.message ?: "IllegalStateException"}", ise)
+        } catch (re: RemoteException) {
+            Log.e(TAG, "withShizukuService: RemoteException calling bindUserService", re)
+            throw IllegalStateException("Shizuku binder error: ${re.message ?: "RemoteException"}", re)
+        } catch (t: Throwable) {
+            Log.e(TAG, "withShizukuService: unexpected error calling bindUserService", t)
+            throw IllegalStateException(
+                "Could not bind Shizuku UserService: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}",
+                t
+            )
+        }
         try {
             val signaled = latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
             val service = connectedService.get()
             if (!signaled || bindingFailed.get() || service == null) {
-                throw IllegalStateException("Could not bind Shizuku UserService")
+                Log.e(
+                    TAG,
+                    "withShizukuService: bind failed (signaled=$signaled, bindingFailed=${bindingFailed.get()}, serviceNull=${service == null})"
+                )
+                val reason = if (!signaled) {
+                    "Could not bind Shizuku UserService (timed out after ${BIND_TIMEOUT_MS}ms)"
+                } else {
+                    "Could not bind Shizuku UserService"
+                }
+                throw IllegalStateException(reason)
             }
             return block(service)
         } finally {
             runCatching { Shizuku.unbindUserService(args, connection, true) }
         }
+    }
+
+    private fun installWithDhizukuSession(
+        context: Context,
+        apkFiles: List<File>,
+        onProgress: (Float) -> Unit
+    ): InstallSubmission {
+        requireBackgroundThread("Dhizuku install")
+        return try {
+            withDhizukuService(context) { service ->
+                val createResp = service.createInstallSession(context.packageName).orEmpty()
+                if (!createResp.startsWith("OK:")) {
+                    return@withDhizukuService InstallSubmission(
+                        accepted = false,
+                        usedFallback = true,
+                        message = "Dhizuku session failed: ${parseServiceError(createResp)}"
+                    )
+                }
+                val sessionId = parseSessionId(createResp.removePrefix("OK:"))
+                    ?: return@withDhizukuService InstallSubmission(
+                        accepted = false,
+                        usedFallback = true,
+                        message = "Dhizuku session failed: ${createResp.removePrefix("OK:").ifBlank { "missing session id" }}"
+                    )
+
+                val totalBytes = apkFiles.sumOf { maxOf(1L, it.length()) }
+                var completedBefore = 0L
+                onProgress(0.05f)
+
+                for ((index, file) in apkFiles.withIndex()) {
+                    val splitSize = file.length()
+                    val splitName = "$index.apk"
+                    val callback = object : IShellProgressCallback.Stub() {
+                        override fun onBytesWritten(bytesWritten: Long) {
+                            val totalSoFar = completedBefore + bytesWritten.coerceIn(0L, splitSize)
+                            val frac = (0.05f + 0.85f * (totalSoFar.toFloat() / totalBytes.toFloat()))
+                                .coerceIn(0.05f, 0.90f)
+                            onProgress(frac)
+                        }
+                    }
+
+                    val writeResp = ParcelFileDescriptor.open(
+                        file,
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    ).use { pfd ->
+                        service.writeInstallSplit(sessionId, splitName, splitSize, pfd, callback).orEmpty()
+                    }
+                    if (!writeResp.startsWith("OK:")) {
+                        runCatching { service.abandonInstallSession(sessionId) }
+                        return@withDhizukuService InstallSubmission(
+                            accepted = false,
+                            usedFallback = true,
+                            message = "Dhizuku write failed for ${file.name}: ${parseServiceError(writeResp)}"
+                        )
+                    }
+                    completedBefore += splitSize
+                    val frac = (0.05f + 0.85f * (completedBefore.toFloat() / totalBytes.toFloat()))
+                        .coerceIn(0.05f, 0.90f)
+                    onProgress(frac)
+                }
+
+                onProgress(0.95f)
+                val commitResp = service.commitInstallSession(sessionId).orEmpty()
+                if (!commitResp.startsWith("OK:")) {
+                    runCatching { service.abandonInstallSession(sessionId) }
+                    return@withDhizukuService InstallSubmission(
+                        accepted = false,
+                        usedFallback = true,
+                        message = "Dhizuku commit failed: ${parseServiceError(commitResp)}"
+                    )
+                }
+                onProgress(1f)
+                InstallSubmission(
+                    accepted = true,
+                    usedFallback = true,
+                    message = if (apkFiles.size == 1) {
+                        "Installed silently via Dhizuku"
+                    } else {
+                        "Installed silently via Dhizuku (${apkFiles.size} APKs)"
+                    }
+                )
+            }
+        } catch (t: Throwable) {
+            InstallSubmission(
+                accepted = false,
+                usedFallback = true,
+                message = "Dhizuku install failed: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun uninstallWithDhizuku(context: Context, packageName: String): InstallSubmission {
+        requireBackgroundThread("Dhizuku uninstall")
+        return try {
+            withDhizukuService(context) { service ->
+                val resp = service.uninstallPackage(packageName).orEmpty()
+                if (resp.startsWith("OK:")) {
+                    InstallSubmission(true, true, "Uninstalled via Dhizuku")
+                } else {
+                    InstallSubmission(false, true, "Dhizuku uninstall failed: ${parseServiceError(resp)}")
+                }
+            }
+        } catch (t: Throwable) {
+            InstallSubmission(
+                false,
+                true,
+                "Dhizuku uninstall failed: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}"
+            )
+        }
+    }
+
+    private fun <T> withDhizukuService(
+        context: Context,
+        block: (IShellInstallService) -> T
+    ): T {
+        val ctx = context.applicationContext
+        val (running, granted) = queryDhizukuState(ctx)
+        if (!running) {
+            throw IllegalStateException("Dhizuku is not active")
+        }
+        if (!granted) {
+            throw IllegalStateException("Dhizuku permission denied")
+        }
+
+        val args = DhizukuUserServiceArgs(
+            ComponentName(ctx, DhizukuInstallUserService::class.java)
+        )
+        val latch = CountDownLatch(1)
+        val connectedService = AtomicReference<IShellInstallService?>(null)
+        val bindingFailed = AtomicBoolean(false)
+
+        val connection = object : ServiceConnection {
+            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                val iface = service?.let { IShellInstallService.Stub.asInterface(it) }
+                connectedService.set(iface)
+                if (iface == null) bindingFailed.set(true)
+                latch.countDown()
+            }
+
+            override fun onServiceDisconnected(name: ComponentName?) {
+                connectedService.set(null)
+                latch.countDown()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                bindingFailed.set(true)
+                connectedService.set(null)
+                latch.countDown()
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                bindingFailed.set(true)
+                connectedService.set(null)
+                latch.countDown()
+            }
+        }
+
+        val bindAccepted = try {
+            Dhizuku.bindUserService(args, connection)
+        } catch (t: Throwable) {
+            throw IllegalStateException(
+                "Could not bind Dhizuku UserService: ${t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName}",
+                t
+            )
+        }
+        if (!bindAccepted) {
+            throw IllegalStateException("Could not bind Dhizuku UserService")
+        }
+        try {
+            val signaled = latch.await(BIND_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            val service = connectedService.get()
+            if (!signaled || bindingFailed.get() || service == null) {
+                val reason = if (!signaled) {
+                    "Could not bind Dhizuku UserService (timed out after ${BIND_TIMEOUT_MS}ms)"
+                } else {
+                    "Could not bind Dhizuku UserService"
+                }
+                throw IllegalStateException(reason)
+            }
+            return block(service)
+        } finally {
+            runCatching { Dhizuku.unbindUserService(connection) }
+        }
+    }
+
+    private fun isDhizukuInstalled(context: Context): Boolean = runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.packageManager.getPackageInfo(
+                DHIZUKU_PACKAGE,
+                PackageManager.PackageInfoFlags.of(0L)
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(DHIZUKU_PACKAGE, 0)
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun queryDhizukuState(context: Context): Pair<Boolean, Boolean> {
+        val ctx = context.applicationContext
+        if (!isDhizukuInstalled(ctx)) return false to false
+        val initialized = runCatching { Dhizuku.init(ctx) }.getOrDefault(false)
+        if (!initialized) return false to false
+        val granted = runCatching { Dhizuku.isPermissionGranted() }.getOrDefault(false)
+        return true to granted
     }
 
     private fun refreshStatusBlocking(
@@ -1010,12 +1725,18 @@ object InstallerEngine {
             readSavedMode(context)
         }
         val (shizukuRunning, shizukuGranted) = queryShizukuState()
+        val (dhizukuRunning, dhizukuGranted) = queryDhizukuState(context)
 
         val currentRoot = _status.value.rootGranted
         val alreadyChecked = _status.value.rootChecked
-        val rootGranted = if (!alreadyChecked || forceRootRecheck) {
+        val cachedShellAlive = runCatching {
+            val cached = Shell.getCachedShell()
+            cached != null && cached.isAlive && cached.isRoot
+        }.getOrDefault(false)
+        val needsRootProbe = !alreadyChecked || forceRootRecheck || (currentRoot && !cachedShellAlive)
+        val rootGranted = if (needsRootProbe) {
             _status.update { it.copy(checkingRoot = true) }
-            probeRootAccess(forceRecheck = forceRootRecheck)
+            probeRootAccess(forceRecheck = forceRootRecheck || (currentRoot && !cachedShellAlive))
         } else {
             currentRoot
         }
@@ -1026,23 +1747,31 @@ object InstallerEngine {
             rootChecked = true,
             shizukuRunning = shizukuRunning,
             shizukuGranted = shizukuGranted,
+            dhizukuRunning = dhizukuRunning,
+            dhizukuGranted = dhizukuGranted,
             checkingRoot = false
         )
         _status.value = updated
         return updated
     }
 
+    private fun invalidateDeadRootShell() {
+        runCatching { Shell.getCachedShell()?.close() }
+        _status.update { it.copy(rootGranted = false, rootChecked = false) }
+    }
+
     private fun probeRootAccess(forceRecheck: Boolean): Boolean = synchronized(rootProbeLock) {
         ensureShellConfigured()
         return@synchronized runCatching {
-            if (Shell.isAppGrantedRoot() == true) return@runCatching true
-            if (forceRecheck) {
-                val cached = Shell.getCachedShell()
-                if (cached != null && !cached.isRoot) {
-                    runCatching { cached.close() }
-                }
+            val cached = Shell.getCachedShell()
+            if (cached != null && cached.isAlive && cached.isRoot && !forceRecheck) {
+                return@runCatching true
             }
-            Shell.getShell().isRoot
+            if (cached != null && (!cached.isAlive || !cached.isRoot || forceRecheck)) {
+                runCatching { cached.close() }
+            }
+            val shell = Shell.getShell()
+            shell.isAlive && shell.isRoot
         }.getOrDefault(false)
     }
 

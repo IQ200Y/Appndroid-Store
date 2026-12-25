@@ -1,5 +1,10 @@
 package com.ios27.appstore.ui.screens
 
+import com.ios27.appstore.data.download.DownloadEtaFormatter
+import com.ios27.appstore.data.download.DownloadEtaRegistry
+import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.installer.root.InstallManager
+import com.ios27.appstore.installer.root.InstallPhase
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -10,6 +15,7 @@ import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -31,21 +37,26 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -103,9 +114,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -126,6 +139,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -155,18 +169,22 @@ import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import coil.size.Precision
 import coil.size.Scale
+import coil.size.Size
 import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.cleanDisplayName
 import com.ios27.appstore.data.model.formatAppRowSubtitle
 import com.ios27.appstore.data.model.rawPlayImageUrl
 import com.ios27.appstore.data.network.NetworkMonitor
+import com.ios27.appstore.data.remote.ExternalStoreLinkResolver
+import com.ios27.appstore.data.repository.AppDetailRepository
 import com.ios27.appstore.data.repository.AppRepository
 import com.ios27.appstore.data.repository.TranslationRepository
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.AppVisibilityManager
 import com.ios27.appstore.data.settings.CategoryLocalizer
 import com.ios27.appstore.data.settings.DownloadSourceId
+import com.ios27.appstore.data.settings.ExternalStoreTarget
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
 import com.ios27.appstore.data.settings.LocalBatterySaverState
 import com.ios27.appstore.data.settings.MirrorProbeResult
@@ -180,7 +198,6 @@ import com.ios27.appstore.ui.components.rememberAppHasPendingUpdate
 import com.ios27.appstore.ui.components.rememberAppOriginWarning
 import com.ios27.appstore.ui.components.IosLiquidGlassCircleButton
 import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenu
-import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenuHost
 import com.ios27.appstore.ui.components.IosMorphMenuAnchor
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
 import com.ios27.appstore.ui.components.IosShimmerBox
@@ -219,8 +236,10 @@ import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.Shadow
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -315,6 +334,20 @@ fun AppDetailScreen(
     val preferredTranslateLangCode by viewModel.preferredTranslateLangCode.collectAsState()
     val favoriteTranslateLangCodes by viewModel.favoriteTranslateLangCodes.collectAsState()
     val showGoToPlayButton by viewModel.showGoToPlayButton.collectAsState()
+    val externalStoreTarget by viewModel.externalStoreTarget.collectAsState()
+    val isAuroraInstalled by produceState(
+        initialValue = true,
+        context,
+        externalStoreTarget
+    ) {
+        value = if (externalStoreTarget == ExternalStoreTarget.AURORA_STORE) {
+            withContext(Dispatchers.IO) {
+                ExternalStoreLinkResolver.findInstalledAuroraPackage(context) != null
+            }
+        } else {
+            true
+        }
+    }
     val showAppMirrorSelector by viewModel.showAppMirrorSelector.collectAsState()
     val showVersionsButton by viewModel.showVersionsButton.collectAsState()
     val selectedMirrorOverride by viewModel.selectedMirrorOverride.collectAsState()
@@ -333,23 +366,18 @@ fun AppDetailScreen(
     val layout = LocalAppWindowLayout.current
     val tabletChromeState = LocalTabletChromeState.current
     val glassConfig = LocalLiquidGlassConfig.current
-    val listState = rememberLazyListState()
+    val listState = key(packageName) { rememberLazyListState() }
     val detailBackdrop = rememberLayerBackdrop()
     val detailHaze = rememberHazeState()
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val heroThresholdPx = with(density) { 96.dp.toPx() }
-    val showStickyMiniHeader by remember(listState, heroThresholdPx) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > heroThresholdPx
-        }
-    }
-
+    val heroThresholdPx = with(density) { (statusBarTop + 56.dp).toPx() }
     var lightboxInitialIndex by remember { mutableStateOf<Int?>(null) }
     var showAllReviews by remember { mutableStateOf(false) }
     var showPrivacyModal by remember { mutableStateOf(false) }
     var showMirrorPicker by remember(packageName) { mutableStateOf(false) }
+    var showVersionsPopup by remember(packageName) { mutableStateOf(false) }
     var inlineVideoEmbedFailed by remember(packageName) { mutableStateOf(false) }
     val disableVideoAutoplayForSession = LocalBatterySaverState.current.shouldDisableVideoAutoplay
     val videoSession = uiState.promoVideo?.let { promo ->
@@ -360,69 +388,180 @@ fun AppDetailScreen(
     }
 
     val isLightboxOpen = lightboxInitialIndex != null
+    val isFullScreenDetailOverlayOpen = showAllReviews || isLightboxOpen
+
+    val showAppPageBanners by viewModel.showAppPageBanners.collectAsState()
+    val configuration = LocalConfiguration.current
+    val isCompactPhoneLandscape = !layout.isTablet &&
+        configuration.screenWidthDp > configuration.screenHeightDp &&
+        configuration.screenHeightDp < 500
+    val heroBannerUrl = remember(showAppPageBanners, isCompactPhoneLandscape, uiState.heroBannerUrl, packageName) {
+        if (!showAppPageBanners || isCompactPhoneLandscape) {
+            null
+        } else {
+            uiState.heroBannerUrl?.trim()?.takeIf { it.isNotBlank() }
+                ?: AppDetailRepository.peekCachedHeroBannerUrl(packageName)
+        }
+    }
+    val hadBannerUrlOnEntry = remember(packageName, showAppPageBanners, isCompactPhoneLandscape) {
+        !heroBannerUrl.isNullOrBlank()
+    }
+    var bannerValidated by remember(heroBannerUrl) { mutableStateOf(false) }
+    var bannerRejected by remember(heroBannerUrl) { mutableStateOf(false) }
+    var bannerDecodedAspect by remember(heroBannerUrl) { androidx.compose.runtime.mutableFloatStateOf(2.048f) }
+    var allowColdBannerReveal by remember(packageName) { mutableStateOf(false) }
+    val bannerPainter = if (heroBannerUrl != null && !bannerRejected) {
+        rememberAsyncImagePainter(
+            model = remember(heroBannerUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(heroBannerUrl)
+                    .size(1440, 810)
+                    .scale(coil.size.Scale.FIT)
+                    .precision(coil.size.Precision.INEXACT)
+                    .crossfade(220)
+                    .build()
+            }
+        )
+    } else {
+        null
+    }
+    val bannerPainterState = bannerPainter?.state
+    LaunchedEffect(heroBannerUrl, bannerPainterState) {
+        when (bannerPainterState) {
+            is AsyncImagePainter.State.Success -> {
+                val d = bannerPainterState.result.drawable
+                val w = d.intrinsicWidth
+                val h = d.intrinsicHeight
+                if (w >= 600 && h > 0 && w.toFloat() > h.toFloat() * 1.3f) {
+                    bannerDecodedAspect = (w.toFloat() / h.toFloat()).coerceIn(1.35f, 2.4f)
+                    bannerValidated = true
+                    if (!hadBannerUrlOnEntry &&
+                        listState.firstVisibleItemIndex == 0 &&
+                        listState.firstVisibleItemScrollOffset < 40
+                    ) {
+                        allowColdBannerReveal = true
+                    }
+                } else {
+                    bannerRejected = true
+                }
+            }
+            is AsyncImagePainter.State.Error -> {
+                bannerRejected = true
+            }
+            else -> Unit
+        }
+    }
+    // Instant slot reservation when bannerUrl is already known on entry (zero layout jump);
+    // graceful AnimatedVisibility reveal when cold-discovered while still at the top of the page.
+    val showHeroBanner = heroBannerUrl != null &&
+        !bannerRejected &&
+        !uiState.isNotFound &&
+        (hadBannerUrlOnEntry || (bannerValidated && allowColdBannerReveal))
+    val isEdgeToEdgeBanner = showHeroBanner && !layout.isTablet
+    val showStickyMiniHeader by remember(listState, heroThresholdPx, packageName) {
+        derivedStateOf {
+            val layoutInfo = listState.layoutInfo
+            val visibleItems = layoutInfo.visibleItemsInfo
+            if (visibleItems.isEmpty() || layoutInfo.totalItemsCount == 0) {
+                false
+            } else if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                false
+            } else {
+                val headerItem = visibleItems.firstOrNull { it.key == "detail-hero" }
+                when {
+                    listState.firstVisibleItemIndex > 1 -> true
+                    headerItem != null -> (headerItem.offset + headerItem.size) <= heroThresholdPx
+                    else -> false
+                }
+            }
+        }
+    }
 
     LaunchedEffect(
         tabletChromeState,
         layout.isTablet,
+        layout.isDualTabPane,
         packageName,
         uiState.appInfo,
         uiState.title,
         uiState.iconUrl,
         selectedMirrorOverride,
         showStickyMiniHeader,
-        showAllReviews,
-        isLightboxOpen,
-        showPrivacyModal
+        isFullScreenDetailOverlayOpen,
+        showAllReviews
     ) {
-        if (tabletChromeState == null) return@LaunchedEffect
+        if (tabletChromeState == null || layout.isDualTabPane) return@LaunchedEffect
+        tabletChromeState.detailPackageName = packageName
+        tabletChromeState.detailIsOverlayActive = isFullScreenDetailOverlayOpen
+        tabletChromeState.onDetailShare = {
+            shareAppListing(
+                context = context,
+                packageName = packageName,
+                appTitle = uiState.title.ifBlank { uiState.appInfo.name }
+            )
+        }
+        tabletChromeState.onDetailBackOverride = if (showAllReviews) {
+            { showAllReviews = false }
+        } else {
+            null
+        }
         if (layout.isTablet) {
-            tabletChromeState.detailPackageName = packageName
             tabletChromeState.detailAppInfo = uiState.appInfo
             tabletChromeState.detailTitle = uiState.title.ifBlank { uiState.appInfo.name }
             tabletChromeState.detailIconUrl = uiState.iconUrl ?: uiState.appInfo.iconUrl
             tabletChromeState.detailForcedMirror = selectedMirrorOverride
             tabletChromeState.detailHeaderScrolledOut = showStickyMiniHeader
-            tabletChromeState.detailIsOverlayActive = showAllReviews || isLightboxOpen || showPrivacyModal
-            tabletChromeState.onDetailShare = {
-                shareAppListing(
-                    context = context,
-                    packageName = packageName,
-                    appTitle = uiState.title.ifBlank { uiState.appInfo.name }
-                )
-            }
             tabletChromeState.onDetailScrollToTop = {
                 scope.launch { listState.animateScrollToItem(0) }
             }
-            tabletChromeState.onDetailBackOverride = if (showAllReviews) {
-                { showAllReviews = false }
-            } else {
-                null
-            }
-        } else {
-            tabletChromeState.clearDetailBinding(packageName)
         }
     }
-    DisposableEffect(tabletChromeState, packageName) {
+    DisposableEffect(tabletChromeState, packageName, layout.isDualTabPane) {
         onDispose {
-            tabletChromeState?.clearDetailBinding(packageName)
+            if (!layout.isDualTabPane) {
+                tabletChromeState?.clearDetailBinding(packageName)
+            }
         }
     }
 
     val hasWhatsNew = uiState.whatsNewChangelog.isNotBlank()
     val hasEditorsNote = !uiState.editorialNote.isNullOrBlank()
-    val requiredMinApi = remember(uiState.minAndroidVersion, uiState.compatibilityExpanded) {
-        com.ios27.appstore.installer.root.ApkCompatibilityValidator.parseMinAndroidApiFromText(
-            uiState.minAndroidVersion.ifBlank { uiState.compatibilityExpanded }
-        )
+    val hasRealStatsStrip = (uiState.rating > 0f && uiState.ratingCount > 0L) ||
+        uiState.ageRating.isNotBlank() ||
+        uiState.chartRank in 1..100 ||
+        uiState.downloadsFormatted.isNotBlank() ||
+        uiState.developerName.isNotBlank() ||
+        uiState.primaryLanguageCode.isNotBlank() ||
+        uiState.sizeBytes > 0L
+    val showRatingsSection = uiState.isGooglePlaySource ||
+        uiState.reviews.isNotEmpty() ||
+        uiState.ratingCount > 0L ||
+        !uiState.developerWebsiteUrl.isNullOrBlank() ||
+        !uiState.developerEmail.isNullOrBlank()
+    val hasRealPrivacy = uiState.privacySections.isNotEmpty() || !uiState.privacyPolicyUrl.isNullOrBlank()
+    val requiredMinApi = remember(uiState.minSdkVersion, uiState.minAndroidVersion) {
+        uiState.minSdkVersion?.takeIf { it > 0 }
+            ?: if (uiState.minAndroidVersion.isNotBlank()) {
+                com.ios27.appstore.installer.root.ApkCompatibilityValidator.parseMinAndroidApiFromText(
+                    "Android ${uiState.minAndroidVersion}"
+                )
+            } else {
+                null
+            }
     }
-    val isIncompatibleAndroid = requiredMinApi != null && requiredMinApi > Build.VERSION.SDK_INT
-    val ratingsItemIndex = 2 +
+    val isIncompatibleAndroid = uiState.compatibilityState == AppCompatibilityState.INCOMPATIBLE ||
+        (requiredMinApi != null && requiredMinApi > Build.VERSION.SDK_INT)
+    val ratingsItemIndex = 1 +
+        1 +
+        (if (hasRealStatsStrip) 1 else 0) +
         (if (isIncompatibleAndroid) 1 else 0) +
         (if (hasWhatsNew) 1 else 0) +
         (if (showPreviewSection) 1 else 0) +
         1 +
         (if (hasEditorsNote) 1 else 0)
-    val infoItemIndex = ratingsItemIndex + 2
+    val infoItemIndex = ratingsItemIndex +
+        (if (showRatingsSection) 1 else 0) +
+        (if (hasRealPrivacy) 1 else 0)
 
     val isPreviewSectionVisible by remember(listState, isLightboxOpen, showAllReviews) {
         derivedStateOf {
@@ -437,9 +576,31 @@ fun AppDetailScreen(
     }
 
     val detailContent: @Composable () -> Unit = {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier.fillMaxSize()
         ) {
+        val contentPaneWidth = maxWidth
+        val contentPaneHeight = maxHeight
+        val isBottomNavVisible = !layout.useTopFloatingNavBar && !layout.useSideFloatingNavBar
+        val detailBottomPad = if (isBottomNavVisible) {
+            navBarBottom + 104.dp
+        } else {
+            navBarBottom + 24.dp
+        }
+        val standardTopPad = statusBarTop + if (layout.isTablet) layout.pushedScreenTopClearance + 12.dp else 60.dp
+
+        // Trigger offscreen pre-validation of the candidate banner without reserving empty space
+        // until intrinsic dimensions pass the landscape & resolution gate (width >= 600, w > h * 1.3f).
+        if (bannerPainter != null && !showHeroBanner && !bannerRejected) {
+            Image(
+                painter = bannerPainter,
+                contentDescription = null,
+                modifier = Modifier
+                    .size(1.dp)
+                    .graphicsLayer { alpha = 0f }
+            )
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -462,8 +623,8 @@ fun AppDetailScreen(
             if (!isOnline) {
                 OfflineStateView(
                     onRetry = { viewModel.refresh(clearStaleContent = true) },
-                    topClearance = statusBarTop + if (layout.isTablet) layout.pushedScreenTopClearance + 12.dp else 60.dp,
-                    bottomClearance = navBarBottom + 32.dp,
+                    topClearance = standardTopPad,
+                    bottomClearance = detailBottomPad,
                     modifier = Modifier.background(palette.background)
                 )
             } else {
@@ -482,7 +643,7 @@ fun AppDetailScreen(
                         if (!layout.isTablet &&
                             !showAllReviews &&
                             !isLightboxOpen &&
-                            (glassConfig.needsButtonsLiveBackdrop || glassConfig.needsPopupsLiveBackdrop)
+                            glassConfig.needsButtonsLiveBackdrop
                         ) {
                             Modifier.layerBackdrop(detailBackdrop)
                         } else {
@@ -491,15 +652,18 @@ fun AppDetailScreen(
                     )
                     .background(palette.background),
                 contentPadding = PaddingValues(
-                    top = statusBarTop + if (layout.isTablet) layout.pushedScreenTopClearance + 12.dp else 60.dp,
-                    bottom = navBarBottom + if (layout.isTablet) 104.dp else 110.dp
+                    top = 0.dp,
+                    bottom = detailBottomPad
                 )
             ) {
                 when {
                     uiState.isInitialLoading && uiState.title.isBlank() -> {
                         item(key = "detail-skeleton", contentType = "detail-skeleton") {
                             TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
-                                DetailLoadingSkeleton(palette = palette)
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Spacer(modifier = Modifier.height(standardTopPad))
+                                    DetailLoadingSkeleton(palette = palette)
+                                }
                             }
                         }
                     }
@@ -507,17 +671,67 @@ fun AppDetailScreen(
                     uiState.isNotFound -> {
                         item(key = "detail-not-found", contentType = "detail-not-found") {
                             TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
-                                DetailNotFoundState(
-                                    packageName = packageName,
-                                    palette = palette,
-                                    onRetry = { viewModel.refresh() },
-                                    onOpenPlay = { openPlayListing(context, packageName) }
-                                )
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Spacer(modifier = Modifier.height(standardTopPad))
+                                    DetailNotFoundState(
+                                        packageName = packageName,
+                                        palette = palette,
+                                        onRetry = { viewModel.refresh() },
+                                        onOpenPlay = { openPlayListing(context, packageName) }
+                                    )
+                                }
                             }
                         }
                     }
 
                     else -> {
+                        // 1b. Permanent non-zero index-0 anchor slot — prevents Compose scroll-anchor
+                        // jump when heroBannerUrl resolves asynchronously while sitting at y = 0.
+                        item(key = "detail-hero-top-slot", contentType = "detail-hero-top-slot") {
+                            when {
+                                showHeroBanner && bannerPainter != null && !layout.isTablet -> {
+                                    DetailHeroBanner(
+                                        painter = bannerPainter,
+                                        isDecodedValid = bannerValidated,
+                                        decodedAspect = bannerDecodedAspect,
+                                        contentDescription = uiState.title.ifBlank { uiState.appInfo.name },
+                                        contentWidth = contentPaneWidth,
+                                        maxViewportHeight = contentPaneHeight,
+                                        statusBarTop = statusBarTop,
+                                        isTablet = false,
+                                        tabletMaxContentWidth = layout.detailMaxContentWidth,
+                                        listState = listState,
+                                        palette = palette
+                                    )
+                                }
+                                showHeroBanner && bannerPainter != null && layout.isTablet -> {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Spacer(modifier = Modifier.height(standardTopPad))
+                                        DetailHeroBanner(
+                                            painter = bannerPainter,
+                                            isDecodedValid = bannerValidated,
+                                            decodedAspect = bannerDecodedAspect,
+                                            contentDescription = uiState.title.ifBlank { uiState.appInfo.name },
+                                            contentWidth = contentPaneWidth,
+                                            maxViewportHeight = contentPaneHeight,
+                                            statusBarTop = statusBarTop,
+                                            isTablet = true,
+                                            tabletMaxContentWidth = layout.detailMaxContentWidth,
+                                            listState = listState,
+                                            palette = palette
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    Spacer(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(standardTopPad)
+                                    )
+                                }
+                            }
+                        }
+
                         // 2. Hero Header
                         item(key = "detail-hero", contentType = "detail-hero") {
                             TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
@@ -527,6 +741,8 @@ fun AppDetailScreen(
                                     selectedMirrorOverride = selectedMirrorOverride,
                                     showAppMirrorSelector = showAppMirrorSelector,
                                     showGoToPlayButton = showGoToPlayButton,
+                                    externalStoreTarget = externalStoreTarget,
+                                    isAuroraInstalled = isAuroraInstalled,
                                     showVersionsButton = showVersionsButton,
                                     showMirrorPicker = showMirrorPicker,
                                     mirrorProbes = mirrorProbes,
@@ -536,10 +752,18 @@ fun AppDetailScreen(
                                         viewModel.probeMirrors()
                                     },
                                     onSelectMirror = viewModel::selectMirror,
-                                    onRefreshMirrorProbes = viewModel::probeMirrors,
+                                    onRefreshMirrorProbes = { viewModel.probeMirrors(forceRefresh = true) },
                                     onDismissMirrorPicker = { showMirrorPicker = false },
                                     onOpenPlayStore = {
-                                        openPlayListing(context, packageName)
+                                        scope.launch {
+                                            ExternalStoreLinkResolver.resolveAndLaunch(
+                                                context = context,
+                                                target = externalStoreTarget,
+                                                packageName = packageName,
+                                                appName = uiState.title.ifBlank { uiState.appInfo.name },
+                                                cachedApkUrl = uiState.appInfo.apkUrl
+                                            )
+                                        }
                                     },
                                     onShare = {
                                         shareAppListing(
@@ -561,7 +785,10 @@ fun AppDetailScreen(
                                             uiState.appInfo,
                                             forcedSource = selectedMirrorOverride
                                         )
-                                    }
+                                    },
+                                    hasHeroBannerAbove = isEdgeToEdgeBanner,
+                                    showVersionsPopup = showVersionsPopup,
+                                    onVersionsPopupChanged = { showVersionsPopup = it }
                                 )
                             }
                         }
@@ -623,21 +850,25 @@ fun AppDetailScreen(
                             }
                         }
 
-                        // 3. Horizontal Scrollable Metadata Stats Strip
-                        item(key = "detail-stats", contentType = "detail-stats") {
-                            TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
-                                DetailMetadataStatsStrip(
-                                    uiState = uiState,
-                                    palette = palette,
-                                    onRatingsClick = {
-                                        scope.launch { listState.animateScrollToItem(ratingsItemIndex) }
-                                    },
-                                    onSizeClick = {
-                                        scope.launch { listState.animateScrollToItem(infoItemIndex) }
-                                    },
-                                    onOpenDeveloper = onOpenDeveloper,
-                                    onOpenShelf = onOpenShelf
-                                )
+                        // 3. Horizontal Scrollable Metadata Stats Strip (only when real stats exist)
+                        if (hasRealStatsStrip) {
+                            item(key = "detail-stats", contentType = "detail-stats") {
+                                TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
+                                    DetailMetadataStatsStrip(
+                                        uiState = uiState,
+                                        palette = palette,
+                                        onRatingsClick = {
+                                            if (showRatingsSection) {
+                                                scope.launch { listState.animateScrollToItem(ratingsItemIndex) }
+                                            }
+                                        },
+                                        onSizeClick = {
+                                            scope.launch { listState.animateScrollToItem(infoItemIndex) }
+                                        },
+                                        onOpenDeveloper = onOpenDeveloper,
+                                        onOpenShelf = onOpenShelf
+                                    )
+                                }
                             }
                         }
 
@@ -672,7 +903,6 @@ fun AppDetailScreen(
                                         videoSession = videoSession,
                                         screenshots = visibleScreenshots,
                                         screenshotsLoaded = uiState.screenshotsLoaded,
-                                        compatibilityText = uiState.compatibilityExpanded.ifBlank { uiState.minAndroidVersion },
                                         fallbackThumbnailUrl = uiState.videoThumbnailUrl,
                                         isPreviewVisible = isPreviewSectionVisible,
                                         isLightboxOpen = isLightboxOpen,
@@ -728,61 +958,57 @@ fun AppDetailScreen(
                         }
 
                         // 8. Ratings & Reviews
-                        item(key = "detail-ratings", contentType = "detail-ratings") {
-                            TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
-                                DetailRatingsAndReviewsSection(
-                                    uiState = uiState,
-                                    reviewTranslations = reviewTranslations,
-                                    preferredLangCode = preferredTranslateLangCode,
-                                    favoriteLangCodes = favoriteTranslateLangCodes,
-                                    palette = palette,
-                                    onOpenAllReviews = { showAllReviews = true },
-                                    onSetUserRating = { stars -> viewModel.setUserRating(stars) },
-                                    onWriteReview = { openPlayListing(context, packageName) },
-                                    onTranslateReview = viewModel::toggleReviewTranslation,
-                                    onSelectLanguage = { review, code ->
-                                        viewModel.selectPreferredTranslateLanguage(
-                                            code = code,
-                                            translateReviewNow = review
-                                        )
-                                    },
-                                    onToggleFavoriteLanguage = viewModel::toggleFavoriteTranslateLanguage,
-                                    onAppSupport = {
-                                        openAppSupport(
-                                            context = context,
-                                            packageName = packageName,
-                                            websiteUrl = uiState.developerWebsiteUrl,
-                                            email = uiState.developerEmail
-                                        )
-                                    }
-                                )
+                        if (showRatingsSection) {
+                            item(key = "detail-ratings", contentType = "detail-ratings") {
+                                TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
+                                    DetailRatingsAndReviewsSection(
+                                        uiState = uiState,
+                                        reviewTranslations = reviewTranslations,
+                                        preferredLangCode = preferredTranslateLangCode,
+                                        favoriteLangCodes = favoriteTranslateLangCodes,
+                                        palette = palette,
+                                        onOpenAllReviews = { showAllReviews = true },
+                                        onSetUserRating = { stars -> viewModel.setUserRating(stars) },
+                                        onWriteReview = { openPlayListing(context, packageName) },
+                                        onTranslateReview = viewModel::toggleReviewTranslation,
+                                        onSelectLanguage = { review, code ->
+                                            viewModel.selectPreferredTranslateLanguage(
+                                                code = code,
+                                                translateReviewNow = review
+                                            )
+                                        },
+                                        onToggleFavoriteLanguage = viewModel::toggleFavoriteTranslateLanguage,
+                                        onAppSupport = {
+                                            openAppSupport(
+                                                context = context,
+                                                packageName = packageName,
+                                                websiteUrl = uiState.developerWebsiteUrl,
+                                                email = uiState.developerEmail
+                                            )
+                                        }
+                                    )
+                                }
                             }
                         }
 
-                        // 9. App Privacy & Accessibility
-                        item(key = "detail-privacy", contentType = "detail-privacy") {
-                            TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
-                                DetailPrivacyAndAccessibilitySection(
-                                    uiState = uiState,
-                                    palette = palette,
-                                    onOpenPrivacyModal = { showPrivacyModal = true },
-                                    onOpenPrivacyPolicy = {
-                                        val policyUrl = uiState.privacyPolicyUrl
-                                        if (!policyUrl.isNullOrBlank()) {
-                                            openExternalUrl(context, policyUrl)
-                                        } else {
-                                            showPrivacyModal = true
+                        // 9. App Privacy (ONLY when real Data Safety entries or real Privacy Policy URL exist)
+                        if (hasRealPrivacy) {
+                            item(key = "detail-privacy", contentType = "detail-privacy") {
+                                TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
+                                    DetailPrivacyAndAccessibilitySection(
+                                        uiState = uiState,
+                                        palette = palette,
+                                        onOpenPrivacyModal = { showPrivacyModal = true },
+                                        onOpenPrivacyPolicy = {
+                                            val policyUrl = uiState.privacyPolicyUrl
+                                            if (!policyUrl.isNullOrBlank()) {
+                                                openExternalUrl(context, policyUrl)
+                                            } else {
+                                                showPrivacyModal = true
+                                            }
                                         }
-                                    },
-                                    onOpenAccessibilityLearnMore = {
-                                        val site = uiState.developerWebsiteUrl
-                                        if (!site.isNullOrBlank()) {
-                                            openExternalUrl(context, site)
-                                        } else {
-                                            openPlayListing(context, packageName)
-                                        }
-                                    }
-                                )
+                                    )
+                                }
                             }
                         }
 
@@ -835,7 +1061,6 @@ fun AppDetailScreen(
                                 TabletCenteredContainer(maxWidth = layout.detailMaxContentWidth) {
                                     val seeAllFeedKey = uiState.youMightAlsoLikeFeedKey
                                         ?.takeIf { it.isNotBlank() }
-                                        ?: uiState.categoryFeedKey?.takeIf { it.isNotBlank() }
                                     DetailRelatedAppsShelf(
                                         title = stringResource(R.string.detail_you_might_also_like),
                                         apps = visibleYouMightAlsoLike,
@@ -855,30 +1080,66 @@ fun AppDetailScreen(
             }
             }
 
-            if (!showAllReviews) {
+            val blurExtraHeight = if (layout.isTablet) 78.dp else 44.dp
+            val blurBandHeightPx = with(density) { (statusBarTop + blurExtraHeight).toPx() }
+            val computeBlurProgress: () -> Float = {
+                if (!isEdgeToEdgeBanner) {
+                    1f
+                } else if (listState.firstVisibleItemIndex >= 1) {
+                    1f
+                } else {
+                    val bannerItem = listState.layoutInfo.visibleItemsInfo
+                        .firstOrNull { it.key == "detail-hero-top-slot" }
+                    if (bannerItem == null) {
+                        0f
+                    } else {
+                        val bannerBottomPx = (bannerItem.offset + bannerItem.size).toFloat()
+                        ((blurBandHeightPx - bannerBottomPx) / blurBandHeightPx.coerceAtLeast(1f))
+                            .coerceIn(0f, 1f)
+                    }
+                }
+            }
+            val showProgressiveBlur by remember(listState, isEdgeToEdgeBanner, blurBandHeightPx) {
+                derivedStateOf { !isEdgeToEdgeBanner || computeBlurProgress() > 0.005f }
+            }
+            if (!showAllReviews && showProgressiveBlur) {
                 // Progressive status-bar Haze blur directly behind the sticky floating top bar
                 IosProgressiveStatusBarBlur(
                     hazeState = detailHaze,
-                    extraHeightBelowStatusBar = if (layout.isTablet) 78.dp else 44.dp,
-                    modifier = Modifier.align(Alignment.TopCenter)
+                    extraHeightBelowStatusBar = blurExtraHeight,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer {
+                            alpha = if (!isEdgeToEdgeBanner) 1f else computeBlurProgress()
+                        }
                 )
             }
 
             // 1. Sticky Floating Top Bar (phone only — tablet uses top floating Liquid Glass bar)
             if (!layout.isTablet) {
-                StickyDetailTopBar(
-                    uiState = uiState,
-                    showStickyMiniHeader = showStickyMiniHeader,
-                    forcedMirror = selectedMirrorOverride,
-                    backdrop = detailBackdrop,
-                    isBackdropActive = !showAllReviews && !isLightboxOpen,
-                    palette = palette,
-                    onBack = onBack,
-                    onScrollToTop = {
-                        scope.launch { listState.animateScrollToItem(0) }
-                    },
-                    modifier = Modifier.align(Alignment.TopCenter)
-                )
+                key(packageName) {
+                    StickyDetailTopBar(
+                        uiState = uiState,
+                        showStickyMiniHeader = showStickyMiniHeader,
+                        forcedMirror = selectedMirrorOverride,
+                        backdrop = detailBackdrop,
+                        isBackdropActive = !showAllReviews && !isLightboxOpen,
+                        palette = palette,
+                        contentWidth = contentPaneWidth,
+                        onBack = onBack,
+                        onShare = {
+                            shareAppListing(
+                                context = context,
+                                packageName = packageName,
+                                appTitle = uiState.title.ifBlank { uiState.appInfo.name }
+                            )
+                        },
+                        onScrollToTop = {
+                            scope.launch { listState.animateScrollToItem(0) }
+                        },
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                }
             }
         }
 
@@ -943,29 +1204,120 @@ fun AppDetailScreen(
         }
     }
 
-    if (layout.isTablet) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.background)
-        ) {
-            detailContent()
-        }
-    } else {
-        IosLiquidGlassMorphMenuHost(
-            backdrop = detailBackdrop,
-            modifier = Modifier
-                .fillMaxSize()
-                .background(palette.background)
-        ) {
-            detailContent()
-        }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+    ) {
+        detailContent()
     }
 }
 
 /* ========================================================================== *
  * 1. Sticky Floating Top Bar
  * ========================================================================== */
+
+@Composable
+private fun DetailHeroBanner(
+    painter: AsyncImagePainter,
+    isDecodedValid: Boolean,
+    decodedAspect: Float = 2.048f,
+    contentDescription: String,
+    contentWidth: Dp,
+    maxViewportHeight: Dp,
+    statusBarTop: Dp,
+    isTablet: Boolean,
+    tabletMaxContentWidth: Dp,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    palette: DetailPalette
+) {
+    if (isTablet) {
+        val hPad = detailHorizontalPadding()
+        val resolvedAspect = decodedAspect.coerceIn(1.9f, 2.25f)
+        val cardShape = RoundedCornerShape(22.dp)
+        TabletCenteredContainer(maxWidth = tabletMaxContentWidth) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = hPad, end = hPad, top = 6.dp, bottom = 12.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val cardWidth = maxWidth.coerceAtMost(720.dp)
+                val cardHeight = (cardWidth / resolvedAspect).coerceAtMost(310.dp)
+                Box(
+                    modifier = Modifier
+                        .width(cardWidth)
+                        .height(cardHeight)
+                        .clip(cardShape)
+                        .background(if (isDecodedValid) palette.background else palette.secondarySurface)
+                        .border(0.5.dp, palette.hairline, cardShape)
+                ) {
+                    Image(
+                        painter = painter,
+                        contentDescription = contentDescription,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val naturalHeight = contentWidth / decodedAspect
+    val rawHeight = naturalHeight.coerceIn(statusBarTop + 135.dp, statusBarTop + 195.dp)
+    val viewportCap = maxViewportHeight * 0.40f
+    val bannerHeight = minOf(rawHeight, viewportCap).coerceAtLeast(statusBarTop + 120.dp)
+
+    val statusScrimBrush = remember {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0f to Color.Black.copy(alpha = 0.34f),
+                1f to Color.Transparent
+            )
+        )
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(bannerHeight)
+            .clip(RoundedCornerShape(0.dp))
+            .background(if (isDecodedValid) palette.background else palette.secondarySurface)
+    ) {
+        // 120Hz GPU-only parallax inside graphicsLayer (zero per-frame recomposition).
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val scrollOffset = if (listState.firstVisibleItemIndex == 0) {
+                        listState.firstVisibleItemScrollOffset.toFloat()
+                    } else {
+                        0f
+                    }
+                    translationY = scrollOffset * 0.35f
+                }
+        ) {
+            Image(
+                painter = painter,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                alignment = Alignment.Center,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Top status-bar legibility scrim ONLY across statusBarTop + 28.dp.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(statusBarTop + 28.dp)
+                .background(statusScrimBrush)
+        )
+    }
+}
 
 @Composable
 private fun StickyDetailTopBar(
@@ -975,7 +1327,9 @@ private fun StickyDetailTopBar(
     backdrop: Backdrop,
     isBackdropActive: Boolean,
     palette: DetailPalette,
+    contentWidth: Dp,
     onBack: () -> Unit,
+    onShare: () -> Unit,
     onScrollToTop: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -989,64 +1343,126 @@ private fun StickyDetailTopBar(
         animationSpec = spring(dampingRatio = 0.84f, stiffness = 500f),
         label = "detailMiniScale"
     )
+    val shareAlpha = (1f - miniAlpha).coerceIn(0f, 1f)
+    val horizontalPad = if (contentWidth >= 600.dp) 24.dp else 16.dp
+    val glassCircleSurfaceColor = if (palette.isDark) {
+        Color(0xFF1C1C1E).copy(alpha = 0.34f)
+    } else {
+        Color.White.copy(alpha = 0.28f)
+    }
+
+    val layout = LocalAppWindowLayout.current
+    val useSideNavBar = layout.useSideFloatingNavBar
+    val hideTopChromeForSideBar = useSideNavBar && !layout.isDualTabPane
+    val isRtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
+    val isSideRailOnThisPane = !layout.isDualTabPane || layout.dualTabPaneSide == layout.sideNavBarEdge
+    val startSideClearedForTopSideRail = useSideNavBar &&
+        isSideRailOnThisPane &&
+        layout.isDualTabPane &&
+        layout.sideNavBarVerticalBias < 0.30f &&
+        ((!isRtl && layout.sideNavBarEdge == com.ios27.appstore.data.settings.SideNavBarEdge.LEFT) ||
+            (isRtl && layout.sideNavBarEdge == com.ios27.appstore.data.settings.SideNavBarEdge.RIGHT))
+    val endSideClearedForTopSideRail = useSideNavBar &&
+        isSideRailOnThisPane &&
+        layout.sideNavBarVerticalBias < 0.30f &&
+        ((!isRtl && layout.sideNavBarEdge == com.ios27.appstore.data.settings.SideNavBarEdge.RIGHT) ||
+            (isRtl && layout.sideNavBarEdge == com.ios27.appstore.data.settings.SideNavBarEdge.LEFT))
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .padding(top = 8.dp, start = 16.dp, end = 16.dp)
+            .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .padding(top = 8.dp, start = horizontalPad, end = horizontalPad)
             .height(44.dp)
     ) {
-        val backButtonSurfaceColor = if (palette.isDark) {
-            Color(0xFF1C1C1E).copy(alpha = 0.34f)
-        } else {
-            Color.White.copy(alpha = 0.28f)
-        }
-        IosLiquidGlassCircleButton(
-            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-            contentDescription = stringResource(R.string.common_back),
-            onClick = onBack,
-            backdrop = backdrop,
-            isActive = isBackdropActive,
-            size = 40.dp,
-            iconSize = 20.dp,
-            iconTint = palette.primaryText,
-            surfaceColor = backButtonSurfaceColor,
-            modifier = Modifier.align(Alignment.CenterStart)
-        )
-
-        if (showStickyMiniHeader || miniAlpha > 0.01f) {
-            val iconUrl = uiState.iconUrl ?: uiState.appInfo.iconUrl
-            val appTitle = uiState.title.ifBlank { uiState.appInfo.name }
+        if (!hideTopChromeForSideBar) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .graphicsLayer {
-                        alpha = miniAlpha
-                        scaleX = miniScale
-                        scaleY = miniScale
-                    }
-                    .size(32.dp)
-                    .clip(STICKY_ICON_SHAPE)
-                    .border(0.5.dp, palette.hairline, STICKY_ICON_SHAPE)
-                    .clickable(enabled = showStickyMiniHeader, onClick = onScrollToTop)
+                    .align(Alignment.CenterStart)
+                    .padding(start = if (startSideClearedForTopSideRail) 58.dp else 0.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
-                SquircleAppIcon(
-                    url = iconUrl,
-                    name = appTitle,
-                    size = 32.dp
+                IosLiquidGlassCircleButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = stringResource(R.string.common_back),
+                    onClick = onBack,
+                    backdrop = backdrop,
+                    isActive = isBackdropActive,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                    iconTint = palette.primaryText,
+                    surfaceColor = glassCircleSurfaceColor
                 )
             }
+        }
 
-            if (uiState.packageName.isNotBlank() && !uiState.isNotFound) {
+        Box(
+            modifier = Modifier.align(Alignment.Center),
+            contentAlignment = Alignment.Center
+        ) {
+            if (showStickyMiniHeader || miniAlpha > 0.01f) {
+                val iconUrl = uiState.iconUrl ?: uiState.appInfo.iconUrl
+                val appTitle = uiState.title.ifBlank { uiState.appInfo.name }
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
                         .graphicsLayer {
                             alpha = miniAlpha
                             scaleX = miniScale
                             scaleY = miniScale
                         }
+                        .clickable(enabled = showStickyMiniHeader, onClick = onScrollToTop)
+                        .size(30.dp)
+                        .clip(STICKY_ICON_SHAPE)
+                ) {
+                    SquircleAppIcon(
+                        url = iconUrl,
+                        name = appTitle,
+                        size = 30.dp
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = if (endSideClearedForTopSideRail) 58.dp else 0.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            if (!hideTopChromeForSideBar && shareAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = shareAlpha
+                        val s = 0.88f + 0.12f * shareAlpha
+                        scaleX = s
+                        scaleY = s
+                    }
+                ) {
+                    IosLiquidGlassCircleButton(
+                        icon = Icons.Rounded.IosShare,
+                        contentDescription = stringResource(R.string.common_share),
+                        onClick = { if (!showStickyMiniHeader) onShare() },
+                        backdrop = backdrop,
+                        isActive = isBackdropActive && !showStickyMiniHeader,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                        iconTint = palette.primaryText,
+                        surfaceColor = glassCircleSurfaceColor
+                    )
+                }
+            }
+
+            if ((showStickyMiniHeader || miniAlpha > 0.01f) &&
+                uiState.packageName.isNotBlank() &&
+                !uiState.isNotFound
+            ) {
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        alpha = miniAlpha
+                        scaleX = miniScale
+                        scaleY = miniScale
+                    }
                 ) {
                     IosAppActionButton(
                         app = uiState.appInfo,
@@ -1240,6 +1656,8 @@ private fun DetailHeroHeader(
     selectedMirrorOverride: DownloadSourceId?,
     showAppMirrorSelector: Boolean,
     showGoToPlayButton: Boolean,
+    externalStoreTarget: ExternalStoreTarget = ExternalStoreTarget.GOOGLE_PLAY,
+    isAuroraInstalled: Boolean = true,
     showVersionsButton: Boolean,
     showMirrorPicker: Boolean,
     mirrorProbes: Map<DownloadSourceId, MirrorProbeResult>,
@@ -1253,7 +1671,10 @@ private fun DetailHeroHeader(
     showArchiveWarningPopup: Boolean = false,
     onRequestArchiveDownload: () -> Unit = {},
     onDismissArchiveWarning: () -> Unit = {},
-    onConfirmArchiveDownload: () -> Unit = {}
+    onConfirmArchiveDownload: () -> Unit = {},
+    hasHeroBannerAbove: Boolean = false,
+    showVersionsPopup: Boolean = false,
+    onVersionsPopupChanged: (Boolean) -> Unit = {}
 ) {
     val isTablet = LocalAppWindowLayout.current.isTablet
     val hPad = detailHorizontalPadding()
@@ -1267,7 +1688,7 @@ private fun DetailHeroHeader(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = hPad)
-            .padding(top = 6.dp, bottom = 18.dp)
+            .padding(top = if (hasHeroBannerAbove) 14.dp else 6.dp, bottom = 18.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1291,7 +1712,6 @@ private fun DetailHeroHeader(
                         }
                     )
                     .clip(HERO_ICON_SHAPE)
-                    .border(0.5.dp, palette.hairline, HERO_ICON_SHAPE)
             ) {
                 SquircleAppIcon(
                     url = iconUrl,
@@ -1346,15 +1766,20 @@ private fun DetailHeroHeader(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        val activeArchiveTransfer by remember(packageName) {
-                            com.ios27.appstore.installer.root.InstallerEngine.observePackageTransfer(packageName)
-                        }.collectAsState(initial = null)
-                        val interceptArchiveGet = uiState.isArchivedSource &&
-                            !uiState.appInfo.isInstalled &&
-                            (activeArchiveTransfer == null ||
-                                activeArchiveTransfer?.phase == com.ios27.appstore.installer.root.InstallPhase.IDLE ||
-                                activeArchiveTransfer?.phase == com.ios27.appstore.installer.root.InstallPhase.FAILED ||
-                                activeArchiveTransfer?.phase == com.ios27.appstore.installer.root.InstallPhase.CANCELLED)
+                        val sharedActionState = com.ios27.appstore.ui.components.LocalStoreActionButtonState.current
+                        val isInstalledLive = if (sharedActionState != null) {
+                            sharedActionState.launchable[packageName] == true ||
+                                sharedActionState.installedVersions[packageName] != null ||
+                                uiState.appInfo.isInstalled
+                        } else {
+                            val liveVersions by com.ios27.appstore.installer.root.InstalledPackageMonitor.installedVersions
+                                .collectAsState()
+                            val liveLaunchable by com.ios27.appstore.installer.root.InstalledPackageMonitor.launchablePackages
+                                .collectAsState()
+                            packageName in liveLaunchable ||
+                                packageName in liveVersions ||
+                                uiState.appInfo.isInstalled
+                        }
 
                         val archiveGetAnchor = rememberIosMorphMenuAnchor()
                         Box(
@@ -1362,32 +1787,17 @@ private fun DetailHeroHeader(
                                 .sharedAppElement(SharedKeys.appGet(packageName))
                                 .morphMenuAnchor(archiveGetAnchor)
                         ) {
-                            if (interceptArchiveGet) {
-                                Box(
-                                    modifier = Modifier
-                                        .height(32.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(0xFF007AFF))
-                                        .clickable(role = Role.Button, onClick = onRequestArchiveDownload)
-                                        .padding(horizontal = 22.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.action_get),
-                                        color = Color.White,
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
+                            IosAppActionButton(
+                                app = uiState.appInfo,
+                                variant = IosActionButtonVariant.PRIMARY_BLUE,
+                                forcedMirror = selectedMirrorOverride,
+                                enableMicroDrag = true,
+                                onInterceptStartClick = if (uiState.isArchivedSource && !isInstalledLive) {
+                                    onRequestArchiveDownload
+                                } else {
+                                    null
                                 }
-                            } else {
-                                IosAppActionButton(
-                                    app = uiState.appInfo,
-                                    variant = IosActionButtonVariant.PRIMARY_BLUE,
-                                    forcedMirror = selectedMirrorOverride,
-                                    enableMicroDrag = true
-                                )
-                            }
+                            )
 
                             // Anchored Mirror-style Liquid Glass morph popover for Archived GET notice.
                             if (uiState.isArchivedSource) {
@@ -1512,40 +1922,11 @@ private fun DetailHeroHeader(
                                 }
                             }
                         }
-                        if (uiState.hasInAppPurchases) {
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = stringResource(R.string.detail_in_app_purchases_two_line),
-                                fontSize = 10.sp,
-                                lineHeight = 11.5.sp,
-                                color = palette.secondaryText,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    if (!isTablet) {
-                        Spacer(Modifier.width(6.dp))
-
-                        Box(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .clickable(
-                                    role = Role.Button,
-                                    onClickLabel = stringResource(R.string.detail_share_item_cd, displayTitle),
-                                    onClick = onShare
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.IosShare,
-                                contentDescription = stringResource(R.string.common_share),
-                                tint = palette.blue,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                        HeroHeaderInlineEtaOrIap(
+                            packageName = uiState.packageName,
+                            hasInAppPurchases = uiState.hasInAppPurchases,
+                            secondaryText = palette.secondaryText
+                        )
                     }
                 }
             }
@@ -1604,10 +1985,9 @@ private fun DetailHeroHeader(
 
         val pillBg = if (palette.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
         val pillFg = if (palette.isDark) Color.White.copy(alpha = 0.88f) else Color(0xFF1C1C1E)
-        var showVersionsPopup by remember(uiState.packageName) { mutableStateOf(false) }
         val versionsAnchor = rememberIosMorphMenuAnchor()
         LaunchedEffect(showVersionsButton) {
-            if (!showVersionsButton) showVersionsPopup = false
+            if (!showVersionsButton) onVersionsPopupChanged(false)
         }
         LaunchedEffect(uiState.packageName, uiState.paidOwnershipState) {
             if (uiState.paidOwnershipState == com.ios27.appstore.data.repos.PaidOwnershipState.PAID_PURCHASED) {
@@ -1630,7 +2010,7 @@ private fun DetailHeroHeader(
                         .clickable(
                             role = Role.Button,
                             onClickLabel = stringResource(R.string.version_history_pill_label),
-                            onClick = { showVersionsPopup = true }
+                            onClick = { onVersionsPopupChanged(true) }
                         )
                         .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1684,7 +2064,7 @@ private fun DetailHeroHeader(
                     app = uiState.appInfo,
                     ownershipState = effectiveOwnershipState,
                     onSelectMirror = onSelectMirror,
-                    onDismissRequest = { showVersionsPopup = false },
+                    onDismissRequest = { onVersionsPopupChanged(false) },
                     anchor = versionsAnchor
                 )
             }
@@ -1854,18 +2234,23 @@ private fun DetailHeroHeader(
                     }
                 }
                 if (showGoToPlayButton) {
-                    val isPlayUnavailable = uiState.isArchivedSource && uiState.isArchivedDelisted
+                    val isGooglePlayUnavailable = uiState.isArchivedSource && uiState.isArchivedDelisted
+                    val isExternalStoreDimmed = ExternalStoreLinkResolver.isTargetDimmed(
+                        target = externalStoreTarget,
+                        isGooglePlayUnavailable = isGooglePlayUnavailable,
+                        isAuroraInstalled = isAuroraInstalled
+                    )
                     Row(
                         modifier = Modifier
                             .height(28.dp)
-                            .graphicsLayer { alpha = if (isPlayUnavailable) 0.36f else 1f }
+                            .graphicsLayer { alpha = if (isExternalStoreDimmed) 0.36f else 1f }
                             .clip(CircleShape)
                             .background(pillBg)
                             .then(
-                                if (!isPlayUnavailable) {
+                                if (!isExternalStoreDimmed) {
                                     Modifier.clickable(
                                         role = Role.Button,
-                                        onClickLabel = stringResource(R.string.detail_open_on_google_play_cd),
+                                        onClickLabel = externalStoreTarget.displayName,
                                         onClick = onOpenPlayStore
                                     )
                                 } else {
@@ -1877,7 +2262,7 @@ private fun DetailHeroHeader(
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Text(
-                            text = "Google Play",
+                            text = externalStoreTarget.displayName,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                             color = pillFg,
@@ -1949,19 +2334,23 @@ private fun DetailMetadataStatsStrip(
 ) {
     val isTablet = LocalAppWindowLayout.current.isTablet
     val hPad = detailHorizontalPadding()
-    val hasRatings = uiState.ratingCount > 0L || uiState.rating > 0f
-    val showChart = uiState.chartRank > 0
+    val hasRatings = uiState.rating > 0f && uiState.ratingCount > 0L
+    val showAge = uiState.ageRating.isNotBlank()
+    val showChart = uiState.chartRank in 1..100
     val showDownloads = !showChart && uiState.downloadsFormatted.isNotBlank()
     val showDeveloper = uiState.developerName.isNotBlank()
+    val showLanguage = uiState.primaryLanguageCode.isNotBlank()
+    val showSize = uiState.sizeBytes > 0L && uiState.sizeFormatted.isNotBlank()
 
     val slots = buildList {
-        add("ratings")
-        add("age")
+        if (hasRatings) add("ratings")
+        if (showAge) add("age")
         if (showChart) add("chart") else if (showDownloads) add("downloads")
         if (showDeveloper) add("developer")
-        add("language")
-        add("size")
+        if (showLanguage) add("language")
+        if (showSize) add("size")
     }
+    if (slots.isEmpty()) return
 
     Column(modifier = Modifier.fillMaxWidth()) {
         SectionHairline(palette)
@@ -2515,7 +2904,6 @@ private fun DetailPreviewGallerySection(
     videoSession: PromoVideoSession?,
     screenshots: List<ScreenshotMedia>,
     screenshotsLoaded: Boolean,
-    compatibilityText: String,
     fallbackThumbnailUrl: String?,
     isPreviewVisible: Boolean,
     isLightboxOpen: Boolean,
@@ -2549,12 +2937,6 @@ private fun DetailPreviewGallerySection(
             }
         }
     }
-    var compatExpanded by remember(packageName) { mutableStateOf(false) }
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (compatExpanded) 180f else 0f,
-        animationSpec = tween(durationMillis = 180),
-        label = "previewCompatChevron"
-    )
 
     var portraitCount = 0
     var landscapeCount = 0
@@ -2575,14 +2957,23 @@ private fun DetailPreviewGallerySection(
         promoVideo != null -> promoVideo.aspectRatio > 1.12f
         else -> false
     }
+    val isPureLandscapeGallery = portraitCount == 0 && (
+        landscapeCount > 0 ||
+            (screenshots.isEmpty() && promoVideo != null && promoVideo.aspectRatio > 1.12f)
+        )
     val isTablet = LocalAppWindowLayout.current.isTablet
     val hPad = detailHorizontalPadding()
     val previewSpacing = if (isTablet) 16.dp else 12.dp
-    val galleryHeight = if (isTablet) {
-        if (isLandscapeDominant) 244.dp else 276.dp
+    val targetGalleryHeight = if (isTablet) {
+        if (isPureLandscapeGallery) 244.dp else 276.dp
     } else {
-        if (isLandscapeDominant) 196.dp else 330.dp
+        if (isPureLandscapeGallery) 196.dp else 330.dp
     }
+    val galleryHeight by animateDpAsState(
+        targetValue = targetGalleryHeight,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 380f),
+        label = "previewGalleryHeight"
+    )
     val videoOffset = if (promoVideo != null) 1 else 0
 
     val isVideoCardVisible by remember(galleryState, promoVideo) {
@@ -2687,70 +3078,6 @@ private fun DetailPreviewGallerySection(
                         onClick = { onOpenMediaAt(videoOffset + index) }
                     )
                 }
-            }
-        }
-
-        Spacer(Modifier.height(14.dp))
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = hPad)
-                .clip(RoundedCornerShape(10.dp))
-                .clickable { compatExpanded = !compatExpanded }
-                .padding(vertical = 4.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Smartphone,
-                    contentDescription = null,
-                    tint = palette.secondaryText,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.Outlined.TabletAndroid,
-                    contentDescription = null,
-                    tint = palette.secondaryText,
-                    modifier = Modifier.size(15.dp)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.detail_android_phone_tablet),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = palette.secondaryText,
-                    modifier = Modifier.weight(1f)
-                )
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = stringResource(
-                        if (compatExpanded) R.string.common_collapse else R.string.common_expand
-                    ),
-                    tint = palette.secondaryText,
-                    modifier = Modifier
-                        .size(18.dp)
-                        .graphicsLayer { rotationZ = chevronRotation }
-                )
-            }
-
-            AnimatedVisibility(
-                visible = compatExpanded,
-                enter = expandVertically() + fadeIn(),
-                exit = shrinkVertically() + fadeOut()
-            ) {
-                Text(
-                    text = StoreCopyLocalizer.localizedCompatibilityText(
-                        StoreCopyLocalizer.localizedMinVersionText(compatibilityText)
-                    ),
-                    fontSize = 13.sp,
-                    lineHeight = 18.sp,
-                    color = palette.secondaryText,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 4.dp)
-                )
             }
         }
 
@@ -2871,8 +3198,8 @@ private fun PreviewPromoVideoCard(
                 ) {
                     if (!posterUrl.isNullOrBlank()) {
                         val density = LocalDensity.current
-                        val cardWPx = with(density) { cardWidth.roundToPx() }.coerceAtLeast(1)
-                        val cardHPx = with(density) { cardHeight.roundToPx() }.coerceAtLeast(1)
+                        val cardWPx = with(density) { targetWidth.roundToPx() }.coerceAtLeast(1)
+                        val cardHPx = with(density) { targetHeight.roundToPx() }.coerceAtLeast(1)
                         val request = remember(context, posterUrl, cardWPx, cardHPx) {
                             ImageRequest.Builder(context)
                                 .data(posterUrl)
@@ -3044,9 +3371,12 @@ private fun PreviewScreenshotCard(
     var fallbackAttempt by remember(media.url) { mutableIntStateOf(0) }
     val activeUrl = candidateUrls.getOrNull(fallbackAttempt) ?: media.url
 
+    val isTablet = LocalAppWindowLayout.current.isTablet
     val density = LocalDensity.current
-    val maxShotWidthPx = with(density) { 360.dp.roundToPx() }.coerceAtLeast(1)
-    val maxShotHeightPx = with(density) { galleryHeight.roundToPx() }.coerceAtLeast(1)
+    val maxDecodeW = if (isTablet) 440.dp else 360.dp
+    val maxDecodeH = if (isTablet) 276.dp else 330.dp
+    val maxShotWidthPx = with(density) { maxDecodeW.roundToPx() }.coerceAtLeast(1)
+    val maxShotHeightPx = with(density) { maxDecodeH.roundToPx() }.coerceAtLeast(1)
     val request = remember(context, activeUrl, maxShotWidthPx, maxShotHeightPx) {
         ImageRequest.Builder(context)
             .data(activeUrl)
@@ -3116,7 +3446,6 @@ private fun PreviewScreenshotCard(
         }
         ).coerceIn(0.35f, 3.0f)
 
-    val isTablet = LocalAppWindowLayout.current.isTablet
     val cardShape = if (isTablet) RoundedCornerShape(16.dp) else PREVIEW_CARD_SHAPE
     val maxCardWidth = if (isTablet) 440.dp else 360.dp
     val rawWidth = galleryHeight * resolvedAspectRatio
@@ -3520,72 +3849,82 @@ private fun DetailRatingsAndReviewsSection(
             }
         }
 
-        Spacer(Modifier.height(22.dp))
+        if (uiState.isGooglePlaySource) {
+            Spacer(Modifier.height(22.dp))
 
-        // Centered "Tap to Rate" + 5 interactive 28.dp blue stars
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = hPad),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = stringResource(R.string.detail_tap_to_rate),
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = palette.secondaryText
-            )
-            Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (star in 1..5) {
-                    val selected = star <= uiState.userStarRating
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .clickable(
-                                role = Role.Button,
-                                onClickLabel = stringResource(R.string.detail_rate_stars_cd, star)
-                            ) {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                onSetUserRating(star)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = if (selected) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-                            contentDescription = stringResource(R.string.detail_rate_star_short_cd, star),
-                            tint = palette.blue,
-                            modifier = Modifier.size(28.dp)
-                        )
+            // Centered "Tap to Rate" + 5 interactive 28.dp blue stars
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = stringResource(R.string.detail_tap_to_rate),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = palette.secondaryText
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (star in 1..5) {
+                        val selected = star <= uiState.userStarRating
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(
+                                    role = Role.Button,
+                                    onClickLabel = stringResource(R.string.detail_rate_stars_cd, star)
+                                ) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSetUserRating(star)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (selected) Icons.Rounded.Star else Icons.Rounded.StarBorder,
+                                contentDescription = stringResource(R.string.detail_rate_star_short_cd, star),
+                                tint = palette.blue,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(16.dp))
+        val hasRealSupportContact = !uiState.developerWebsiteUrl.isNullOrBlank() || !uiState.developerEmail.isNullOrBlank()
+        val showWriteReviewBtn = uiState.isGooglePlaySource
+        val showAppSupportBtn = uiState.isGooglePlaySource || hasRealSupportContact
+        if (showWriteReviewBtn || showAppSupportBtn) {
+            Spacer(Modifier.height(16.dp))
 
-        // Balanced 2-button row: Write a Review + App Support
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = hPad),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            DetailActionChipButton(
-                icon = Icons.Outlined.Edit,
-                label = stringResource(R.string.detail_write_review),
-                palette = palette,
-                onClick = onWriteReview,
-                modifier = Modifier.weight(1f)
-            )
-            DetailActionChipButton(
-                icon = Icons.AutoMirrored.Outlined.HelpOutline,
-                label = stringResource(R.string.detail_app_support),
-                palette = palette,
-                onClick = onAppSupport,
-                modifier = Modifier.weight(1f)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = hPad),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (showWriteReviewBtn) {
+                    DetailActionChipButton(
+                        icon = Icons.Outlined.Edit,
+                        label = stringResource(R.string.detail_write_review),
+                        palette = palette,
+                        onClick = onWriteReview,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (showAppSupportBtn) {
+                    DetailActionChipButton(
+                        icon = Icons.AutoMirrored.Outlined.HelpOutline,
+                        label = stringResource(R.string.detail_app_support),
+                        palette = palette,
+                        onClick = onAppSupport,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
         }
 
         Spacer(Modifier.height(20.dp))
@@ -3637,8 +3976,7 @@ private fun DetailPrivacyAndAccessibilitySection(
     uiState: AppDetailUiState,
     palette: DetailPalette,
     onOpenPrivacyModal: () -> Unit,
-    onOpenPrivacyPolicy: () -> Unit,
-    onOpenAccessibilityLearnMore: () -> Unit
+    onOpenPrivacyPolicy: () -> Unit
 ) {
     val layout = LocalAppWindowLayout.current
     val hPad = detailHorizontalPadding()
@@ -3756,43 +4094,6 @@ private fun DetailPrivacyAndAccessibilitySection(
             text = learnMoreText,
             fontSize = 13.sp,
             lineHeight = 18.sp,
-            color = palette.secondaryText,
-            modifier = Modifier.padding(horizontal = hPad)
-        )
-
-        Spacer(Modifier.height(18.dp))
-        SectionHairline(palette)
-        Spacer(Modifier.height(18.dp))
-
-        Text(
-            text = stringResource(R.string.detail_accessibility),
-            fontSize = 20.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = (-0.3).sp,
-            color = palette.primaryText,
-            modifier = Modifier.padding(horizontal = hPad)
-        )
-        Spacer(Modifier.height(8.dp))
-
-        val accessibilityFooterPrefix = stringResource(R.string.detail_accessibility_footer_prefix)
-        val accessibilityCopy = remember(accessibilityFooterPrefix, learnMoreLabel, palette.blue) {
-            buildAnnotatedString {
-                append(accessibilityFooterPrefix)
-                withLink(
-                    LinkAnnotation.Clickable(
-                        tag = "accessibility_learn_more",
-                        styles = TextLinkStyles(style = SpanStyle(color = palette.blue)),
-                        linkInteractionListener = { onOpenAccessibilityLearnMore() }
-                    )
-                ) {
-                    append(learnMoreLabel)
-                }
-            }
-        }
-        Text(
-            text = accessibilityCopy,
-            fontSize = 14.sp,
-            lineHeight = 20.sp,
             color = palette.secondaryText,
             modifier = Modifier.padding(horizontal = hPad)
         )
@@ -3975,31 +4276,54 @@ private fun DetailInformationSection(
     val sellerClick = uiState.developerName
         .takeIf { it.isNotBlank() }
         ?.let { dev -> { onOpenDeveloper(dev) } }
-    val localizedSizeValue = if (uiState.sizeFormatted.equals("Varies with device", ignoreCase = true)) {
-        stringResource(R.string.detail_varies_with_device)
+    val requiresAndroidLine = if (uiState.minAndroidVersion.isNotBlank()) {
+        stringResource(R.string.detail_compat_requires_android_fmt, uiState.minAndroidVersion)
     } else {
-        uiState.sizeFormatted
+        ""
     }
-    val localizedCompatExpanded = if (uiState.compatibilityExpanded.isNotBlank()) {
-        StoreCopyLocalizer.localizedCompatibilityText(uiState.compatibilityExpanded)
-    } else {
-        StoreCopyLocalizer.localizedMinVersionText(uiState.minAndroidVersion)
-    }
-    val requiredCompatApi = remember(uiState.minAndroidVersion, uiState.compatibilityExpanded) {
-        com.ios27.appstore.installer.root.ApkCompatibilityValidator.parseMinAndroidApiFromText(
-            uiState.minAndroidVersion.ifBlank { uiState.compatibilityExpanded }
+    val supportedAbisLine = if (uiState.supportedAbis.isNotEmpty()) {
+        stringResource(
+            R.string.detail_compat_supported_abis_fmt,
+            uiState.supportedAbis.joinToString(", ")
         )
-    }
-    val isCompatUnsupported = requiredCompatApi != null && requiredCompatApi > Build.VERSION.SDK_INT
-    val primaryDeviceAbi = remember { Build.SUPPORTED_ABIS.firstOrNull().orEmpty() }
-    val compatibilityDetailWithAbi = if (primaryDeviceAbi.isNotBlank()) {
-        val abiLine = stringResource(R.string.detail_device_abi_fmt, primaryDeviceAbi)
-        if (localizedCompatExpanded.isNotBlank()) "$localizedCompatExpanded\n$abiLine" else abiLine
     } else {
-        localizedCompatExpanded
+        ""
     }
-    val localizedPrimaryLang = StoreCopyLocalizer.localizedLanguageName(uiState.languagesSummary)
-    val languagesSummaryValue = if (uiState.additionalLanguagesCount > 0) {
+    val compatExpandedLines = buildList {
+        if (requiresAndroidLine.isNotBlank()) add(requiresAndroidLine)
+        if (supportedAbisLine.isNotBlank()) add(supportedAbisLine)
+        val reason = uiState.compatibilityReason?.trim().orEmpty()
+        if (reason.isNotBlank() &&
+            none { it.contains(reason, ignoreCase = true) }
+        ) {
+            add(reason)
+        }
+    }.joinToString("\n")
+    val showCompatibilityRow = uiState.compatibilityState != AppCompatibilityState.UNKNOWN ||
+        uiState.minAndroidVersion.isNotBlank() ||
+        uiState.supportedAbis.isNotEmpty()
+    val compatibilityRowValue = when (uiState.compatibilityState) {
+        AppCompatibilityState.INCOMPATIBLE -> stringResource(R.string.detail_compat_incompatible)
+        AppCompatibilityState.COMPATIBLE -> stringResource(R.string.detail_works_on_device)
+        AppCompatibilityState.UNKNOWN -> requiresAndroidLine.ifBlank { supportedAbisLine }
+    }
+    val canExpandCompatibility = when (uiState.compatibilityState) {
+        AppCompatibilityState.INCOMPATIBLE -> compatExpandedLines.isNotBlank()
+        AppCompatibilityState.COMPATIBLE -> compatExpandedLines.isNotBlank()
+        AppCompatibilityState.UNKNOWN ->
+            requiresAndroidLine.isNotBlank() && supportedAbisLine.isNotBlank()
+    }
+    val compatibilityExpandedText = if (uiState.compatibilityState == AppCompatibilityState.UNKNOWN) {
+        supportedAbisLine
+    } else {
+        compatExpandedLines
+    }
+    val localizedPrimaryLang = if (uiState.languagesSummary.isNotBlank()) {
+        StoreCopyLocalizer.localizedLanguageName(uiState.languagesSummary)
+    } else {
+        ""
+    }
+    val languagesSummaryValue = if (uiState.additionalLanguagesCount > 0 && localizedPrimaryLang.isNotBlank()) {
         stringResource(
             R.string.detail_and_more_languages_fmt,
             localizedPrimaryLang,
@@ -4010,17 +4334,18 @@ private fun DetailInformationSection(
     }
     val langFeedKey = uiState.languageFeedKey?.takeIf { it.isNotBlank() }
     val canExpandLanguages = uiState.additionalLanguagesCount > 0 && uiState.languagesExpanded.isNotBlank()
-    val ageValue = if (uiState.ageRating.equals("Everyone", ignoreCase = true)) {
-        stringResource(R.string.detail_everyone)
-    } else {
-        uiState.ageRating.ifBlank { "4+" }
+    val ageValue = when {
+        uiState.ageRating.isBlank() -> ""
+        uiState.ageRating.equals("Everyone", ignoreCase = true) -> stringResource(R.string.detail_everyone)
+        else -> uiState.ageRating
     }
     val ageFeedKey = uiState.ageRatingFeedKey?.takeIf { it.isNotBlank() }
     val canExpandAge = uiState.ageRatingDetail.isNotBlank()
-    val iapValue = if (uiState.hasInAppPurchases) {
-        stringResource(R.string.detail_yes)
-    } else {
-        stringResource(R.string.detail_no)
+    val offersIap = uiState.offersIap
+    val iapValue = when (offersIap) {
+        true -> stringResource(R.string.detail_yes)
+        false -> stringResource(R.string.detail_no)
+        null -> ""
     }
     val iapDetail = uiState.iapRangeText.orEmpty()
     val websiteUrl = uiState.developerWebsiteUrl
@@ -4029,22 +4354,26 @@ private fun DetailInformationSection(
     var showReportConfirm by remember(uiState.packageName) { mutableStateOf(false) }
 
     val cells = buildList<@Composable () -> Unit> {
-        add {
-            InfoKeyValueRow(
-                label = stringResource(R.string.detail_seller),
-                value = uiState.developerName.ifBlank { stringResource(R.string.common_unknown) },
-                palette = palette,
-                onClick = sellerClick,
-                horizontalPadding = cellHPad
-            )
+        if (uiState.developerName.isNotBlank()) {
+            add {
+                InfoKeyValueRow(
+                    label = stringResource(R.string.detail_seller),
+                    value = uiState.developerName,
+                    palette = palette,
+                    onClick = sellerClick,
+                    horizontalPadding = cellHPad
+                )
+            }
         }
-        add {
-            InfoKeyValueRow(
-                label = stringResource(R.string.detail_size),
-                value = localizedSizeValue,
-                palette = palette,
-                horizontalPadding = cellHPad
-            )
+        if (uiState.sizeBytes > 0L && uiState.sizeFormatted.isNotBlank()) {
+            add {
+                InfoKeyValueRow(
+                    label = stringResource(R.string.detail_size),
+                    value = uiState.sizeFormatted,
+                    palette = palette,
+                    horizontalPadding = cellHPad
+                )
+            }
         }
         if (uiState.categoryName.isNotBlank()) {
             val categoryClick = uiState.categoryFeedKey
@@ -4060,94 +4389,103 @@ private fun DetailInformationSection(
                 )
             }
         }
-        add {
-            InfoExpandableRow(
-                label = stringResource(R.string.detail_compatibility),
-                value = if (isCompatUnsupported) {
-                    stringResource(R.string.detail_not_compatible)
-                } else {
-                    stringResource(R.string.detail_works_on_device)
-                },
-                expandedContent = compatibilityDetailWithAbi,
-                canExpand = true,
-                expanded = compatibilityExpanded,
-                onToggle = { compatibilityExpanded = !compatibilityExpanded },
-                palette = palette,
-                horizontalPadding = cellHPad
-            )
+        if (showCompatibilityRow && compatibilityRowValue.isNotBlank()) {
+            add {
+                InfoExpandableRow(
+                    label = stringResource(R.string.detail_compatibility),
+                    value = compatibilityRowValue,
+                    valueColor = if (uiState.compatibilityState == AppCompatibilityState.INCOMPATIBLE) {
+                        Color(0xFFFF3B30)
+                    } else {
+                        null
+                    },
+                    expandedContent = compatibilityExpandedText,
+                    canExpand = canExpandCompatibility,
+                    expanded = compatibilityExpanded,
+                    onToggle = { compatibilityExpanded = !compatibilityExpanded },
+                    palette = palette,
+                    horizontalPadding = cellHPad
+                )
+            }
         }
-        add {
-            InfoExpandableRow(
-                label = stringResource(R.string.detail_languages),
-                value = languagesSummaryValue,
-                expandedContent = StoreCopyLocalizer.localizedLanguageName(uiState.languagesExpanded),
-                canExpand = canExpandLanguages,
-                expanded = languagesExpanded,
-                onToggle = {
-                    if (canExpandLanguages) {
-                        languagesExpanded = !languagesExpanded
-                    } else if (langFeedKey != null) {
-                        onOpenShelf(langFeedKey)
-                    }
-                },
-                onNavigateFallback = if (!canExpandLanguages && langFeedKey != null) {
-                    { onOpenShelf(langFeedKey) }
-                } else {
-                    null
-                },
-                actionLinkLabel = if (langFeedKey != null) {
-                    stringResource(
-                        R.string.detail_explore_apps_in_fmt,
-                        localizedPrimaryLang.ifBlank { stringResource(R.string.detail_english) }
-                    )
-                } else {
-                    null
-                },
-                onActionLinkClick = langFeedKey?.let { key -> { onOpenShelf(key) } },
-                palette = palette,
-                horizontalPadding = cellHPad
-            )
+        if (languagesSummaryValue.isNotBlank()) {
+            add {
+                InfoExpandableRow(
+                    label = stringResource(R.string.detail_languages),
+                    value = languagesSummaryValue,
+                    expandedContent = StoreCopyLocalizer.localizedLanguageName(uiState.languagesExpanded),
+                    canExpand = canExpandLanguages,
+                    expanded = languagesExpanded,
+                    onToggle = {
+                        if (canExpandLanguages) {
+                            languagesExpanded = !languagesExpanded
+                        } else if (langFeedKey != null) {
+                            onOpenShelf(langFeedKey)
+                        }
+                    },
+                    onNavigateFallback = if (!canExpandLanguages && langFeedKey != null) {
+                        { onOpenShelf(langFeedKey) }
+                    } else {
+                        null
+                    },
+                    actionLinkLabel = if (langFeedKey != null && localizedPrimaryLang.isNotBlank()) {
+                        stringResource(
+                            R.string.detail_explore_apps_in_fmt,
+                            localizedPrimaryLang
+                        )
+                    } else {
+                        null
+                    },
+                    onActionLinkClick = langFeedKey?.let { key -> { onOpenShelf(key) } },
+                    palette = palette,
+                    horizontalPadding = cellHPad
+                )
+            }
         }
-        add {
-            InfoExpandableRow(
-                label = stringResource(R.string.detail_age_rating),
-                value = ageValue,
-                expandedContent = uiState.ageRatingDetail,
-                canExpand = canExpandAge,
-                expanded = ageExpanded,
-                onToggle = {
-                    if (canExpandAge) {
-                        ageExpanded = !ageExpanded
-                    } else if (ageFeedKey != null) {
-                        onOpenShelf(ageFeedKey)
-                    }
-                },
-                onNavigateFallback = if (!canExpandAge && ageFeedKey != null) {
-                    { onOpenShelf(ageFeedKey) }
-                } else {
-                    null
-                },
-                actionLinkLabel = if (ageFeedKey != null) {
-                    stringResource(R.string.detail_browse_age_apps_fmt, ageValue)
-                } else {
-                    null
-                },
-                onActionLinkClick = ageFeedKey?.let { key -> { onOpenShelf(key) } },
-                palette = palette,
-                horizontalPadding = cellHPad
-            )
+        if (ageValue.isNotBlank()) {
+            add {
+                InfoExpandableRow(
+                    label = stringResource(R.string.detail_age_rating),
+                    value = ageValue,
+                    expandedContent = uiState.ageRatingDetail,
+                    canExpand = canExpandAge,
+                    expanded = ageExpanded,
+                    onToggle = {
+                        if (canExpandAge) {
+                            ageExpanded = !ageExpanded
+                        } else if (ageFeedKey != null) {
+                            onOpenShelf(ageFeedKey)
+                        }
+                    },
+                    onNavigateFallback = if (!canExpandAge && ageFeedKey != null) {
+                        { onOpenShelf(ageFeedKey) }
+                    } else {
+                        null
+                    },
+                    actionLinkLabel = if (ageFeedKey != null) {
+                        stringResource(R.string.detail_browse_age_apps_fmt, ageValue)
+                    } else {
+                        null
+                    },
+                    onActionLinkClick = ageFeedKey?.let { key -> { onOpenShelf(key) } },
+                    palette = palette,
+                    horizontalPadding = cellHPad
+                )
+            }
         }
-        add {
-            InfoExpandableRow(
-                label = stringResource(R.string.detail_in_app_purchases),
-                value = iapValue,
-                expandedContent = iapDetail,
-                canExpand = uiState.hasInAppPurchases && iapDetail.isNotBlank(),
-                expanded = iapExpanded,
-                onToggle = { iapExpanded = !iapExpanded },
-                palette = palette,
-                horizontalPadding = cellHPad
-            )
+        if (offersIap != null) {
+            add {
+                InfoExpandableRow(
+                    label = stringResource(R.string.detail_in_app_purchases),
+                    value = iapValue,
+                    expandedContent = iapDetail,
+                    canExpand = offersIap && iapDetail.isNotBlank(),
+                    expanded = iapExpanded,
+                    onToggle = { iapExpanded = !iapExpanded },
+                    palette = palette,
+                    horizontalPadding = cellHPad
+                )
+            }
         }
         if (uiState.copyrightText.isNotBlank()) {
             add {
@@ -4181,30 +4519,33 @@ private fun DetailInformationSection(
                 )
             }
         }
-        add {
-            Box(modifier = Modifier.fillMaxWidth()) {
-                InfoActionLinkRow(
-                    label = stringResource(R.string.detail_report_problem),
-                    icon = Icons.Outlined.ReportProblem,
-                    palette = palette,
-                    modifier = Modifier.morphMenuAnchor(reportProblemAnchor),
-                    horizontalPadding = cellHPad,
-                    onClick = { showReportConfirm = true }
-                )
+        if (uiState.isGooglePlaySource) {
+            add {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    InfoActionLinkRow(
+                        label = stringResource(R.string.detail_report_problem),
+                        icon = Icons.Outlined.ReportProblem,
+                        palette = palette,
+                        modifier = Modifier.morphMenuAnchor(reportProblemAnchor),
+                        horizontalPadding = cellHPad,
+                        onClick = { showReportConfirm = true }
+                    )
 
-                ReportProblemMorphMenu(
-                    expanded = showReportConfirm,
-                    palette = palette,
-                    anchor = reportProblemAnchor,
-                    onDismiss = { showReportConfirm = false },
-                    onConfirm = {
-                        showReportConfirm = false
-                        onReportProblem()
-                    }
-                )
+                    ReportProblemMorphMenu(
+                        expanded = showReportConfirm,
+                        palette = palette,
+                        anchor = reportProblemAnchor,
+                        onDismiss = { showReportConfirm = false },
+                        onConfirm = {
+                            showReportConfirm = false
+                            onReportProblem()
+                        }
+                    )
+                }
             }
         }
     }
+    if (cells.isEmpty()) return
 
     Column(modifier = Modifier.fillMaxWidth()) {
         SectionHairline(palette)
@@ -4332,6 +4673,7 @@ private fun InfoExpandableRow(
     expanded: Boolean,
     onToggle: () -> Unit,
     palette: DetailPalette,
+    valueColor: Color? = null,
     onNavigateFallback: (() -> Unit)? = null,
     actionLinkLabel: String? = null,
     onActionLinkClick: (() -> Unit)? = null,
@@ -4374,7 +4716,7 @@ private fun InfoExpandableRow(
                 Text(
                     text = value,
                     fontSize = 15.sp,
-                    color = if (!canExpand && onNavigateFallback != null) {
+                    color = valueColor ?: if (!canExpand && onNavigateFallback != null) {
                         palette.blue
                     } else {
                         palette.primaryText
@@ -5254,4 +5596,50 @@ private tailrec fun Context.findDetailActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findDetailActivity()
     else -> null
+}
+
+@Composable
+private fun RowScope.HeroHeaderInlineEtaOrIap(
+    packageName: String,
+    hasInAppPurchases: Boolean,
+    secondaryText: Color
+) {
+    val context = LocalContext.current
+    val settingsState by SettingsRepository.settings.collectAsState()
+    val showEta = settingsState.showDownloadTimeRemaining
+    val progressMap by InstallManager.progressByPackage.collectAsState()
+    val etaMap by DownloadEtaRegistry.etaByPackage.collectAsState()
+
+    LaunchedEffect(showEta) {
+        if (showEta) {
+            DownloadEtaRegistry.ensureStarted()
+        }
+    }
+
+    val isDownloading = progressMap[packageName]?.phase == InstallPhase.DOWNLOADING
+    val etaSeconds = if (showEta && isDownloading) etaMap[packageName] else null
+
+    if (etaSeconds != null && etaSeconds > 0L) {
+        Spacer(Modifier.width(2.dp))
+        Text(
+            text = DownloadEtaFormatter.formatDetailed(context, etaSeconds),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Normal,
+            color = secondaryText,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+    } else if (hasInAppPurchases) {
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = stringResource(R.string.detail_in_app_purchases_two_line),
+            fontSize = 10.sp,
+            lineHeight = 11.5.sp,
+            color = secondaryText,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false)
+        )
+    }
 }

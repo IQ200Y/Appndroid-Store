@@ -47,9 +47,11 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
@@ -82,22 +84,31 @@ fun IosLiquidGlassSegmentedControl(
     onSelectIndex: (Int) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    height: Dp = 40.dp
+    height: Dp = 40.dp,
+    fontSize: TextUnit = if (items.size >= 4) 12.sp else 14.5.sp
 ) {
     if (items.isEmpty()) return
 
     val count = items.size
     val maxIdx = (count - 1).coerceAtLeast(1)
+    val hasSelection = selectedIndex in items.indices
     val safeSelected = selectedIndex.coerceIn(0, count - 1)
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
     fun toVisualSlot(index: Int): Int = if (isRtl) (count - 1 - index) else index
     fun toLogicalIndex(visualSlot: Int): Int = if (isRtl) (count - 1 - visualSlot) else visualSlot
 
-    val controlsStyle = LocalLiquidGlassConfig.current.controlsStyle
+    val glassConfig = LocalLiquidGlassConfig.current
+    val controlsStyle = glassConfig.controlsStyle
     val controlsStyleState = rememberUpdatedState(controlsStyle)
     val isDark = LocalAppColors.current.isDark
     val density = LocalDensity.current
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = controlsStyle,
+        role = GlassSurfaceRole.CONTROL_SWITCH,
+        isDark = isDark
+    )
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val segmentBackdrop = rememberLayerBackdrop()
@@ -181,7 +192,7 @@ fun IosLiquidGlassSegmentedControl(
                 .border(0.5.dp, trackRimColor, CircleShape)
         ) {
             // Resting pill thumb (and Frosted/Solid fallback) anchored to physical TopLeft for exact LTR/RTL math.
-            if (!captureBackdrop) {
+            if (!captureBackdrop && (hasSelection || isDragging || isPressed)) {
                 val pillFillColor = if (isFrosted) {
                     Color.White.copy(alpha = if (isDark) 0.20f else 0.85f)
                 } else {
@@ -203,16 +214,16 @@ fun IosLiquidGlassSegmentedControl(
                         .width(slotWidth)
                         .height(pillHeight)
                         .shadow(
-                            elevation = if (isFrosted && isDark) 0.dp else 2.dp,
+                            elevation = if ((isFrosted && isDark) || (synced != null && !synced.dropShadow)) 0.dp else 2.dp,
                             shape = CircleShape,
                             clip = false,
-                            ambientColor = Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f),
-                            spotColor = Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f)
+                            ambientColor = synced?.shadowColor ?: Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f),
+                            spotColor = synced?.shadowColor ?: Color.Black.copy(alpha = if (isDark) 0.30f else 0.14f)
                         )
                         .clip(CircleShape)
                         .background(color = pillFillColor, shape = CircleShape)
                         .then(
-                            if (isFrosted) {
+                            if (isFrosted && (synced == null || synced.edgeHighlight)) {
                                 Modifier.border(0.75.dp, pillRimColor, CircleShape)
                             } else {
                                 Modifier
@@ -228,7 +239,7 @@ fun IosLiquidGlassSegmentedControl(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items.forEachIndexed { index, label ->
-                    val isSelected = index == activeLogicalIndex
+                    val isSelected = (hasSelection || isDragging || isPressed) && index == activeLogicalIndex
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -236,7 +247,7 @@ fun IosLiquidGlassSegmentedControl(
                             .clip(CircleShape)
                             .semantics {
                                 role = Role.Tab
-                                selected = index == safeSelected
+                                selected = hasSelection && index == safeSelected
                             },
                         contentAlignment = Alignment.Center
                     ) {
@@ -247,9 +258,12 @@ fun IosLiquidGlassSegmentedControl(
                             } else {
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             },
-                            fontSize = 14.5.sp,
+                            fontSize = fontSize,
                             fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = if (count >= 4) 4.dp else 6.dp)
                         )
                     }
                 }
@@ -274,8 +288,29 @@ fun IosLiquidGlassSegmentedControl(
                         backdrop = segmentBackdrop,
                         shape = { CircleShape },
                         effects = {
-                            vibrancy()
-                            if (controlsStyleState.value == GlassSurfaceStyle.FROSTED) {
+                            if (synced == null || synced.vibrancy) {
+                                vibrancy()
+                            }
+                            if (synced != null) {
+                                val effBlurPx = synced.blurRadiusDp.dp.toPx()
+                                if (effBlurPx > 0.5f) {
+                                    blur(effBlurPx)
+                                }
+                                val (lensH, lensA) = synced.clampLensForSize(
+                                    minDimensionPx = minOf(size.width, size.height),
+                                    density = density.density
+                                )
+                                val scaledH = lensH * morphProgress
+                                val scaledA = lensA * morphProgress
+                                if (scaledH >= 0.75f && scaledA >= 0.75f) {
+                                    lens(
+                                        refractionHeight = scaledH,
+                                        refractionAmount = scaledA,
+                                        depthEffect = synced.depthEffect,
+                                        chromaticAberration = synced.chromaticAberration
+                                    )
+                                }
+                            } else if (controlsStyleState.value == GlassSurfaceStyle.FROSTED) {
                                 blur(8.dp.toPx())
                             } else {
                                 lens(
@@ -287,26 +322,38 @@ fun IosLiquidGlassSegmentedControl(
                             }
                         },
                         highlight = {
-                            Highlight(
-                                width = 0.75.dp,
-                                alpha = 0.90f,
-                                style = HighlightStyle.Default
-                            )
+                            if (synced == null || synced.edgeHighlight) {
+                                Highlight(
+                                    width = 0.75.dp,
+                                    alpha = synced?.highlightAlpha ?: 0.90f,
+                                    style = HighlightStyle.Default
+                                )
+                            } else {
+                                null
+                            }
                         },
                         shadow = {
-                            Shadow(
-                                radius = 6.dp,
-                                offset = DpOffset(0.dp, 2.dp),
-                                color = Color.Black.copy(alpha = if (isDark) 0.28f else 0.15f)
-                            )
+                            if (synced == null || synced.dropShadow) {
+                                Shadow(
+                                    radius = 6.dp,
+                                    offset = DpOffset(0.dp, 2.dp),
+                                    color = synced?.shadowColor ?: Color.Black.copy(alpha = if (isDark) 0.28f else 0.15f)
+                                )
+                            } else {
+                                null
+                            }
                         },
                         onDrawSurface = {
-                            val surfaceAlpha = if (controlsStyleState.value == GlassSurfaceStyle.FROSTED) {
-                                (if (isDark) 0.24f else 0.56f) * morphProgress
+                            if (synced != null) {
+                                drawRect(synced.surfaceColor.copy(alpha = synced.surfaceColor.alpha * morphProgress))
                             } else {
-                                (if (isDark) 0.10f else 0.18f) * morphProgress
+                                val surfaceAlpha = if (controlsStyleState.value == GlassSurfaceStyle.FROSTED) {
+                                    (if (isDark) 0.24f else 0.56f) * morphProgress
+                                } else {
+                                    (if (isDark) 0.10f else 0.18f) * morphProgress
+                                }
+                                drawRect(Color.White.copy(alpha = surfaceAlpha))
                             }
-                            drawRect(Color.White.copy(alpha = surfaceAlpha))
                         }
                     )
             )

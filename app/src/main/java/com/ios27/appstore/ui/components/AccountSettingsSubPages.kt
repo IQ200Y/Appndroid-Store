@@ -4,7 +4,11 @@ import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -16,10 +20,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -53,6 +60,7 @@ import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -65,7 +73,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
@@ -83,12 +93,15 @@ import androidx.compose.ui.graphics.vector.group
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -98,6 +111,7 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.unit.sp
@@ -118,6 +132,7 @@ import com.ios27.appstore.data.settings.NavBarPosition
 import com.ios27.appstore.data.settings.PriceFormatter
 import com.ios27.appstore.data.settings.PurchasesUiState
 import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.data.settings.SideNavBarEdge
 import com.ios27.appstore.installer.root.GeoBlockAlert
 import com.ios27.appstore.ui.theme.LocalAppColors
 import com.ios27.appstore.ui.theme.LocalAppWindowLayout
@@ -139,10 +154,17 @@ internal fun LiquidGlassEffectsHubSubPage(
     storedConfig: LiquidGlassConfig,
     navBarConfig: LiquidGlassNavBarConfig,
     effectiveConfig: EffectiveLiquidGlassConfig,
+    advancedCustomizationEnabled: Boolean = false,
     tabOrder: List<AppTab>,
+    sideNavBarEdge: SideNavBarEdge = SideNavBarEdge.RIGHT,
+    sideNavBarVerticalBias: Float = SettingsRepository.DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS,
     onApplyPreset: (GlassSurfaceStyle) -> Unit,
     onUpdateLiquidGlassConfig: ((LiquidGlassConfig) -> LiquidGlassConfig) -> Unit,
     onUpdateNavBarConfig: ((LiquidGlassNavBarConfig) -> LiquidGlassNavBarConfig) -> Unit,
+    onSetApplyBarTuningToAll: (Boolean) -> Unit = {},
+    onSetCustomSurfaceTuning: (com.ios27.appstore.data.settings.GlassSurfaceSection, com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning?) -> Unit = { _, _ -> },
+    onSetSideNavBarEdge: (SideNavBarEdge) -> Unit = {},
+    onSetSideNavBarVerticalBias: (Float) -> Unit = {},
     onMoveTab: (Int, Int) -> Unit,
     onResetTabOrder: () -> Unit,
     scrollState: ScrollState = rememberScrollState()
@@ -183,6 +205,76 @@ internal fun LiquidGlassEffectsHubSubPage(
 
     var previewSlotTopInScrollPx by remember { mutableFloatStateOf(-1f) }
     var navSectionEndInScrollPx by remember { mutableFloatStateOf(-1f) }
+    var buttonsSectionTopPx by remember { mutableFloatStateOf(-1f) }
+
+    val expandedSections = remember {
+        androidx.compose.runtime.mutableStateMapOf<com.ios27.appstore.data.settings.GlassSurfaceSection, Boolean>()
+    }
+    LaunchedEffect(advancedCustomizationEnabled) {
+        if (!advancedCustomizationEnabled) {
+            expandedSections.clear()
+        }
+    }
+
+    val liveSectionTunings = remember {
+        androidx.compose.runtime.mutableStateMapOf<com.ios27.appstore.data.settings.GlassSurfaceSection, com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning>()
+    }
+    val sectionPreviewTopY = remember {
+        androidx.compose.runtime.mutableStateMapOf<com.ios27.appstore.data.settings.GlassSurfaceSection, Float>()
+    }
+    val sectionBottomY = remember {
+        androidx.compose.runtime.mutableStateMapOf<com.ios27.appstore.data.settings.GlassSurfaceSection, Float>()
+    }
+    val sectionInViewport = remember {
+        androidx.compose.runtime.mutableStateMapOf<com.ios27.appstore.data.settings.GlassSurfaceSection, Boolean>()
+    }
+    val windowHeightPx = with(density) { LocalConfiguration.current.screenHeightDp.dp.toPx() }
+    val viewportBufferPx = with(density) { 80.dp.toPx() }
+
+    fun resolvedPreviewTuningFor(
+        section: com.ios27.appstore.data.settings.GlassSurfaceSection
+    ): com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning? {
+        if (!advancedCustomizationEnabled) return null
+        liveSectionTunings[section]?.let { return it }
+        storedConfig.customTuningFor(section)?.let { return it }
+        return if (storedConfig.applyBarTuningToAll) {
+            com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning.fromNavBar(navBarConfig)
+        } else {
+            null
+        }
+    }
+
+    fun sectionStyleFor(section: com.ios27.appstore.data.settings.GlassSurfaceSection): GlassSurfaceStyle = when (section) {
+        com.ios27.appstore.data.settings.GlassSurfaceSection.BUTTONS -> storedConfig.buttonsAndPillsStyle
+        com.ios27.appstore.data.settings.GlassSurfaceSection.POPUPS -> storedConfig.popupsAndMenusStyle
+        com.ios27.appstore.data.settings.GlassSurfaceSection.CONTROLS -> storedConfig.controlsStyle
+        com.ios27.appstore.data.settings.GlassSurfaceSection.CARDS -> storedConfig.cardsAndToolbarsStyle
+    }
+
+    val pinTriggerOffsetPx = with(density) { 8.dp.toPx() }
+    val pinReleaseMarginPx = with(density) { 140.dp.toPx() }
+    val activePinnedLowerSection by remember(
+        scrollState,
+        advancedCustomizationEnabled,
+        storedConfig.buttonsAndPillsStyle,
+        storedConfig.popupsAndMenusStyle,
+        storedConfig.controlsStyle,
+        storedConfig.cardsAndToolbarsStyle,
+        pinTriggerOffsetPx,
+        pinReleaseMarginPx
+    ) {
+        androidx.compose.runtime.derivedStateOf {
+            if (!advancedCustomizationEnabled) return@derivedStateOf null
+            val scrollY = scrollState.value.toFloat()
+            com.ios27.appstore.data.settings.GlassSurfaceSection.entries.firstOrNull { sec ->
+                if (expandedSections[sec] != true) return@firstOrNull false
+                if (sectionStyleFor(sec) == GlassSurfaceStyle.SOLID) return@firstOrNull false
+                val topY = sectionPreviewTopY[sec] ?: return@firstOrNull false
+                val botY = sectionBottomY[sec] ?: return@firstOrNull false
+                scrollY > (topY + pinTriggerOffsetPx) && scrollY < (botY - pinReleaseMarginPx)
+            }
+        }
+    }
 
     val activePreset: GlassSurfaceStyle? = when {
         storedConfig.buttonsAndPillsStyle == GlassSurfaceStyle.LIQUID_GLASS &&
@@ -214,6 +306,10 @@ internal fun LiquidGlassEffectsHubSubPage(
     LaunchedEffect(navBarConfig) {
         liveNavBarConfig = navBarConfig
     }
+    var liveSideVerticalBias by remember { mutableFloatStateOf(sideNavBarVerticalBias) }
+    LaunchedEffect(sideNavBarVerticalBias) {
+        liveSideVerticalBias = sideNavBarVerticalBias
+    }
 
     Box(
         modifier = Modifier
@@ -231,16 +327,80 @@ internal fun LiquidGlassEffectsHubSubPage(
                     bottom = bottomContentPadding
                 )
         ) {
-            // Quick Style Presets Pill Bar
+            // Performance Mode Selector (Quality / Balanced / Performance)
+            val appSettings by com.ios27.appstore.data.settings.SettingsRepository.settings.collectAsState()
+            val currentPerfMode = appSettings.performanceMode
+            val isPerfOverride = currentPerfMode == com.ios27.appstore.data.settings.PerformanceMode.PERFORMANCE
+            val checkBlue = if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+
+            IosSettingsSectionTitle(stringResource(R.string.settings_performance_section))
+            IosSettingsCard {
+                PerformanceModeOptionRow(
+                    title = stringResource(R.string.performance_mode_quality_title),
+                    subtitle = stringResource(R.string.performance_mode_quality_desc),
+                    selected = currentPerfMode == com.ios27.appstore.data.settings.PerformanceMode.QUALITY,
+                    checkColor = checkBlue,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        com.ios27.appstore.data.settings.SettingsRepository.setPerformanceMode(
+                            context,
+                            com.ios27.appstore.data.settings.PerformanceMode.QUALITY
+                        )
+                    }
+                )
+                IosSettingsDivider()
+                PerformanceModeOptionRow(
+                    title = stringResource(R.string.performance_mode_balanced_title),
+                    subtitle = stringResource(R.string.performance_mode_balanced_desc),
+                    selected = currentPerfMode == com.ios27.appstore.data.settings.PerformanceMode.BALANCED,
+                    checkColor = checkBlue,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        com.ios27.appstore.data.settings.SettingsRepository.setPerformanceMode(
+                            context,
+                            com.ios27.appstore.data.settings.PerformanceMode.BALANCED
+                        )
+                    }
+                )
+                IosSettingsDivider()
+                PerformanceModeOptionRow(
+                    title = stringResource(R.string.performance_mode_performance_title),
+                    subtitle = stringResource(R.string.performance_mode_performance_desc),
+                    selected = isPerfOverride,
+                    checkColor = checkBlue,
+                    onClick = {
+                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        com.ios27.appstore.data.settings.SettingsRepository.setPerformanceMode(
+                            context,
+                            com.ios27.appstore.data.settings.PerformanceMode.PERFORMANCE
+                        )
+                    }
+                )
+            }
+            if (isPerfOverride) {
+                IosSettingsSectionFooter(stringResource(R.string.performance_mode_overrides_glass_hint))
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // Quick Style Presets Segmented Control (dimmed & non-interactive while Performance Mode overrides glass)
             IosSettingsSectionTitle(stringResource(R.string.glass_quick_style_presets))
-            GlassPresetPillBar(
-                activePreset = activePreset,
-                isDark = isDark,
-                onSelectPreset = { style ->
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onApplyPreset(style)
-                }
-            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { alpha = if (isPerfOverride) 0.45f else 1f }
+            ) {
+                GlassPresetPillBar(
+                    activePreset = activePreset,
+                    isDark = isDark,
+                    enabled = !isPerfOverride,
+                    onSelectPreset = { style ->
+                        if (!isPerfOverride) {
+                            onApplyPreset(style)
+                        }
+                    }
+                )
+            }
 
             if (effectiveConfig.isFallbackActive) {
                 Spacer(Modifier.height(12.dp))
@@ -258,34 +418,56 @@ internal fun LiquidGlassEffectsHubSubPage(
             Spacer(Modifier.height(20.dp))
 
             // Group 1: Navigation Bar (reserves exact in-flow space for the single sticky live preview)
+            val isPortraitOrientation = isPortraitDeviceOrientation()
+            val isPortraitSidePreview = isPortraitOrientation && navBarConfig.barPosition == NavBarPosition.SIDE
+            val previewSlotHeight by animateDpAsState(
+                targetValue = if (isPortraitSidePreview) 326.dp else 184.dp,
+                animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f),
+                label = "navPreviewSlotHeight"
+            )
             IosSettingsSectionTitle(stringResource(R.string.glass_navigation_bar))
             Spacer(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(184.dp)
+                    .height(previewSlotHeight)
                     .onGloballyPositioned { coords ->
                         previewSlotTopInScrollPx = coords.positionInParent().y
                     }
             )
             Spacer(Modifier.height(14.dp))
 
-            // Bar Position (Auto / Top / Bottom)
+            // Bar Position (Auto / Top / Bottom / Side)
             IosSettingsSectionTitle(stringResource(R.string.glass_nav_bar_position))
             NavBarPositionPillBar(
                 selectedPosition = navBarConfig.barPosition,
                 isDark = isDark,
                 onSelectPosition = { pos ->
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onUpdateNavBarConfig { it.copy(barPosition = pos) }
                 }
             )
+            AnimatedVisibility(
+                visible = navBarConfig.barPosition == NavBarPosition.SIDE,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                SideNavBarOptionsBlock(
+                    edge = sideNavBarEdge,
+                    verticalBias = liveSideVerticalBias,
+                    isDark = isDark,
+                    onSelectEdge = onSetSideNavBarEdge,
+                    onVerticalBiasChange = { liveSideVerticalBias = it },
+                    onVerticalBiasCommit = { onSetSideNavBarVerticalBias(liveSideVerticalBias) }
+                )
+            }
             Spacer(Modifier.height(14.dp))
 
             // Tab Display (Auto / Icons & Labels / Icons Only / Labels Only + inline Navigation Bar Order)
+            val isSideMode = navBarConfig.barPosition == NavBarPosition.SIDE
             IosSettingsSectionTitle(stringResource(R.string.glass_nav_tab_display))
             IosSettingsCard {
                 NavBarDisplayModeRows(
                     displayMode = navBarConfig.displayMode,
+                    enabled = !isSideMode,
                     onSelectDisplayMode = { mode ->
                         onUpdateNavBarConfig { it.copy(displayMode = mode) }
                     }
@@ -398,26 +580,37 @@ internal fun LiquidGlassEffectsHubSubPage(
                     exit = fadeOut() + shrinkVertically()
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        if (hasNavTuningSliders) {
+                        if (advancedCustomizationEnabled) {
                             IosSettingsDivider()
-                            NavBarTuningSlidersContent(
-                                navBarConfig = liveNavBarConfig,
-                                onLiveNavBarConfigChange = { transform ->
-                                    liveNavBarConfig = transform(liveNavBarConfig)
-                                },
-                                onCommitNavBarConfig = {
-                                    val committed = liveNavBarConfig
-                                    onUpdateNavBarConfig {
-                                        it.copy(
-                                            blurRadiusDp = committed.blurRadiusDp,
-                                            refractionHeightDp = committed.refractionHeightDp,
-                                            refractionAmountDp = committed.refractionAmountDp,
-                                            tintOpacity = committed.tintOpacity
-                                        )
-                                    }
+                            GlassEffectToggleRow(
+                                title = stringResource(R.string.settings_lg_apply_bar_tuning_to_all),
+                                subtitle = stringResource(R.string.settings_lg_apply_bar_tuning_to_all_subtitle),
+                                checked = storedConfig.applyBarTuningToAll,
+                                enabled = !isPerfOverride,
+                                onCheckedChange = { enabled ->
+                                    onSetApplyBarTuningToAll(enabled)
                                 }
                             )
                         }
+                        IosSettingsDivider()
+                        NavBarTuningSlidersContent(
+                            navBarConfig = liveNavBarConfig,
+                            onLiveNavBarConfigChange = { transform ->
+                                liveNavBarConfig = transform(liveNavBarConfig)
+                            },
+                            onCommitNavBarConfig = {
+                                val committed = liveNavBarConfig
+                                onUpdateNavBarConfig {
+                                    it.copy(
+                                        barWidthLevel = committed.clampedBarWidthLevel,
+                                        blurRadiusDp = committed.blurRadiusDp,
+                                        refractionHeightDp = committed.refractionHeightDp,
+                                        refractionAmountDp = committed.refractionAmountDp,
+                                        tintOpacity = committed.tintOpacity
+                                    )
+                                }
+                            }
+                        )
                         IosSettingsDivider()
                         NavBarEffectsRowsContent(
                             navBarConfig = navBarConfig,
@@ -440,44 +633,251 @@ internal fun LiquidGlassEffectsHubSubPage(
             Spacer(Modifier.height(21.dp))
 
         // Group 2: Buttons & Floating Pills
-        IosSettingsSectionTitle(stringResource(R.string.glass_buttons_floating_pills))
+        val buttonsSection = com.ios27.appstore.data.settings.GlassSurfaceSection.BUTTONS
+        IosSettingsSectionTitle(
+            text = stringResource(R.string.glass_buttons_floating_pills),
+            modifier = Modifier.onGloballyPositioned { coords ->
+                buttonsSectionTopPx = coords.positionInParent().y
+            },
+            trailing = if (advancedCustomizationEnabled) {
+                sectionHeaderBadge(
+                    section = buttonsSection,
+                    sectionStyle = storedConfig.buttonsAndPillsStyle,
+                    storedConfig = storedConfig,
+                    isPerfOverride = isPerfOverride
+                )
+            } else {
+                null
+            }
+        )
+        GlassSectionInlinePreview(
+            section = buttonsSection,
+            sectionStyle = storedConfig.buttonsAndPillsStyle,
+            liveTuning = resolvedPreviewTuningFor(buttonsSection),
+            effectiveConfig = effectiveConfig,
+            isPreviewActive = (sectionInViewport[buttonsSection] ?: true) && activePinnedLowerSection != buttonsSection,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                sectionPreviewTopY[buttonsSection] = coords.positionInParent().y
+                val bounds = coords.boundsInWindow()
+                val visible = bounds.bottom > -viewportBufferPx && bounds.top < windowHeightPx + viewportBufferPx
+                if (sectionInViewport[buttonsSection] != visible) {
+                    sectionInViewport[buttonsSection] = visible
+                }
+            }
+        )
+        Spacer(Modifier.height(10.dp))
         GlassSurfaceStyleSelectorCard(
             selectedStyle = storedConfig.buttonsAndPillsStyle,
+            enabled = !isPerfOverride,
             onSelectStyle = { style ->
                 onUpdateLiquidGlassConfig { it.copy(buttonsAndPillsStyle = style) }
+            },
+            footerContent = if (advancedCustomizationEnabled) {
+                {
+                    GlassSectionTuningDisclosure(
+                        section = buttonsSection,
+                        sectionStyle = storedConfig.buttonsAndPillsStyle,
+                        storedConfig = storedConfig,
+                        navBarConfig = navBarConfig,
+                        isPerfOverride = isPerfOverride,
+                        expanded = expandedSections[buttonsSection] == true,
+                        onExpandedChange = { expandedSections[buttonsSection] = it },
+                        onLiveTuningChange = { live ->
+                            if (live == null) liveSectionTunings.remove(buttonsSection)
+                            else liveSectionTunings[buttonsSection] = live
+                        },
+                        onSetCustomSurfaceTuning = onSetCustomSurfaceTuning
+                    )
+                }
+            } else {
+                null
             }
         )
         IosSettingsSectionFooter(stringResource(R.string.glass_buttons_floating_pills_footer))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .onGloballyPositioned { coords ->
+                    sectionBottomY[buttonsSection] = coords.positionInParent().y
+                }
+        )
 
         Spacer(Modifier.height(16.dp))
 
         // Group 3: Popups & Menus
-        IosSettingsSectionTitle(stringResource(R.string.glass_popups_menus))
+        val popupsSection = com.ios27.appstore.data.settings.GlassSurfaceSection.POPUPS
+        IosSettingsSectionTitle(
+            text = stringResource(R.string.glass_popups_menus),
+            trailing = if (advancedCustomizationEnabled) {
+                sectionHeaderBadge(
+                    section = popupsSection,
+                    sectionStyle = storedConfig.popupsAndMenusStyle,
+                    storedConfig = storedConfig,
+                    isPerfOverride = isPerfOverride
+                )
+            } else {
+                null
+            }
+        )
+        GlassSectionInlinePreview(
+            section = popupsSection,
+            sectionStyle = storedConfig.popupsAndMenusStyle,
+            liveTuning = resolvedPreviewTuningFor(popupsSection),
+            effectiveConfig = effectiveConfig,
+            isPreviewActive = (sectionInViewport[popupsSection] ?: true) && activePinnedLowerSection != popupsSection,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                sectionPreviewTopY[popupsSection] = coords.positionInParent().y
+                val bounds = coords.boundsInWindow()
+                val visible = bounds.bottom > -viewportBufferPx && bounds.top < windowHeightPx + viewportBufferPx
+                if (sectionInViewport[popupsSection] != visible) {
+                    sectionInViewport[popupsSection] = visible
+                }
+            }
+        )
+        Spacer(Modifier.height(10.dp))
         GlassSurfaceStyleSelectorCard(
             selectedStyle = storedConfig.popupsAndMenusStyle,
+            enabled = !isPerfOverride,
             onSelectStyle = { style ->
                 onUpdateLiquidGlassConfig { it.copy(popupsAndMenusStyle = style) }
+            },
+            footerContent = if (advancedCustomizationEnabled) {
+                {
+                    GlassSectionTuningDisclosure(
+                        section = popupsSection,
+                        sectionStyle = storedConfig.popupsAndMenusStyle,
+                        storedConfig = storedConfig,
+                        navBarConfig = navBarConfig,
+                        isPerfOverride = isPerfOverride,
+                        expanded = expandedSections[popupsSection] == true,
+                        onExpandedChange = { expandedSections[popupsSection] = it },
+                        onLiveTuningChange = { live ->
+                            if (live == null) liveSectionTunings.remove(popupsSection)
+                            else liveSectionTunings[popupsSection] = live
+                        },
+                        onSetCustomSurfaceTuning = onSetCustomSurfaceTuning
+                    )
+                }
+            } else {
+                null
             }
         )
         IosSettingsSectionFooter(stringResource(R.string.glass_popups_menus_footer))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .onGloballyPositioned { coords ->
+                    sectionBottomY[popupsSection] = coords.positionInParent().y
+                }
+        )
 
         Spacer(Modifier.height(16.dp))
 
         // Group 4: Switches, Sliders & Cards
-        IosSettingsSectionTitle(stringResource(R.string.glass_switches_sliders))
+        val controlsSection = com.ios27.appstore.data.settings.GlassSurfaceSection.CONTROLS
+        IosSettingsSectionTitle(
+            text = stringResource(R.string.glass_switches_sliders),
+            trailing = if (advancedCustomizationEnabled) {
+                sectionHeaderBadge(
+                    section = controlsSection,
+                    sectionStyle = storedConfig.controlsStyle,
+                    storedConfig = storedConfig,
+                    isPerfOverride = isPerfOverride
+                )
+            } else {
+                null
+            }
+        )
+        GlassSectionInlinePreview(
+            section = controlsSection,
+            sectionStyle = storedConfig.controlsStyle,
+            liveTuning = resolvedPreviewTuningFor(controlsSection),
+            effectiveConfig = effectiveConfig,
+            isPreviewActive = (sectionInViewport[controlsSection] ?: true) && activePinnedLowerSection != controlsSection,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                sectionPreviewTopY[controlsSection] = coords.positionInParent().y
+                val bounds = coords.boundsInWindow()
+                val visible = bounds.bottom > -viewportBufferPx && bounds.top < windowHeightPx + viewportBufferPx
+                if (sectionInViewport[controlsSection] != visible) {
+                    sectionInViewport[controlsSection] = visible
+                }
+            }
+        )
+        Spacer(Modifier.height(10.dp))
         GlassSurfaceStyleSelectorCard(
             selectedStyle = storedConfig.controlsStyle,
+            enabled = !isPerfOverride,
             onSelectStyle = { style ->
                 onUpdateLiquidGlassConfig { it.copy(controlsStyle = style) }
+            },
+            footerContent = if (advancedCustomizationEnabled) {
+                {
+                    GlassSectionTuningDisclosure(
+                        section = controlsSection,
+                        sectionStyle = storedConfig.controlsStyle,
+                        storedConfig = storedConfig,
+                        navBarConfig = navBarConfig,
+                        isPerfOverride = isPerfOverride,
+                        expanded = expandedSections[controlsSection] == true,
+                        onExpandedChange = { expandedSections[controlsSection] = it },
+                        onLiveTuningChange = { live ->
+                            if (live == null) liveSectionTunings.remove(controlsSection)
+                            else liveSectionTunings[controlsSection] = live
+                        },
+                        onSetCustomSurfaceTuning = onSetCustomSurfaceTuning
+                    )
+                }
+            } else {
+                null
             }
         )
         IosSettingsSectionFooter(stringResource(R.string.glass_switches_sliders_footer))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .onGloballyPositioned { coords ->
+                    sectionBottomY[controlsSection] = coords.positionInParent().y
+                }
+        )
 
         Spacer(Modifier.height(14.dp))
 
-        IosSettingsSectionTitle(stringResource(R.string.glass_cards_sticky_bars))
+        val cardsSection = com.ios27.appstore.data.settings.GlassSurfaceSection.CARDS
+        IosSettingsSectionTitle(
+            text = stringResource(R.string.glass_cards_sticky_bars),
+            trailing = if (advancedCustomizationEnabled) {
+                sectionHeaderBadge(
+                    section = cardsSection,
+                    sectionStyle = storedConfig.cardsAndToolbarsStyle,
+                    storedConfig = storedConfig,
+                    isPerfOverride = isPerfOverride
+                )
+            } else {
+                null
+            }
+        )
+        GlassSectionInlinePreview(
+            section = cardsSection,
+            sectionStyle = storedConfig.cardsAndToolbarsStyle,
+            liveTuning = resolvedPreviewTuningFor(cardsSection),
+            effectiveConfig = effectiveConfig,
+            isPreviewActive = (sectionInViewport[cardsSection] ?: true) && activePinnedLowerSection != cardsSection,
+            modifier = Modifier.onGloballyPositioned { coords ->
+                sectionPreviewTopY[cardsSection] = coords.positionInParent().y
+                val bounds = coords.boundsInWindow()
+                val visible = bounds.bottom > -viewportBufferPx && bounds.top < windowHeightPx + viewportBufferPx
+                if (sectionInViewport[cardsSection] != visible) {
+                    sectionInViewport[cardsSection] = visible
+                }
+            }
+        )
+        Spacer(Modifier.height(10.dp))
         GlassSurfaceStyleSelectorCard(
             selectedStyle = storedConfig.cardsAndToolbarsStyle,
+            enabled = !isPerfOverride,
             descriptionFor = { style ->
                 when (style) {
                     GlassSurfaceStyle.LIQUID_GLASS -> stringResource(R.string.glass_surface_tier2_desc)
@@ -487,9 +887,37 @@ internal fun LiquidGlassEffectsHubSubPage(
             },
             onSelectStyle = { style ->
                 onUpdateLiquidGlassConfig { it.copy(cardsAndToolbarsStyle = style) }
+            },
+            footerContent = if (advancedCustomizationEnabled) {
+                {
+                    GlassSectionTuningDisclosure(
+                        section = cardsSection,
+                        sectionStyle = storedConfig.cardsAndToolbarsStyle,
+                        storedConfig = storedConfig,
+                        navBarConfig = navBarConfig,
+                        isPerfOverride = isPerfOverride,
+                        expanded = expandedSections[cardsSection] == true,
+                        onExpandedChange = { expandedSections[cardsSection] = it },
+                        onLiveTuningChange = { live ->
+                            if (live == null) liveSectionTunings.remove(cardsSection)
+                            else liveSectionTunings[cardsSection] = live
+                        },
+                        onSetCustomSurfaceTuning = onSetCustomSurfaceTuning
+                    )
+                }
+            } else {
+                null
             }
         )
         IosSettingsSectionFooter(stringResource(R.string.glass_cards_sticky_bars_footer))
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(1.dp)
+                .onGloballyPositioned { coords ->
+                    sectionBottomY[cardsSection] = coords.positionInParent().y
+                }
+        )
 
         Spacer(Modifier.height(16.dp))
 
@@ -550,9 +978,106 @@ internal fun LiquidGlassEffectsHubSubPage(
                 topContentPadding = topContentPadding,
                 previewSlotTopInScrollPx = previewSlotTopInScrollPx,
                 navSectionEndInScrollPx = navSectionEndInScrollPx,
+                buttonsSectionTopPx = buttonsSectionTopPx,
                 canvasBackground = canvasBackground,
                 previewNavBarConfig = previewNavBarConfig,
-                safeTabOrder = safeTabOrder
+                safeTabOrder = safeTabOrder,
+                sideNavBarEdge = sideNavBarEdge,
+                sideNavBarVerticalBias = liveSideVerticalBias
+            )
+        }
+
+        // Single-slot top pinned preview for whichever lower section's Tuning & Effects is
+        // actively expanded and scrolled past its inline preview (mutually exclusive with Nav Bar).
+        AnimatedVisibility(
+            visible = activePinnedLowerSection != null,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(150)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .padding(top = topContentPadding + 2.dp)
+                .zIndex(3f)
+        ) {
+            val pinnedSec = activePinnedLowerSection
+            if (pinnedSec != null) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.matchParentSize()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .background(canvasBackground.copy(alpha = 0.96f))
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(16.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            canvasBackground.copy(alpha = 0.96f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                        )
+                    }
+                    GlassSectionInlinePreview(
+                        section = pinnedSec,
+                        sectionStyle = sectionStyleFor(pinnedSec),
+                        liveTuning = resolvedPreviewTuningFor(pinnedSec),
+                        effectiveConfig = effectiveConfig,
+                        isPreviewActive = true,
+                        modifier = Modifier
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 10.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PerformanceModeOptionRow(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    checkColor: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                lineHeight = 16.5.sp
+            )
+        }
+        if (selected) {
+            Spacer(Modifier.width(10.dp))
+            Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = null,
+                tint = checkColor,
+                modifier = Modifier.size(19.dp)
             )
         }
     }
@@ -564,21 +1089,48 @@ private fun PinnedNavPreviewOverlay(
     topContentPadding: Dp,
     previewSlotTopInScrollPx: Float,
     navSectionEndInScrollPx: Float,
+    buttonsSectionTopPx: Float = -1f,
     canvasBackground: Color,
     previewNavBarConfig: com.ios27.appstore.data.settings.LiquidGlassNavBarConfig,
-    safeTabOrder: List<AppTab>
+    safeTabOrder: List<AppTab>,
+    sideNavBarEdge: SideNavBarEdge = SideNavBarEdge.RIGHT,
+    sideNavBarVerticalBias: Float = SettingsRepository.DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS
 ) {
     val density = LocalDensity.current
     val topPadPx = with(density) { (topContentPadding + 6.dp).toPx() }
     val pinnedTopPx = with(density) { (topContentPadding + 2.dp).toPx() }
     val transitionDistPx = with(density) { 48.dp.toPx() }
+    val hideLeadPx = with(density) { 120.dp.toPx() }
     val pinProgress by remember(scrollState, topPadPx, pinnedTopPx, previewSlotTopInScrollPx, transitionDistPx) {
         androidx.compose.runtime.derivedStateOf {
             val unpinnedTopPx = topPadPx + previewSlotTopInScrollPx - scrollState.value.toFloat()
             ((pinnedTopPx - unpinnedTopPx) / transitionDistPx).coerceIn(0f, 1f)
         }
     }
-    val previewHeightDp = lerp(156.dp, 114.dp, pinProgress)
+    val inLowerSections by remember(scrollState, buttonsSectionTopPx, hideLeadPx) {
+        androidx.compose.runtime.derivedStateOf {
+            buttonsSectionTopPx > 0f && scrollState.value.toFloat() >= (buttonsSectionTopPx - hideLeadPx)
+        }
+    }
+    val overlayVisibilityAlpha by animateFloatAsState(
+        targetValue = if (inLowerSections) 0f else 1f,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        label = "pinnedNavPreviewVisibility"
+    )
+    if (overlayVisibilityAlpha <= 0.01f) return
+    val isPortraitOrientation = isPortraitDeviceOrientation()
+    val isPortraitSidePreview = isPortraitOrientation && previewNavBarConfig.barPosition == NavBarPosition.SIDE
+    val unpinnedPreviewHeightDp by animateDpAsState(
+        targetValue = if (isPortraitSidePreview) 298.dp else 156.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f),
+        label = "unpinnedPreviewHeight"
+    )
+    val pinnedPreviewHeightDp by animateDpAsState(
+        targetValue = if (isPortraitSidePreview) 188.dp else 114.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f),
+        label = "pinnedPreviewHeight"
+    )
+    val previewHeightDp = lerp(unpinnedPreviewHeightDp, pinnedPreviewHeightDp, pinProgress)
     val pinnedHeightPx = with(density) { (previewHeightDp + 14.dp).toPx() }
     val captionAlpha = (1f - pinProgress * 1.45f).coerceIn(0f, 1f)
 
@@ -597,9 +1149,10 @@ private fun PinnedNavPreviewOverlay(
                 val finalTopPx = maxOf(unpinnedTopPx, pinnedTopPx) - pushUpPx
                 IntOffset(0, finalTopPx.roundToInt())
             }
+            .graphicsLayer { alpha = overlayVisibilityAlpha }
             .zIndex(2f)
     ) {
-        if (pinProgress > 0.01f) {
+        if (pinProgress > 0.01f && !isPortraitSidePreview) {
             Column(modifier = Modifier.matchParentSize()) {
                 Box(
                     modifier = Modifier
@@ -627,13 +1180,16 @@ private fun PinnedNavPreviewOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = if (pinProgress > 0.01f) 10.dp else 0.dp)
+                .padding(bottom = if (pinProgress > 0.01f && !isPortraitSidePreview) 10.dp else 0.dp)
         ) {
             RealisticLiquidGlassNavBarPreview(
                 navBarConfig = previewNavBarConfig,
                 tabOrder = safeTabOrder,
+                sideNavBarEdge = sideNavBarEdge,
+                sideNavBarVerticalBias = sideNavBarVerticalBias,
                 interactive = true,
-                previewHeight = previewHeightDp
+                previewHeight = previewHeightDp,
+                floatingElevation = if (isPortraitSidePreview) 16.dp * pinProgress else 0.dp
             )
             if (captionAlpha > 0.01f) {
                 Spacer(Modifier.height(6.dp * captionAlpha))
@@ -894,47 +1450,23 @@ private fun NavBarOrderInlineContent(
 @Composable
 private fun GlassPresetPillBar(
     activePreset: GlassSurfaceStyle?,
-    isDark: Boolean,
+    @Suppress("UNUSED_PARAMETER") isDark: Boolean,
+    enabled: Boolean = true,
     onSelectPreset: (GlassSurfaceStyle) -> Unit
 ) {
-    val unselectedBg = if (isDark) Color(0xFF1C1C1E) else Color.White
-    val unselectedBorder = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+    val entries = GlassSurfaceStyle.entries
+    val options = entries.map { it.localizedTitle() }
+    val selectedIndex = activePreset?.let { entries.indexOf(it) } ?: -1
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        GlassSurfaceStyle.entries.forEach { style ->
-            val selected = activePreset == style
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) IosBlue else unselectedBg)
-                    .then(
-                        if (selected) {
-                            Modifier
-                        } else {
-                            Modifier.border(0.75.dp, unselectedBorder, CircleShape)
-                        }
-                    )
-                    .pressScale(0.96f)
-                    .clickable(role = Role.Button) { onSelectPreset(style) }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = style.localizedTitle(),
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    IosLiquidGlassSegmentedControl(
+        items = options,
+        selectedIndex = selectedIndex,
+        onSelectIndex = { index -> onSelectPreset(entries[index]) },
+        enabled = enabled,
+        height = 40.dp,
+        fontSize = 13.5.sp,
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable
@@ -1021,20 +1553,348 @@ private fun GlassSurfaceStyle.localizedDescription(): String = when (this) {
 @Composable
 private fun GlassSurfaceStyleSelectorCard(
     selectedStyle: GlassSurfaceStyle,
+    enabled: Boolean = true,
     descriptionFor: @Composable (GlassSurfaceStyle) -> String = { it.localizedDescription() },
-    onSelectStyle: (GlassSurfaceStyle) -> Unit
+    onSelectStyle: (GlassSurfaceStyle) -> Unit,
+    footerContent: (@Composable ColumnScope.() -> Unit)? = null
 ) {
-    IosSettingsCard {
-        val styles = GlassSurfaceStyle.entries
-        styles.forEachIndexed { index, style ->
-            IosSettingsRow(
-                title = style.localizedTitle(),
-                subtitle = descriptionFor(style),
-                showCheckmark = selectedStyle == style,
-                onClick = { onSelectStyle(style) }
-            )
-            if (index < styles.lastIndex) {
+    Box(modifier = Modifier.alpha(if (enabled) 1f else 0.45f)) {
+        IosSettingsCard {
+            val styles = GlassSurfaceStyle.entries
+            styles.forEachIndexed { index, style ->
+                IosSettingsRow(
+                    title = style.localizedTitle(),
+                    subtitle = descriptionFor(style),
+                    showCheckmark = selectedStyle == style,
+                    onClick = { if (enabled) onSelectStyle(style) }
+                )
+                if (index < styles.lastIndex) {
+                    IosSettingsDivider()
+                }
+            }
+            footerContent?.invoke(this)
+        }
+    }
+}
+
+private fun sectionHeaderBadge(
+    section: com.ios27.appstore.data.settings.GlassSurfaceSection,
+    sectionStyle: GlassSurfaceStyle,
+    storedConfig: LiquidGlassConfig,
+    isPerfOverride: Boolean
+): (@Composable () -> Unit)? {
+    if (isPerfOverride || sectionStyle == GlassSurfaceStyle.SOLID) return null
+    val hasCustom = storedConfig.customTuningFor(section) != null
+    return when {
+        hasCustom -> { { GlassSectionStatusBadge(isCustom = true) } }
+        storedConfig.applyBarTuningToAll -> { { GlassSectionStatusBadge(isCustom = false) } }
+        else -> null
+    }
+}
+
+@Composable
+private fun GlassSectionStatusBadge(isCustom: Boolean) {
+    val accent = if (isCustom) IosBlue else MaterialTheme.colorScheme.primary
+    val label = if (isCustom) {
+        stringResource(R.string.settings_lg_custom_badge)
+    } else {
+        stringResource(R.string.settings_lg_synced_badge)
+    }
+    Text(
+        text = label,
+        color = accent,
+        fontSize = 12.5.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        softWrap = false,
+        modifier = Modifier.padding(end = 8.dp)
+    )
+}
+
+@Composable
+private fun GlassSectionTuningDisclosure(
+    section: com.ios27.appstore.data.settings.GlassSurfaceSection,
+    sectionStyle: GlassSurfaceStyle,
+    storedConfig: LiquidGlassConfig,
+    navBarConfig: LiquidGlassNavBarConfig,
+    isPerfOverride: Boolean,
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    onLiveTuningChange: (com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning?) -> Unit,
+    onSetCustomSurfaceTuning: (
+        com.ios27.appstore.data.settings.GlassSurfaceSection,
+        com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning?
+    ) -> Unit
+) {
+    val isSolid = sectionStyle == GlassSurfaceStyle.SOLID
+    val isFrosted = sectionStyle == GlassSurfaceStyle.FROSTED
+    val canExpand = !isSolid && !isPerfOverride
+    LaunchedEffect(canExpand) {
+        if (!canExpand && expanded) onExpandedChange(false)
+    }
+    val chevronRot by animateFloatAsState(
+        targetValue = if (expanded && canExpand) 180f else 0f,
+        label = "sectionTuningChevron_$section"
+    )
+
+    val customTuning = storedConfig.customTuningFor(section)
+    val displayedTuning = customTuning
+        ?: if (storedConfig.applyBarTuningToAll) {
+            com.ios27.appstore.data.settings.GlassSurfaceOpticalTuning.fromNavBar(navBarConfig)
+        } else {
+            defaultSeedOpticalTuning(section)
+        }
+    var liveTuning by remember(section) { mutableStateOf(displayedTuning) }
+    LaunchedEffect(displayedTuning) {
+        liveTuning = displayedTuning
+        onLiveTuningChange(null)
+    }
+
+    val statusText = when {
+        customTuning != null -> stringResource(R.string.settings_lg_custom_badge)
+        storedConfig.applyBarTuningToAll -> stringResource(R.string.settings_lg_synced_badge)
+        else -> stringResource(R.string.settings_lg_default_badge)
+    }
+    val statusColor = when {
+        customTuning != null -> Color(0xFF007AFF)
+        storedConfig.applyBarTuningToAll -> MaterialTheme.colorScheme.primary
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    IosSettingsDivider()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .alpha(if (canExpand) 1f else 0.38f)
+            .clickable(enabled = canExpand) { onExpandedChange(!expanded) }
+            .padding(horizontal = 16.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = stringResource(R.string.settings_lg_tuning_and_effects),
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 15.5.sp,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = statusText,
+            color = statusColor,
+            fontSize = 13.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+        Spacer(Modifier.width(6.dp))
+        Icon(
+            imageVector = Icons.Rounded.KeyboardArrowDown,
+            contentDescription = stringResource(R.string.settings_lg_tuning_and_effects),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier
+                .size(20.dp)
+                .rotate(chevronRot)
+        )
+    }
+
+    AnimatedVisibility(
+        visible = expanded && canExpand,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
+        val dpUnit = stringResource(R.string.glass_unit_dp)
+        val seedDefaults = remember(section) { defaultSeedOpticalTuning(section) }
+        val isCards = section == com.ios27.appstore.data.settings.GlassSurfaceSection.CARDS
+        val lensEnabled = !isCards && !isFrosted
+
+        Column(modifier = Modifier.fillMaxWidth()) {
+            if (customTuning != null) {
+                val actionLabel = if (storedConfig.applyBarTuningToAll) {
+                    stringResource(R.string.settings_lg_sync_with_bar)
+                } else {
+                    stringResource(R.string.settings_lg_reset_to_default)
+                }
+                val actionInteraction = remember { MutableInteractionSource() }
+                val actionPressed by actionInteraction.collectIsPressedAsState()
                 IosSettingsDivider()
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Text(
+                        text = actionLabel,
+                        color = IosBlue.copy(alpha = if (actionPressed) 0.52f else 1f),
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier
+                            .clickable(
+                                interactionSource = actionInteraction,
+                                indication = null,
+                                role = Role.Button
+                            ) {
+                                onLiveTuningChange(null)
+                                onSetCustomSurfaceTuning(section, null)
+                            }
+                            .padding(horizontal = 4.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            IosSettingsDivider()
+            NavBarTuningSliderRow(
+                label = stringResource(R.string.glass_blur_radius),
+                valueText = "${String.format(Locale.US, "%.1f", liveTuning.blurRadiusDp)} $dpUnit",
+                value = liveTuning.blurRadiusDp.coerceIn(0f, if (isCards) 28f else 32f),
+                valueRange = if (isCards) 0f..28f else 0f..32f,
+                defaultValue = seedDefaults.blurRadiusDp,
+                onValueChange = { next ->
+                    val updated = liveTuning.copy(blurRadiusDp = next)
+                    liveTuning = updated
+                    onLiveTuningChange(updated)
+                },
+                onValueChangeFinished = {
+                    onSetCustomSurfaceTuning(section, liveTuning)
+                }
+            )
+
+            if (!isCards) {
+                IosSettingsDivider()
+                NavBarTuningSliderRow(
+                    label = stringResource(R.string.glass_refraction_height),
+                    valueText = "${String.format(Locale.US, "%.1f", liveTuning.refractionHeightDp)} $dpUnit",
+                    value = liveTuning.refractionHeightDp,
+                    valueRange = 0f..48f,
+                    defaultValue = seedDefaults.refractionHeightDp,
+                    enabled = lensEnabled,
+                    onValueChange = { next ->
+                        val updated = liveTuning.copy(refractionHeightDp = next)
+                        liveTuning = updated
+                        onLiveTuningChange(updated)
+                    },
+                    onValueChangeFinished = {
+                        onSetCustomSurfaceTuning(section, liveTuning)
+                    }
+                )
+
+                IosSettingsDivider()
+                NavBarTuningSliderRow(
+                    label = stringResource(R.string.glass_refraction_amount),
+                    valueText = "${String.format(Locale.US, "%.1f", liveTuning.refractionAmountDp)} $dpUnit",
+                    value = liveTuning.refractionAmountDp,
+                    valueRange = 0f..64f,
+                    defaultValue = seedDefaults.refractionAmountDp,
+                    enabled = lensEnabled,
+                    onValueChange = { next ->
+                        val updated = liveTuning.copy(refractionAmountDp = next)
+                        liveTuning = updated
+                        onLiveTuningChange(updated)
+                    },
+                    onValueChangeFinished = {
+                        onSetCustomSurfaceTuning(section, liveTuning)
+                    }
+                )
+            }
+
+            IosSettingsDivider()
+            NavBarTuningSliderRow(
+                label = stringResource(R.string.glass_tint_opacity),
+                valueText = "${(liveTuning.tintOpacity * 100f).roundToInt()}%",
+                value = liveTuning.tintOpacity,
+                valueRange = 0f..1f,
+                defaultValue = seedDefaults.tintOpacity,
+                onValueChange = { next ->
+                    val updated = liveTuning.copy(tintOpacity = next)
+                    liveTuning = updated
+                    onLiveTuningChange(updated)
+                },
+                onValueChangeFinished = {
+                    onSetCustomSurfaceTuning(section, liveTuning)
+                }
+            )
+
+            if (isCards) {
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_edge_highlight),
+                    subtitle = stringResource(R.string.glass_effect_edge_highlight_sub),
+                    checked = liveTuning.edgeHighlight,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(edgeHighlight = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
+            } else {
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_vibrancy),
+                    subtitle = stringResource(R.string.glass_effect_vibrancy_sub),
+                    checked = liveTuning.vibrancy,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(vibrancy = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_depth),
+                    subtitle = stringResource(R.string.glass_effect_depth_sub),
+                    checked = liveTuning.depthEffect,
+                    enabled = lensEnabled,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(depthEffect = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_chromatic),
+                    subtitle = stringResource(R.string.glass_effect_chromatic_sub),
+                    checked = liveTuning.chromaticAberration,
+                    enabled = lensEnabled,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(chromaticAberration = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_edge_highlight),
+                    subtitle = stringResource(R.string.glass_effect_edge_highlight_sub),
+                    checked = liveTuning.edgeHighlight,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(edgeHighlight = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_glow),
+                    subtitle = stringResource(R.string.glass_effect_glow_sub),
+                    checked = liveTuning.glassGlow,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(glassGlow = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
+                IosSettingsDivider()
+                GlassEffectToggleRow(
+                    title = stringResource(R.string.glass_effect_shadow),
+                    subtitle = stringResource(R.string.glass_effect_shadow_sub),
+                    checked = liveTuning.shadowEnabled,
+                    onCheckedChange = { checked ->
+                        val next = liveTuning.copy(shadowEnabled = checked)
+                        liveTuning = next
+                        onSetCustomSurfaceTuning(section, next)
+                    }
+                )
             }
         }
     }
@@ -1056,6 +1916,7 @@ internal fun NavBarCustomizationSubPage(
     val isDark = LocalAppColors.current.isDark
     val canvasBackground = if (isDark) Color(0xFF000000) else Color(0xFFF2F2F7)
     val styleMode = navBarConfig.styleMode
+    val appSettings by SettingsRepository.settings.collectAsState()
 
     val showBlurSlider = styleMode != NavBarGlassStyle.CLEAR && styleMode != NavBarGlassStyle.SOLID
     val showRefractionSliders = styleMode != NavBarGlassStyle.FROSTED && styleMode != NavBarGlassStyle.SOLID
@@ -1064,6 +1925,10 @@ internal fun NavBarCustomizationSubPage(
     var liveNavBarConfig by remember { mutableStateOf(navBarConfig) }
     LaunchedEffect(navBarConfig) {
         liveNavBarConfig = navBarConfig
+    }
+    var liveSideVerticalBias by remember { mutableFloatStateOf(appSettings.sideNavBarVerticalBias) }
+    LaunchedEffect(appSettings.sideNavBarVerticalBias) {
+        liveSideVerticalBias = appSettings.sideNavBarVerticalBias
     }
 
     Column(
@@ -1083,6 +1948,8 @@ internal fun NavBarCustomizationSubPage(
             RealisticLiquidGlassNavBarPreview(
                 navBarConfig = liveNavBarConfig,
                 tabOrder = tabOrder,
+                sideNavBarEdge = appSettings.sideNavBarEdge,
+                sideNavBarVerticalBias = liveSideVerticalBias,
                 interactive = true
             )
             Spacer(Modifier.height(6.dp))
@@ -1123,6 +1990,7 @@ internal fun NavBarCustomizationSubPage(
             IosSettingsCard {
                 NavBarDisplayModeRows(
                     displayMode = navBarConfig.displayMode,
+                    enabled = navBarConfig.barPosition != NavBarPosition.SIDE,
                     onSelectDisplayMode = { mode ->
                         onUpdateNavBarConfig { it.copy(displayMode = mode) }
                     }
@@ -1144,35 +2012,30 @@ internal fun NavBarCustomizationSubPage(
 
             Spacer(Modifier.height(22.dp))
 
-            // Glass Tuning Card (strictly mode-aware; zero corner radius / droplet sliders)
-            AnimatedVisibility(
-                visible = showTuningCard,
-                enter = fadeIn() + expandVertically(),
-                exit = fadeOut() + shrinkVertically()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    IosSettingsSectionTitle(stringResource(R.string.glass_tuning))
-                    IosSettingsCard {
-                        NavBarTuningSlidersContent(
-                            navBarConfig = liveNavBarConfig,
-                            onLiveNavBarConfigChange = { transform ->
-                                liveNavBarConfig = transform(liveNavBarConfig)
-                            },
-                            onCommitNavBarConfig = {
-                                val committed = liveNavBarConfig
-                                onUpdateNavBarConfig {
-                                    it.copy(
-                                        blurRadiusDp = committed.blurRadiusDp,
-                                        refractionHeightDp = committed.refractionHeightDp,
-                                        refractionAmountDp = committed.refractionAmountDp,
-                                        tintOpacity = committed.tintOpacity
-                                    )
-                                }
+            // Glass Tuning Card (Bar width always available across all 4 styles; optical sliders mode-aware)
+            Column(modifier = Modifier.fillMaxWidth()) {
+                IosSettingsSectionTitle(stringResource(R.string.glass_tuning))
+                IosSettingsCard {
+                    NavBarTuningSlidersContent(
+                        navBarConfig = liveNavBarConfig,
+                        onLiveNavBarConfigChange = { transform ->
+                            liveNavBarConfig = transform(liveNavBarConfig)
+                        },
+                        onCommitNavBarConfig = {
+                            val committed = liveNavBarConfig
+                            onUpdateNavBarConfig {
+                                it.copy(
+                                    barWidthLevel = committed.clampedBarWidthLevel,
+                                    blurRadiusDp = committed.blurRadiusDp,
+                                    refractionHeightDp = committed.refractionHeightDp,
+                                    refractionAmountDp = committed.refractionAmountDp,
+                                    tintOpacity = committed.tintOpacity
+                                )
                             }
-                        )
-                    }
-                    Spacer(Modifier.height(22.dp))
+                        }
+                    )
                 }
+                Spacer(Modifier.height(22.dp))
             }
 
             // Effects Card (all 8 toggles with exact required subtitles)
@@ -1190,47 +2053,72 @@ internal fun NavBarCustomizationSubPage(
 @Composable
 private fun NavBarPositionPillBar(
     selectedPosition: NavBarPosition,
-    isDark: Boolean,
+    @Suppress("UNUSED_PARAMETER") isDark: Boolean,
     onSelectPosition: (NavBarPosition) -> Unit
 ) {
-    val unselectedBg = if (isDark) Color(0xFF1C1C1E) else Color.White
-    val unselectedBorder = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f)
+    val layout = LocalAppWindowLayout.current
+    val entries = NavBarPosition.entries
+    val options = entries.map { position ->
+        when (position) {
+            NavBarPosition.AUTO -> stringResource(R.string.common_auto)
+            NavBarPosition.TOP -> stringResource(R.string.glass_nav_position_top)
+            NavBarPosition.BOTTOM -> stringResource(R.string.glass_nav_position_bottom)
+            NavBarPosition.SIDE -> stringResource(R.string.settings_nav_bar_position_side)
+        }
+    }
+    val selectedIndex = entries.indexOf(selectedPosition).coerceAtLeast(0)
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    IosLiquidGlassSegmentedControl(
+        items = options,
+        selectedIndex = selectedIndex,
+        onSelectIndex = { index -> onSelectPosition(entries[index]) },
+        height = 40.dp,
+        fontSize = if (layout.isTablet) 13.sp else 12.sp,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@Composable
+private fun SideNavBarOptionsBlock(
+    edge: SideNavBarEdge,
+    verticalBias: Float,
+    @Suppress("UNUSED_PARAMETER") isDark: Boolean,
+    onSelectEdge: (SideNavBarEdge) -> Unit,
+    onVerticalBiasChange: (Float) -> Unit,
+    onVerticalBiasCommit: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
     ) {
-        NavBarPosition.entries.forEach { position ->
-            val selected = selectedPosition == position
-            val label = when (position) {
-                NavBarPosition.AUTO -> stringResource(R.string.common_auto)
-                NavBarPosition.TOP -> stringResource(R.string.glass_nav_position_top)
-                NavBarPosition.BOTTOM -> stringResource(R.string.glass_nav_position_bottom)
-            }
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp)
-                    .clip(CircleShape)
-                    .background(if (selected) IosBlue else unselectedBg)
-                    .then(
-                        if (selected) Modifier
-                        else Modifier.border(0.75.dp, unselectedBorder, CircleShape)
-                    )
-                    .pressScale(0.96f)
-                    .clickable(role = Role.Button) { onSelectPosition(position) }
-                    .padding(horizontal = 10.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = label,
-                    color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface,
-                    fontSize = 13.5.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        IosSettingsSectionTitle(stringResource(R.string.settings_side_bar_edge))
+        IosLiquidGlassSegmentedControl(
+            items = listOf(
+                stringResource(R.string.settings_side_bar_left),
+                stringResource(R.string.settings_side_bar_right)
+            ),
+            selectedIndex = if (edge == SideNavBarEdge.LEFT) 0 else 1,
+            onSelectIndex = { index ->
+                onSelectEdge(if (index == 0) SideNavBarEdge.LEFT else SideNavBarEdge.RIGHT)
+            },
+            height = 40.dp,
+            fontSize = 13.5.sp,
+            modifier = Modifier.fillMaxWidth()
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        IosSettingsCard {
+            NavBarTuningSliderRow(
+                label = stringResource(R.string.settings_side_bar_vertical_position),
+                valueText = "${(verticalBias.coerceIn(0f, 1f) * 100f).roundToInt()}%",
+                value = verticalBias.coerceIn(0f, 1f),
+                valueRange = 0f..1f,
+                defaultValue = SettingsRepository.DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS,
+                onValueChange = onVerticalBiasChange,
+                onValueChangeFinished = onVerticalBiasCommit
+            )
         }
     }
 }
@@ -1238,23 +2126,39 @@ private fun NavBarPositionPillBar(
 @Composable
 private fun NavBarDisplayModeRows(
     displayMode: NavBarDisplayMode,
+    enabled: Boolean = true,
     onSelectDisplayMode: (NavBarDisplayMode) -> Unit
 ) {
+    val displayOptionsAlpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.36f,
+        animationSpec = tween(durationMillis = 180),
+        label = "tabDisplayDimAlpha"
+    )
     val modes = NavBarDisplayMode.entries
-    modes.forEachIndexed { index, mode ->
-        val label = when (mode) {
-            NavBarDisplayMode.AUTO -> stringResource(R.string.common_auto)
-            NavBarDisplayMode.ICONS_AND_LABELS -> stringResource(R.string.glass_nav_display_icons_labels)
-            NavBarDisplayMode.ICONS_ONLY -> stringResource(R.string.glass_nav_display_icons_only)
-            NavBarDisplayMode.LABELS_ONLY -> stringResource(R.string.glass_nav_display_labels_only)
-        }
-        IosSettingsRow(
-            title = label,
-            showCheckmark = displayMode == mode,
-            onClick = { onSelectDisplayMode(mode) }
-        )
-        if (index < modes.lastIndex) {
-            IosSettingsDivider()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = displayOptionsAlpha }
+    ) {
+        modes.forEachIndexed { index, mode ->
+            val label = when (mode) {
+                NavBarDisplayMode.AUTO -> stringResource(R.string.common_auto)
+                NavBarDisplayMode.ICONS_AND_LABELS -> stringResource(R.string.glass_nav_display_icons_labels)
+                NavBarDisplayMode.ICONS_ONLY -> stringResource(R.string.glass_nav_display_icons_only)
+                NavBarDisplayMode.LABELS_ONLY -> stringResource(R.string.glass_nav_display_labels_only)
+            }
+            IosSettingsRow(
+                title = label,
+                showCheckmark = displayMode == mode,
+                onClick = if (enabled) {
+                    { onSelectDisplayMode(mode) }
+                } else {
+                    null
+                }
+            )
+            if (index < modes.lastIndex) {
+                IosSettingsDivider()
+            }
         }
     }
 }
@@ -1292,12 +2196,40 @@ private fun NavBarTuningSlidersContent(
     val styleMode = navBarConfig.styleMode
     val showBlurSlider = styleMode != NavBarGlassStyle.CLEAR && styleMode != NavBarGlassStyle.SOLID
     val showRefractionSliders = styleMode != NavBarGlassStyle.FROSTED && styleMode != NavBarGlassStyle.SOLID
-    val showTintSlider = styleMode != NavBarGlassStyle.CLEAR
+    val showTintSlider = styleMode != NavBarGlassStyle.CLEAR && styleMode != NavBarGlassStyle.SOLID
     val dpUnit = stringResource(R.string.glass_unit_dp)
+    val defaultBadge = stringResource(R.string.settings_lg_default_badge)
+    val haptics = LocalHapticFeedback.current
 
-    var hasVisibleAbove = false
+    val widthLevel = navBarConfig.clampedBarWidthLevel
+    val widthValueText = if (widthLevel == LiquidGlassNavBarConfig.DEFAULT_BAR_WIDTH_LEVEL) {
+        "$widthLevel · $defaultBadge"
+    } else {
+        widthLevel.toString()
+    }
+    NavBarTuningSliderRow(
+        label = stringResource(R.string.glass_bar_width),
+        valueText = widthValueText,
+        value = widthLevel.toFloat(),
+        valueRange = LiquidGlassNavBarConfig.MIN_BAR_WIDTH_LEVEL.toFloat()..LiquidGlassNavBarConfig.MAX_BAR_WIDTH_LEVEL.toFloat(),
+        defaultValue = LiquidGlassNavBarConfig.DEFAULT_BAR_WIDTH_LEVEL.toFloat(),
+        onValueChange = { raw ->
+            val snapped = raw.roundToInt().coerceIn(
+                LiquidGlassNavBarConfig.MIN_BAR_WIDTH_LEVEL,
+                LiquidGlassNavBarConfig.MAX_BAR_WIDTH_LEVEL
+            )
+            if (snapped != navBarConfig.clampedBarWidthLevel) {
+                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onLiveNavBarConfigChange { it.copy(barWidthLevel = snapped) }
+            }
+        },
+        onValueChangeFinished = onCommitNavBarConfig
+    )
+
+    var hasVisibleAbove = true
 
     if (showBlurSlider) {
+        if (hasVisibleAbove) IosSettingsDivider()
         hasVisibleAbove = true
         NavBarTuningSliderRow(
             label = stringResource(R.string.glass_blur_radius),
@@ -1449,6 +2381,7 @@ private fun NavBarTuningSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     defaultValue: Float,
+    enabled: Boolean = true,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit
 ) {
@@ -1458,6 +2391,7 @@ private fun NavBarTuningSliderRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.42f)
             .padding(horizontal = 16.dp, vertical = 11.dp)
     ) {
         Row(
@@ -1486,6 +2420,7 @@ private fun NavBarTuningSliderRow(
             onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
             defaultValue = defaultValue,
+            enabled = enabled,
             surfaceColor = cardSurfaceColor,
             modifier = Modifier.fillMaxWidth()
         )
@@ -1497,13 +2432,17 @@ private fun GlassEffectToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { clip = false }
-            .clickable { onCheckedChange(!checked) }
+            .graphicsLayer {
+                clip = false
+                alpha = if (enabled) 1f else 0.45f
+            }
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -1529,6 +2468,7 @@ private fun GlassEffectToggleRow(
         Spacer(Modifier.width(10.dp))
         IosLiquidGlassSwitch(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = onCheckedChange
         )
     }
@@ -2506,13 +3446,23 @@ fun GeoBlockAlertDialog(
  * -------------------------------------------------------------------------- */
 
 @Composable
+private fun isPortraitDeviceOrientation(): Boolean {
+    val configuration = LocalConfiguration.current
+    return configuration.orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT ||
+        configuration.screenHeightDp >= configuration.screenWidthDp
+}
+
+@Composable
 private fun RealisticLiquidGlassNavBarPreview(
     navBarConfig: LiquidGlassNavBarConfig,
     tabOrder: List<AppTab> = AppTab.DefaultOrder,
     modifier: Modifier = Modifier,
+    sideNavBarEdge: SideNavBarEdge = SideNavBarEdge.RIGHT,
+    sideNavBarVerticalBias: Float = SettingsRepository.DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS,
     initialSelectedTabId: Int = AppTab.TODAY.id,
     interactive: Boolean = true,
-    previewHeight: Dp = 156.dp
+    previewHeight: Dp = 156.dp,
+    floatingElevation: Dp = 0.dp
 ) {
     val isDark = LocalAppColors.current.isDark
     val previewBackdrop = rememberLayerBackdrop()
@@ -2520,15 +3470,60 @@ private fun RealisticLiquidGlassNavBarPreview(
         mutableIntStateOf(initialSelectedTabId.coerceIn(0, 4))
     }
 
-    val cardShape = RoundedCornerShape(24.dp)
-    val rimColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+    val layout = LocalAppWindowLayout.current
+    val isPortraitOrientation = isPortraitDeviceOrientation()
+    val isSidePreview = navBarConfig.barPosition == NavBarPosition.SIDE
+    val isPortraitSidePreview = isPortraitOrientation && isSidePreview
 
-    Box(
+    val animatedCornerRadius by animateDpAsState(
+        targetValue = if (isPortraitSidePreview) 26.dp else 24.dp,
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f),
+        label = "previewCardCornerRadius"
+    )
+    val cardShape = RoundedCornerShape(animatedCornerRadius)
+    val rimColor = if (isDark) {
+        Color.White.copy(alpha = 0.14f)
+    } else {
+        Color.Black.copy(alpha = if (isPortraitSidePreview) 0.10f else 0.08f)
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(previewHeight)
-            .graphicsLayer { clip = false }
+            .graphicsLayer { clip = false },
+        contentAlignment = Alignment.Center
     ) {
+        val portraitScale = ((previewHeight - 188.dp) / (298.dp - 188.dp)).coerceIn(0f, 1f)
+        val targetCardWidth = if (isPortraitSidePreview) {
+            lerp(118.dp, 174.dp, portraitScale).coerceAtMost(maxWidth)
+        } else {
+            maxWidth
+        }
+        val animatedCardWidth by animateDpAsState(
+            targetValue = targetCardWidth,
+            animationSpec = spring(dampingRatio = 0.82f, stiffness = 340f),
+            label = "previewCardWidth"
+        )
+
+        val cardShadowModifier = if (floatingElevation > 0.5.dp) {
+            Modifier.shadow(
+                elevation = floatingElevation,
+                shape = cardShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (isDark) 0.65f else 0.22f),
+                spotColor = Color.Black.copy(alpha = if (isDark) 0.65f else 0.22f)
+            )
+        } else {
+            Modifier
+        }
+
+        Box(
+            modifier = Modifier
+                .width(animatedCardWidth)
+                .height(previewHeight)
+                .then(cardShadowModifier)
+                .graphicsLayer { clip = false }
+        ) {
         Box(
             modifier = Modifier
                 .matchParentSize()
@@ -2548,57 +3543,191 @@ private fun RealisticLiquidGlassNavBarPreview(
                 .border(0.75.dp, rimColor, cardShape)
         )
 
-        val layout = LocalAppWindowLayout.current
-        val previewTopBar = navBarConfig.barPosition == NavBarPosition.TOP ||
+        val effectivePreviewIsTop = navBarConfig.barPosition == NavBarPosition.TOP ||
             (navBarConfig.barPosition == NavBarPosition.AUTO && layout.isTablet)
         val previewDisplayMode = when (navBarConfig.displayMode) {
             NavBarDisplayMode.AUTO ->
-                if (layout.isTablet && previewTopBar) NavBarDisplayMode.AUTO
+                if (layout.isTablet && effectivePreviewIsTop) NavBarDisplayMode.AUTO
                 else NavBarDisplayMode.ICONS_AND_LABELS
             else -> navBarConfig.displayMode
         }
 
-        if (previewTopBar) {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, start = 8.dp, end = 8.dp)
-                    .graphicsLayer { clip = false },
-                contentAlignment = Alignment.Center
-            ) {
-                TabletFloatingTabPill(
-                    activeTabId = selectedTabId,
-                    hasActiveHighlight = true,
-                    onSelectTab = { tappedId ->
-                        if (interactive) {
-                            selectedTabId = tappedId
-                        }
-                    },
-                    screenBackdrop = previewBackdrop,
-                    navBarConfig = navBarConfig,
-                    tabOrder = tabOrder,
-                    maxPillWidth = maxWidth,
-                    displayMode = previewDisplayMode,
-                    isCompactWidth = !layout.isTablet,
-                    interactive = interactive
-                )
-            }
-        } else {
-            LiquidGlassNavigationBar(
-                selectedTab = selectedTabId,
-                searchActive = selectedTabId == AppTab.SEARCH.id,
-                onTab = { tappedId ->
-                    if (interactive) {
-                        selectedTabId = tappedId
+        val targetVerticalBias = if (effectivePreviewIsTop) -1f else 1f
+        val animatedVerticalBias by animateFloatAsState(
+            targetValue = targetVerticalBias,
+            animationSpec = spring(
+                dampingRatio = 0.78f,
+                stiffness = 320f
+            ),
+            label = "previewNavBarVerticalGlide"
+        )
+
+        val targetSideHorizontalBias = if (sideNavBarEdge == SideNavBarEdge.LEFT) -1f else 1f
+        val animatedSideHorizontalBias by animateFloatAsState(
+            targetValue = targetSideHorizontalBias,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+            label = "previewSideHorizontalBias"
+        )
+        val targetSideVerticalBias = (-1f + 2f * sideNavBarVerticalBias.coerceIn(0f, 1f)).coerceIn(-1f, 1f)
+        val animatedSideVerticalBias by animateFloatAsState(
+            targetValue = targetSideVerticalBias,
+            animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f),
+            label = "previewSideVerticalBias"
+        )
+
+        Crossfade(
+            targetState = isSidePreview,
+            animationSpec = tween(durationMillis = 180),
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { clip = false },
+            label = "previewOrientationCrossfade"
+        ) { showSide ->
+            if (showSide) {
+                val outerLayoutDirection = LocalLayoutDirection.current
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { clip = false }
+                ) {
+                    val previewSlotH: Dp
+                    val previewPillW: Dp
+                    val previewIconSz: Dp
+                    val previewVertPad: Dp
+                    val previewBleed: Dp
+                    val previewSidePadH: Dp
+                    val previewSidePadV: Dp
+                    val previewWidthScale = navBarConfig.barWidthScale
+                    if (isPortraitSidePreview) {
+                        // Keep mini vertical slotHeight fixed while scaling only horizontal pillWidth
+                        previewSlotH = lerp(16.dp, 23.dp, portraitScale)
+                        previewPillW = (lerp(22.dp, 29.dp, portraitScale) * previewWidthScale).coerceIn(18.dp, 34.dp)
+                        previewIconSz = (lerp(10.5.dp, 12.5.dp, portraitScale) * previewWidthScale).coerceIn(8.5.dp, 15.dp)
+                        previewVertPad = 3.dp
+                        previewBleed = 2.dp
+                        previewSidePadH = 8.dp
+                        previewSidePadV = 12.dp
+                    } else {
+                        val innerPreviewHeight = (maxHeight - 16.dp).coerceAtLeast(80.dp)
+                        val miniVerticalPadding = 2.dp
+                        val targetMiniRailHeight = (innerPreviewHeight * 0.46f).coerceIn(58.dp, 86.dp)
+                        previewSlotH = ((targetMiniRailHeight - miniVerticalPadding * 2) / 5f).coerceIn(11.dp, 16.5.dp)
+                        previewPillW = ((previewSlotH + 4.dp) * previewWidthScale).coerceIn(13.dp, 25.dp)
+                        previewIconSz = (previewSlotH * 0.60f * previewWidthScale).coerceIn(6.5.dp, 12.dp)
+                        previewVertPad = miniVerticalPadding
+                        previewBleed = 6.dp
+                        previewSidePadH = 10.dp
+                        previewSidePadV = 8.dp
                     }
-                },
-                collapsed = false,
-                screenBackdrop = previewBackdrop,
-                modifier = Modifier.align(Alignment.BottomCenter),
-                navBarConfig = navBarConfig,
-                tabOrder = tabOrder
-            )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = previewSidePadH, vertical = previewSidePadV)
+                                .graphicsLayer { clip = false }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(
+                                        BiasAlignment(
+                                            horizontalBias = animatedSideHorizontalBias,
+                                            verticalBias = animatedSideVerticalBias
+                                        )
+                                    )
+                                    .graphicsLayer { clip = false }
+                            ) {
+                                CompositionLocalProvider(LocalLayoutDirection provides outerLayoutDirection) {
+                                    SideLiquidGlassNavigationBar(
+                                        selectedTab = selectedTabId,
+                                        onTab = { tappedId ->
+                                            if (interactive) {
+                                                selectedTabId = tappedId
+                                            }
+                                        },
+                                        screenBackdrop = previewBackdrop,
+                                        navBarConfig = navBarConfig,
+                                        tabOrder = tabOrder,
+                                        pillWidth = previewPillW,
+                                        slotHeight = previewSlotH,
+                                        verticalPadding = previewVertPad,
+                                        iconSize = previewIconSz,
+                                        bleed = previewBleed,
+                                        interactive = interactive
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                // Single continuously mounted vertical-glide slot using real layout coordinates
+                // (BiasAlignment) so LayerBackdrop refraction/blur stays 100% aligned mid-flight.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = 8.dp, bottom = 6.dp)
+                        .graphicsLayer { clip = false }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(BiasAlignment(horizontalBias = 0f, verticalBias = animatedVerticalBias))
+                            .fillMaxWidth()
+                            .graphicsLayer { clip = false },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Crossfade(
+                            targetState = effectivePreviewIsTop,
+                            animationSpec = tween(durationMillis = 140),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer { clip = false },
+                            label = "previewNavBarStyleCrossfade"
+                        ) { isTop ->
+                            if (isTop) {
+                                BoxWithConstraints(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp)
+                                        .graphicsLayer { clip = false },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    TabletFloatingTabPill(
+                                        activeTabId = selectedTabId,
+                                        hasActiveHighlight = true,
+                                        onSelectTab = { tappedId ->
+                                            if (interactive) {
+                                                selectedTabId = tappedId
+                                            }
+                                        },
+                                        screenBackdrop = previewBackdrop,
+                                        navBarConfig = navBarConfig,
+                                        tabOrder = tabOrder,
+                                        maxPillWidth = maxWidth,
+                                        displayMode = previewDisplayMode,
+                                        isCompactWidth = !layout.isTablet,
+                                        interactive = interactive
+                                    )
+                                }
+                            } else {
+                                LiquidGlassNavigationBar(
+                                    selectedTab = selectedTabId,
+                                    searchActive = selectedTabId == AppTab.SEARCH.id,
+                                    onTab = { tappedId ->
+                                        if (interactive) {
+                                            selectedTabId = tappedId
+                                        }
+                                    },
+                                    collapsed = false,
+                                    screenBackdrop = previewBackdrop,
+                                    navBarConfig = navBarConfig,
+                                    tabOrder = tabOrder
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
         }
     }
 }

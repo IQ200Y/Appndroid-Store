@@ -27,6 +27,8 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -68,6 +70,7 @@ import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenu
 import com.ios27.appstore.ui.components.IosLiquidGlassMorphMenuHost
 import com.ios27.appstore.ui.components.IosMorphMenuAnchor
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.MorphMenuAlignment
 import com.ios27.appstore.ui.components.formatCount
 import com.ios27.appstore.ui.components.morphMenuAnchor
@@ -107,6 +110,8 @@ internal fun RatingsReviewsScreen(
 
     val glassConfig = LocalLiquidGlassConfig.current
     val reviewsHaze = rememberHazeState()
+    val listState = rememberLazyListState()
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val hasRating = uiState.ratingCount > 0L || uiState.rating > 0f
@@ -121,6 +126,7 @@ internal fun RatingsReviewsScreen(
             modifier = Modifier.fillMaxSize()
         ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .then(
@@ -304,11 +310,15 @@ internal fun RatingsReviewsScreen(
             }
         }
 
-        IosProgressiveStatusBarBlur(
-            hazeState = reviewsHaze,
-            extraHeightBelowStatusBar = 48.dp,
-            modifier = Modifier.align(Alignment.TopCenter)
-        )
+        if (statusBlurReveal.isVisible) {
+            IosProgressiveStatusBarBlur(
+                hazeState = reviewsHaze,
+                extraHeightBelowStatusBar = 48.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha }
+            )
+        }
 
         Row(
             modifier = Modifier

@@ -47,6 +47,8 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 data class ArcadeRibbonPillUiModel(
@@ -183,14 +185,22 @@ class ArcadeViewModel(
 
     private var activeFeedKey: Pair<String, String>? = null
     private var lastFetchedAtMillis: Long = 0L
+    private var isActiveSnapshotComplete: Boolean = false
     private var loadJob: Job? = null
     private var prefetchCoordinatorJob: Job? = null
 
     private val queueLock = Any()
     private val pendingPriorityQueue = ArrayDeque<String>()
     private val claimedShelfIds = HashSet<String>()
+    private val tailEnrichmentQueue = ArrayDeque<String>()
+    private val claimedTailShelfIds = HashSet<String>()
+    private val fastResolvedById = ConcurrentHashMap<String, List<AppInfo>>()
+    private val hadTransientFailure = AtomicBoolean(false)
 
     private var rawShelvesById: Map<String, ArcadeRawShelf> = emptyMap()
+    private var shelfOrderById: Map<String, Int> = emptyMap()
+    private var priorResolvedById: Map<String, ArcadeShelfUiModel> = emptyMap()
+    private var currentBypassNegativeCache: Boolean = false
     private var knownPlayPool: List<AppInfo> = emptyList()
 
     private val _uiState = MutableStateFlow(initInitialState())
@@ -265,7 +275,7 @@ class ArcadeViewModel(
             if (loadJob?.isActive == true) return
             val isFreshInMemory = lastFetchedAtMillis > 0L &&
                 (System.currentTimeMillis() - lastFetchedAtMillis) < ArcadeFeedRepository.STALE_REFRESH_INTERVAL_MS
-            if (_uiState.value.hasContent && isFreshInMemory) {
+            if (_uiState.value.hasContent && isActiveSnapshotComplete && isFreshInMemory) {
                 return
             }
         }
@@ -278,11 +288,18 @@ class ArcadeViewModel(
         synchronized(queueLock) {
             pendingPriorityQueue.clear()
             claimedShelfIds.clear()
+            tailEnrichmentQueue.clear()
+            claimedTailShelfIds.clear()
         }
+        fastResolvedById.clear()
+        hadTransientFailure.set(false)
 
         if (localeChanged) {
             rawShelvesById = emptyMap()
+            shelfOrderById = emptyMap()
+            priorResolvedById = emptyMap()
             lastFetchedAtMillis = 0L
+            isActiveSnapshotComplete = false
             ArcadeResolvedShelfCache.clear()
             _uiState.value = ArcadeUiState(isLoading = true)
         } else if (forceRefresh) {
@@ -299,19 +316,34 @@ class ArcadeViewModel(
                     if (diskSnapshot != null && (diskSnapshot.heroes.isNotEmpty() || diskSnapshot.shelves.isNotEmpty())) {
                         applyDiskSnapshot(diskSnapshot)
                         lastFetchedAtMillis = diskSnapshot.fetchedAtMillis
+                        isActiveSnapshotComplete = diskSnapshot.isComplete
                     }
                 }
 
+                // ONLY stop early when disk snapshot is BOTH fresh (< 4h) AND complete (isComplete == true).
                 if (!forceRefresh &&
                     diskSnapshot != null &&
                     _uiState.value.hasContent &&
-                    !arcadeFeedRepository.isTabSnapshotStale(diskSnapshot)
+                    arcadeFeedRepository.isTabSnapshotFreshAndComplete(diskSnapshot)
                 ) {
                     return@launch
                 }
 
-                // Stale disk cache already displayed (> 4h): freeze visible UI and persist fresh snapshot to disk ONLY.
-                val isSilentDiskOnlyRefresh = !forceRefresh && !localeChanged && _uiState.value.hasContent
+                // Stale complete disk cache already displayed (> 4h): freeze visible UI and resolve ALL shelves offscreen.
+                val isSilentDiskOnlyRefresh = !forceRefresh &&
+                    !localeChanged &&
+                    _uiState.value.hasContent &&
+                    (diskSnapshot?.isComplete != false)
+
+                val bypassNeg = forceRefresh
+                currentBypassNegativeCache = bypassNeg
+                priorResolvedById = if (!localeChanged && (forceRefresh || diskSnapshot?.isComplete == false)) {
+                    _uiState.value.shelves
+                        .filter { it.loadState == ArcadeShelfLoadState.RESOLVED && hasShelfContent(it) }
+                        .associateBy { it.id }
+                } else {
+                    emptyMap()
+                }
 
                 if (!NetworkMonitor.isOnline.value) {
                     _uiState.update {
@@ -330,6 +362,7 @@ class ArcadeViewModel(
 
                 knownPlayPool = playPool
                 rawShelvesById = applePage.shelves.associateBy { it.id }
+                shelfOrderById = applePage.shelves.withIndex().associate { (i, s) -> s.id to i }
 
                 if (applePage.heroItems.isEmpty() && applePage.shelves.isEmpty() && playPool.isEmpty()) {
                     _uiState.update {
@@ -358,18 +391,31 @@ class ArcadeViewModel(
                             rawHeroes = applePage.heroItems,
                             fallbackTrailers = fallbackTrailers,
                             existingPool = playPool,
-                            langCode = langCode
+                            langCode = langCode,
+                            bypassNegativeCache = bypassNeg
                         )
                     }
                     val topD = async {
                         val matched = if (topChartShelf != null) {
-                            arcadeFeedRepository.resolveLockups(topChartShelf.lockups, playPool, langCode, maxItems = 15)
+                            arcadeFeedRepository.resolveLockups(
+                                topChartShelf.lockups,
+                                playPool,
+                                langCode,
+                                maxItems = 15,
+                                bypassNegativeCache = bypassNeg
+                            )
                         } else emptyList()
                         topUpVerticalChart(matched, playPool)
                     }
                     val firstD = async {
                         if (firstLockupShelf != null) {
-                            arcadeFeedRepository.resolveLockups(firstLockupShelf.lockups.take(12), playPool, langCode, maxItems = 12)
+                            arcadeFeedRepository.resolveLockups(
+                                firstLockupShelf.lockups.take(12),
+                                playPool,
+                                langCode,
+                                maxItems = 12,
+                                bypassNegativeCache = bypassNeg
+                            )
                         } else emptyList()
                     }
                     Triple(heroD.await(), topD.await(), firstD.await())
@@ -417,6 +463,8 @@ class ArcadeViewModel(
                                     loadState = ArcadeShelfLoadState.RESOLVED,
                                     apps = topChartApps.toImmutableList()
                                 )
+                            } else {
+                                priorResolvedById[raw.id]?.let { initialShelves += it }
                             }
                         }
                         firstLockupShelf != null && raw.id == firstLockupShelf.id -> {
@@ -431,17 +479,28 @@ class ArcadeViewModel(
                                     loadState = ArcadeShelfLoadState.RESOLVED,
                                     apps = firstShelfApps.toImmutableList()
                                 )
+                            } else {
+                                priorResolvedById[raw.id]?.let { initialShelves += it }
                             }
                         }
                         else -> {
-                            initialShelves += ArcadeShelfUiModel(
-                                id = raw.id,
-                                title = raw.title,
-                                subtitle = raw.subtitle,
-                                contentType = raw.contentType,
-                                kind = raw.kind,
-                                loadState = ArcadeShelfLoadState.PENDING
-                            )
+                            val prior = priorResolvedById[raw.id]
+                            if (prior != null) {
+                                // Keep already-resolved shelf visible while refreshing in-place (zero skeleton flash!)
+                                initialShelves += prior
+                            } else if (raw.kind != ArcadeShelfKind.COMING_SOON &&
+                                raw.kind != ArcadeShelfKind.SHOWCASE
+                            ) {
+                                // Do not mount unverified COMING_SOON / SHOWCASE shelves as empty skeletons
+                                initialShelves += ArcadeShelfUiModel(
+                                    id = raw.id,
+                                    title = raw.title,
+                                    subtitle = raw.subtitle,
+                                    contentType = raw.contentType,
+                                    kind = raw.kind,
+                                    loadState = ArcadeShelfLoadState.PENDING
+                                )
+                            }
                             pendingToQueue += raw.id
                         }
                     }
@@ -452,7 +511,7 @@ class ArcadeViewModel(
                     .distinct()
                 val footerUi = buildFooterUi(applePage.footer, matchedIcons, storefront, langCode)
 
-                if (heroUi.isEmpty() && initialShelves.isEmpty()) {
+                if (heroUi.isEmpty() && initialShelves.isEmpty() && pendingToQueue.isEmpty()) {
                     _uiState.update {
                         it.copy(
                             isLoading = false,
@@ -464,7 +523,6 @@ class ArcadeViewModel(
                     return@launch
                 }
 
-                lastFetchedAtMillis = System.currentTimeMillis()
                 val nextState = ArcadeUiState(
                     ribbonPills = if (ribbonUi.isNotEmpty()) ribbonUi else _uiState.value.ribbonPills,
                     heroItems = if (heroUi.isNotEmpty()) heroUi else _uiState.value.heroItems,
@@ -477,21 +535,64 @@ class ArcadeViewModel(
                 ).withCurrentInstallSnapshot()
 
                 if (isSilentDiskOnlyRefresh) {
-                    // Disk-only silent refresh: never replace already-visible cards mid-session
-                    persistCurrentState(storefront, langCode, nextState)
+                    // Stale >4h complete cache already displayed: keep _uiState frozen and quietly
+                    // resolve ALL remaining shelves offscreen, then atomically save the COMPLETE snapshot.
+                    val offscreenGate = kotlinx.coroutines.sync.Semaphore(MAX_CONCURRENT_SHELVES)
+                    val resolvedOffscreen = coroutineScope {
+                        pendingToQueue.map { shelfId ->
+                            async {
+                                offscreenGate.acquire()
+                                try {
+                                    if (activeFeedKey != newKey) null
+                                    else resolveShelfOffscreen(shelfId, langCode, bypassNeg)
+                                } finally {
+                                    offscreenGate.release()
+                                }
+                            }
+                        }.mapNotNull { it.await() }
+                    }
+                    if (activeFeedKey != newKey) return@launch
+                    val mergedById = LinkedHashMap<String, ArcadeShelfUiModel>()
+                    initialShelves.filter { it.loadState == ArcadeShelfLoadState.RESOLVED }
+                        .forEach { mergedById[it.id] = it }
+                    resolvedOffscreen.forEach { mergedById[it.id] = it }
+                    val orderedComplete = mergedById.values.sortedBy { shelfOrderById[it.id] ?: Int.MAX_VALUE }
+                    val completeIcons = (resolvedHeroes.map { it.app } +
+                        orderedComplete.flatMap { it.apps } +
+                        orderedComplete.flatMap { it.trailers.map { t -> t.app } })
+                        .mapNotNull { it.iconUrl?.takeIf { u -> u.isNotBlank() } }
+                        .distinct()
+                    val completeState = nextState.copy(
+                        shelves = orderedComplete.toImmutableList(),
+                        footer = buildFooterUi(applePage.footer, completeIcons, storefront, langCode)
+                    )
+                    lastFetchedAtMillis = System.currentTimeMillis()
+                    isActiveSnapshotComplete = true
+                    persistCurrentState(storefront, langCode, completeState, isComplete = true)
                     return@launch
                 }
 
                 _uiState.value = nextState
                 cacheInPlayRepo(nextState)
-                persistCurrentState(storefront, langCode, nextState)
-
-                synchronized(queueLock) {
-                    pendingPriorityQueue.clear()
-                    claimedShelfIds.clear()
-                    pendingToQueue.forEach { pendingPriorityQueue.addLast(it) }
+                val allDoneAlready = pendingToQueue.isEmpty()
+                if (allDoneAlready) {
+                    lastFetchedAtMillis = System.currentTimeMillis()
+                    isActiveSnapshotComplete = true
                 }
-                ensurePrefetchWorkersRunning()
+                persistCurrentState(storefront, langCode, nextState, isComplete = allDoneAlready)
+
+                if (!allDoneAlready) {
+                    synchronized(queueLock) {
+                        pendingPriorityQueue.clear()
+                        claimedShelfIds.clear()
+                        tailEnrichmentQueue.clear()
+                        claimedTailShelfIds.clear()
+                        pendingToQueue.forEach { pendingPriorityQueue.addLast(it) }
+                    }
+                    fastResolvedById.clear()
+                    hadTransientFailure.set(false)
+                    ensurePrefetchWorkersRunning()
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
@@ -511,49 +612,150 @@ class ArcadeViewModel(
             val workers = List(MAX_CONCURRENT_SHELVES) {
                 launch {
                     while (true) {
-                        val nextId = synchronized(queueLock) {
-                            var picked: String? = null
+                        var pass1Id: String? = null
+                        var pass2Id: String? = null
+                        synchronized(queueLock) {
                             while (pendingPriorityQueue.isNotEmpty()) {
                                 val c = pendingPriorityQueue.removeFirst()
                                 if (claimedShelfIds.add(c)) {
-                                    picked = c
+                                    pass1Id = c
                                     break
                                 }
                             }
-                            picked
-                        } ?: break
+                            if (pass1Id == null) {
+                                while (tailEnrichmentQueue.isNotEmpty()) {
+                                    val c = tailEnrichmentQueue.removeFirst()
+                                    if (claimedTailShelfIds.add(c)) {
+                                        pass2Id = c
+                                        break
+                                    }
+                                }
+                            }
+                        }
 
                         if (activeFeedKey != keySnapshot) break
-                        resolveShelfById(nextId, keySnapshot)
+                        val p1 = pass1Id
+                        val p2 = pass2Id
+                        when {
+                            p1 != null -> resolveShelfPass1(p1, keySnapshot)
+                            p2 != null -> resolveShelfPass2(p2, keySnapshot)
+                            else -> break
+                        }
                     }
                 }
             }
             workers.forEach { it.join() }
+            if (activeFeedKey == keySnapshot) {
+                val complete = !hadTransientFailure.get()
+                lastFetchedAtMillis = System.currentTimeMillis()
+                isActiveSnapshotComplete = complete
+                persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value, isComplete = complete)
+            }
         }
     }
 
-    private suspend fun resolveShelfById(shelfId: String, keySnapshot: Pair<String, String>) {
+    private suspend fun resolveShelfOffscreen(
+        shelfId: String,
+        langCode: String,
+        bypassNegativeCache: Boolean
+    ): ArcadeShelfUiModel? {
+        val raw = rawShelvesById[shelfId] ?: return null
+        return try {
+            when (raw.kind) {
+                ArcadeShelfKind.SHOWCASE -> {
+                    val sc = raw.showcase?.let {
+                        arcadeFeedRepository.resolveShowcase(it, knownPlayPool, langCode, bypassNegativeCache)
+                    } ?: return null
+                    ArcadeShelfUiModel(
+                        id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                        contentType = raw.contentType, kind = raw.kind,
+                        loadState = ArcadeShelfLoadState.RESOLVED, showcase = sc.toUiModel()
+                    )
+                }
+                ArcadeShelfKind.EVENTS -> {
+                    val evs = arcadeFeedRepository.resolveEvents(raw.events, knownPlayPool, langCode, bypassNegativeCache)
+                    if (evs.size < MIN_MEDIA_SHELF_ITEMS) return null
+                    ArcadeShelfUiModel(
+                        id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                        contentType = raw.contentType, kind = raw.kind,
+                        loadState = ArcadeShelfLoadState.RESOLVED,
+                        events = evs.map { it.toUiModel() }.toImmutableList()
+                    )
+                }
+                ArcadeShelfKind.TRAILER_CARDS -> {
+                    val trs = arcadeFeedRepository.resolveTrailers(raw.trailers, knownPlayPool, langCode, bypassNegativeCache)
+                    if (trs.size < MIN_MEDIA_SHELF_ITEMS) return null
+                    ArcadeShelfUiModel(
+                        id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                        contentType = raw.contentType, kind = raw.kind,
+                        loadState = ArcadeShelfLoadState.RESOLVED,
+                        trailers = trs.map { it.toUiModel() }.toImmutableList()
+                    )
+                }
+                ArcadeShelfKind.COMING_SOON -> {
+                    val apps = arcadeFeedRepository.resolveLockups(
+                        raw.lockups, knownPlayPool, langCode, maxItems = 12, bypassNegativeCache = bypassNegativeCache
+                    )
+                    if (apps.size < MIN_MEDIA_SHELF_ITEMS) return null
+                    ArcadeShelfUiModel(
+                        id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                        contentType = raw.contentType, kind = raw.kind,
+                        loadState = ArcadeShelfLoadState.RESOLVED, apps = apps.toImmutableList()
+                    )
+                }
+                ArcadeShelfKind.LOCKUPS, ArcadeShelfKind.VERTICAL_CHART -> {
+                    val apps = arcadeFeedRepository.resolveLockups(
+                        raw.lockups, knownPlayPool, langCode, maxItems = MAX_SHELF_GAMES, bypassNegativeCache = bypassNegativeCache
+                    )
+                    if (apps.size < MIN_LOCKUP_GAMES) return null
+                    ArcadeShelfUiModel(
+                        id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                        contentType = raw.contentType, kind = raw.kind,
+                        loadState = ArcadeShelfLoadState.RESOLVED, apps = apps.toImmutableList()
+                    )
+                }
+                else -> null
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private suspend fun resolveShelfPass1(shelfId: String, keySnapshot: Pair<String, String>) {
         val raw = rawShelvesById[shelfId]
         if (raw == null) {
-            removeShelf(shelfId)
+            removeShelfOrKeepPrior(shelfId)
             return
         }
-        val (storefront, langCode) = keySnapshot
-        markShelfLoading(shelfId)
+        val (_, langCode) = keySnapshot
+        val bypassNeg = currentBypassNegativeCache
+        if (priorResolvedById[shelfId] == null) {
+            markShelfLoading(shelfId)
+        }
 
         try {
             when (raw.kind) {
                 ArcadeShelfKind.SHOWCASE -> {
-                    val sc = raw.showcase?.let { arcadeFeedRepository.resolveShowcase(it, knownPlayPool, langCode) }
+                    val sc = raw.showcase?.let {
+                        arcadeFeedRepository.resolveShowcase(it, knownPlayPool, langCode, bypassNeg)
+                    }
                     if (activeFeedKey != keySnapshot) return
                     if (sc != null) {
-                        updateShelf(shelfId) { it.copy(loadState = ArcadeShelfLoadState.RESOLVED, showcase = sc.toUiModel()) }
+                        upsertResolvedShelfInOrder(
+                            ArcadeShelfUiModel(
+                                id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                                contentType = raw.contentType, kind = raw.kind,
+                                loadState = ArcadeShelfLoadState.RESOLVED, showcase = sc.toUiModel()
+                            )
+                        )
                     } else {
-                        removeShelf(shelfId)
+                        removeShelfOrKeepPrior(shelfId)
                     }
                 }
                 ArcadeShelfKind.EVENTS -> {
-                    val evs = arcadeFeedRepository.resolveEvents(raw.events, knownPlayPool, langCode)
+                    val evs = arcadeFeedRepository.resolveEvents(raw.events, knownPlayPool, langCode, bypassNeg)
                     if (activeFeedKey != keySnapshot) return
                     if (evs.size >= MIN_MEDIA_SHELF_ITEMS) {
                         updateShelf(shelfId) {
@@ -563,11 +765,11 @@ class ArcadeViewModel(
                             )
                         }
                     } else {
-                        removeShelf(shelfId)
+                        removeShelfOrKeepPrior(shelfId)
                     }
                 }
                 ArcadeShelfKind.TRAILER_CARDS -> {
-                    val trs = arcadeFeedRepository.resolveTrailers(raw.trailers, knownPlayPool, langCode)
+                    val trs = arcadeFeedRepository.resolveTrailers(raw.trailers, knownPlayPool, langCode, bypassNeg)
                     if (activeFeedKey != keySnapshot) return
                     if (trs.size >= MIN_MEDIA_SHELF_ITEMS) {
                         ArcadeResolvedShelfCache.put(raw.id, raw.title, trs.map { it.app })
@@ -578,19 +780,25 @@ class ArcadeViewModel(
                             )
                         }
                     } else {
-                        removeShelf(shelfId)
+                        removeShelfOrKeepPrior(shelfId)
                     }
                 }
                 ArcadeShelfKind.COMING_SOON -> {
-                    val apps = arcadeFeedRepository.resolveLockups(raw.lockups, knownPlayPool, langCode, maxItems = 12)
+                    val apps = arcadeFeedRepository.resolveLockups(
+                        raw.lockups, knownPlayPool, langCode, maxItems = 12, bypassNegativeCache = bypassNeg
+                    )
                     if (activeFeedKey != keySnapshot) return
                     if (apps.size >= MIN_MEDIA_SHELF_ITEMS) {
                         ArcadeResolvedShelfCache.put(raw.id, raw.title, apps)
-                        updateShelf(shelfId) {
-                            it.copy(loadState = ArcadeShelfLoadState.RESOLVED, apps = apps.toImmutableList())
-                        }
+                        upsertResolvedShelfInOrder(
+                            ArcadeShelfUiModel(
+                                id = raw.id, title = raw.title, subtitle = raw.subtitle,
+                                contentType = raw.contentType, kind = raw.kind,
+                                loadState = ArcadeShelfLoadState.RESOLVED, apps = apps.toImmutableList()
+                            )
+                        )
                     } else {
-                        removeShelf(shelfId)
+                        removeShelfOrKeepPrior(shelfId)
                     }
                 }
                 ArcadeShelfKind.LOCKUPS, ArcadeShelfKind.VERTICAL_CHART -> {
@@ -598,35 +806,34 @@ class ArcadeViewModel(
                         raw.lockups.take(FAST_BATCH_SIZE),
                         knownPlayPool,
                         langCode,
-                        maxItems = FAST_BATCH_SIZE
+                        maxItems = FAST_BATCH_SIZE,
+                        bypassNegativeCache = bypassNeg
                     )
                     if (activeFeedKey != keySnapshot) return
+                    val needsTail = raw.lockups.size > FAST_BATCH_SIZE || fastBatch.size in 1 until 9
                     if (fastBatch.size >= MIN_LOCKUP_GAMES) {
-                        ArcadeResolvedShelfCache.put(raw.id, raw.title, fastBatch)
+                        ArcadeResolvedShelfCache.put(
+                            shelfId = raw.id,
+                            title = raw.title,
+                            apps = fastBatch,
+                            seeAllUrl = raw.seeAllUrl,
+                            remainingLockups = if (!needsTail) raw.lockups.drop(MAX_SHELF_GAMES) else emptyList(),
+                            langCode = langCode
+                        )
                         updateShelf(shelfId) {
                             it.copy(loadState = ArcadeShelfLoadState.RESOLVED, apps = fastBatch.toImmutableList())
                         }
+                    } else if (!needsTail) {
+                        removeShelfOrKeepPrior(shelfId)
                     }
-                    val tailRaw = raw.lockups.drop(FAST_BATCH_SIZE)
-                    val combined = if (tailRaw.isNotEmpty() && fastBatch.size < MAX_SHELF_GAMES) {
-                        val tailApps = arcadeFeedRepository.resolveLockups(
-                            tailRaw,
-                            knownPlayPool,
-                            langCode,
-                            maxItems = MAX_SHELF_GAMES - fastBatch.size
-                        )
-                        (fastBatch + tailApps).distinctBy { it.packageName }.take(MAX_SHELF_GAMES)
-                    } else {
-                        fastBatch
-                    }
-                    if (activeFeedKey != keySnapshot) return
-                    if (combined.size >= MIN_LOCKUP_GAMES) {
-                        ArcadeResolvedShelfCache.put(raw.id, raw.title, combined)
-                        updateShelf(shelfId) {
-                            it.copy(loadState = ArcadeShelfLoadState.RESOLVED, apps = combined.toImmutableList())
+
+                    if (needsTail) {
+                        fastResolvedById[shelfId] = fastBatch
+                        synchronized(queueLock) {
+                            if (shelfId !in claimedTailShelfIds) {
+                                tailEnrichmentQueue.addLast(shelfId)
+                            }
                         }
-                    } else {
-                        removeShelf(shelfId)
                     }
                 }
                 else -> Unit
@@ -635,12 +842,109 @@ class ArcadeViewModel(
             if (activeFeedKey == keySnapshot) {
                 refreshFooterIconsFromState()
                 cacheInPlayRepo(_uiState.value)
-                persistCurrentState(storefront, langCode, _uiState.value)
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.w(TAG, "Error resolving arcade shelf '$shelfId': ${t.message}")
+            hadTransientFailure.set(true)
+            Log.w(TAG, "Error resolving arcade shelf pass 1 '$shelfId': ${t.message}")
+            removeShelfOrKeepPrior(shelfId)
+        }
+    }
+
+    private suspend fun resolveShelfPass2(shelfId: String, keySnapshot: Pair<String, String>) {
+        val raw = rawShelvesById[shelfId] ?: return
+        val (_, langCode) = keySnapshot
+        val bypassNeg = currentBypassNegativeCache
+        val fastBatch = fastResolvedById.remove(shelfId).orEmpty()
+        try {
+            val tailRaw = raw.lockups.drop(FAST_BATCH_SIZE)
+            val combined = if (tailRaw.isNotEmpty() && fastBatch.size < MAX_SHELF_GAMES) {
+                val tailApps = arcadeFeedRepository.resolveLockups(
+                    tailRaw,
+                    knownPlayPool,
+                    langCode,
+                    maxItems = MAX_SHELF_GAMES - fastBatch.size,
+                    bypassNegativeCache = bypassNeg
+                )
+                if (activeFeedKey != keySnapshot) return
+                (fastBatch + tailApps).distinctBy { it.packageName }.take(MAX_SHELF_GAMES)
+            } else {
+                fastBatch
+            }
+            val expanded = if (combined.size in 1 until 9) {
+                arcadeFeedRepository.expandSparseShelfIfNeeded(
+                    shelfId = raw.id,
+                    title = raw.title,
+                    currentApps = combined,
+                    seeAllUrl = raw.seeAllUrl,
+                    existingPool = knownPlayPool,
+                    langCode = langCode,
+                    targetCount = 12
+                )
+            } else {
+                combined
+            }
+            if (activeFeedKey != keySnapshot) return
+            if (expanded.size >= MIN_LOCKUP_GAMES) {
+                ArcadeResolvedShelfCache.put(
+                    shelfId = raw.id,
+                    title = raw.title,
+                    apps = expanded,
+                    seeAllUrl = raw.seeAllUrl,
+                    remainingLockups = raw.lockups.drop(MAX_SHELF_GAMES),
+                    langCode = langCode
+                )
+                updateShelf(shelfId) {
+                    it.copy(loadState = ArcadeShelfLoadState.RESOLVED, apps = expanded.toImmutableList())
+                }
+            } else {
+                removeShelfOrKeepPrior(shelfId)
+            }
+            if (activeFeedKey == keySnapshot) {
+                refreshFooterIconsFromState()
+                cacheInPlayRepo(_uiState.value)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            hadTransientFailure.set(true)
+            Log.w(TAG, "Error resolving arcade shelf pass 2 '$shelfId': ${t.message}")
+            if (fastBatch.size < MIN_LOCKUP_GAMES) {
+                removeShelfOrKeepPrior(shelfId)
+            }
+        }
+    }
+
+    private fun hasShelfContent(s: ArcadeShelfUiModel): Boolean =
+        s.apps.isNotEmpty() ||
+            s.events.isNotEmpty() ||
+            s.trailers.isNotEmpty() ||
+            s.showcase != null ||
+            s.categoryTiles.isNotEmpty() ||
+            s.perkCards.isNotEmpty()
+
+    private fun upsertResolvedShelfInOrder(resolved: ArcadeShelfUiModel) {
+        _uiState.update { cur ->
+            val exists = cur.shelves.any { it.id == resolved.id }
+            val nextShelves = if (exists) {
+                cur.shelves.map { if (it.id == resolved.id) resolved else it }
+            } else {
+                val targetOrder = shelfOrderById[resolved.id] ?: Int.MAX_VALUE
+                val mutable = cur.shelves.toMutableList()
+                val insertAt = mutable.indexOfFirst { (shelfOrderById[it.id] ?: Int.MAX_VALUE) > targetOrder }
+                if (insertAt >= 0) mutable.add(insertAt, resolved) else mutable.add(resolved)
+                mutable
+            }
+            cur.copy(shelves = nextShelves.toImmutableList()).withCurrentInstallSnapshot()
+        }
+    }
+
+    private fun removeShelfOrKeepPrior(shelfId: String) {
+        val prior = priorResolvedById[shelfId]
+        if (prior != null) {
+            upsertResolvedShelfInOrder(prior)
+        } else {
             removeShelf(shelfId)
         }
     }
@@ -733,7 +1037,12 @@ class ArcadeViewModel(
         cacheInPlayRepo(state)
     }
 
-    private fun persistCurrentState(storefront: String, langCode: String, state: ArcadeUiState) {
+    private fun persistCurrentState(
+        storefront: String,
+        langCode: String,
+        state: ArcadeUiState,
+        isComplete: Boolean
+    ) {
         if (!state.hasContent) return
         val snapshot = ArcadeTabDiskSnapshot(
             storefront = storefront,
@@ -782,7 +1091,8 @@ class ArcadeViewModel(
                 )
             },
             footer = state.footer?.let { ArcadeFooterData(it.buttonTitle, it.seeAllUrl, it.iconUrls) },
-            fetchedAtMillis = lastFetchedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            fetchedAtMillis = lastFetchedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            isComplete = isComplete
         )
         viewModelScope.launch(Dispatchers.IO) { arcadeFeedRepository.saveTabSnapshot(snapshot) }
     }
@@ -810,8 +1120,11 @@ class ArcadeViewModel(
     private fun observeAccountChanges() {
         viewModelScope.launch {
             GooglePlayAuthManager.accountChangeVersion.drop(1).collect {
+                (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = true)
+                arcadeFeedRepository.invalidateSnapshotsKeepPackageMappings()
                 activeFeedKey = null
-                arcadeFeedRepository.invalidateAllCaches()
+                lastFetchedAtMillis = 0L
+                isActiveSnapshotComplete = false
                 startLoading(forceRefresh = true)
             }
         }
@@ -898,11 +1211,11 @@ class ArcadeViewModel(
 
     companion object {
         private const val TAG = "ArcadeViewModel"
-        private const val FAST_BATCH_SIZE = 9
-        private const val MIN_LOCKUP_GAMES = 3
-        private const val MIN_MEDIA_SHELF_ITEMS = 2
+        private const val FAST_BATCH_SIZE = 6
+        private const val MIN_LOCKUP_GAMES = 2
+        private const val MIN_MEDIA_SHELF_ITEMS = 1
         private const val MAX_SHELF_GAMES = 15
-        private const val MAX_CONCURRENT_SHELVES = 2
+        private const val MAX_CONCURRENT_SHELVES = 3
         private const val LOOKAHEAD_SHELVES = 4
 
         private val APPLE_CATEGORY_ID_TO_PLAY: Map<String, String> = mapOf(

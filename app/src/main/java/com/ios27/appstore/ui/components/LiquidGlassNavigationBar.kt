@@ -209,7 +209,8 @@ private fun computeContinuousIndex(
  * state in primitive [mutableFloatStateOf] slots read strictly during graphics/draw passes.
  */
 private class NavBarPhysicsController(
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    initialActiveIndex: Int = 0
 ) {
     val centerXState = mutableFloatStateOf(0f)
     val expandState = mutableFloatStateOf(0f)
@@ -226,7 +227,7 @@ private class NavBarPhysicsController(
     var allMeasured: Boolean = false
     var hasSnappedInitial: Boolean = false
     var barWidthPx: Float = 0f
-    var activeIndex: Int = 0
+    var activeIndex: Int = initialActiveIndex
     var liquidSelection: Boolean = true
     var styleMode: NavBarGlassStyle = NavBarGlassStyle.LIQUID
 
@@ -588,23 +589,38 @@ private fun LiquidGlassNavigationBarContent(
         NavBarDisplayMode.AUTO -> NavBarDisplayMode.ICONS_AND_LABELS
         else -> navBarConfig.displayMode
     }
-    val outerBarHeight = when (resolvedDisplayMode) {
+    val widthLevel = navBarConfig.clampedBarWidthLevel
+    val widthScale = navBarConfig.barWidthScale
+    val baseOuterBarHeight = when (resolvedDisplayMode) {
         NavBarDisplayMode.ICONS_AND_LABELS -> OUTER_BAR_HEIGHT
         NavBarDisplayMode.ICONS_ONLY -> 50.dp
         NavBarDisplayMode.LABELS_ONLY, NavBarDisplayMode.AUTO -> 46.dp
     }
+    val outerBarHeight = if (widthLevel == LiquidGlassNavBarConfig.DEFAULT_BAR_WIDTH_LEVEL) {
+        baseOuterBarHeight
+    } else {
+        (baseOuterBarHeight.value * widthScale).roundToInt().dp
+    }
     val outerContainerHeight = outerBarHeight + 30.dp
-    val idleCapsuleHeight = outerBarHeight - 8.dp
+    val rawIdleCapsuleHeight = (outerBarHeight - 8.dp).coerceAtLeast(28.dp)
     val activeDropletHeight = outerBarHeight + 10.dp
+    val scaledIconSize = when (widthLevel) {
+        1 -> 22.dp
+        2 -> 24.dp
+        3 -> 26.dp
+        4 -> 28.dp
+        5 -> 30.dp
+        6 -> 32.dp
+        else -> 34.dp
+    }
 
     val innerPadPx = with(density) { INNER_HORIZONTAL_PADDING.toPx() }
     val maxJellyXPx = with(density) { MAX_JELLY_NUDGE_X.toPx() }
     val maxJellyYPx = with(density) { MAX_JELLY_NUDGE_Y.toPx() }
     val verticalJellyScalePx = with(density) { 36.dp.toPx() }
-    val idleHeightPx = with(density) { idleCapsuleHeight.toPx() }
     val activeHeightPx = with(density) { activeDropletHeight.toPx() }
 
-    val physics = remember(scope) { NavBarPhysicsController(scope) }
+    val physics = remember(scope) { NavBarPhysicsController(scope, initialActiveIndex = activeIndex) }
     var barWidthPx by remember { mutableFloatStateOf(0f) }
     var slotWidthPx by remember { mutableFloatStateOf(0f) }
     var allMeasured by remember { mutableStateOf(false) }
@@ -613,9 +629,12 @@ private fun LiquidGlassNavigationBarContent(
         physics.liquidSelection = navBarConfig.liquidSelection
         physics.styleMode = navBarConfig.styleMode
         physics.barWidthPx = barWidthPx
+        if (!physics.hasSnappedInitial) {
+            physics.activeIndex = activeIndex
+        }
     }
 
-    LaunchedEffect(allMeasured, activeIndex) {
+    LaunchedEffect(allMeasured, activeIndex, widthLevel, resolvedDisplayMode) {
         if (!allMeasured) return@LaunchedEffect
         physics.onExternalActiveIndexChanged(activeIndex)
     }
@@ -624,7 +643,13 @@ private fun LiquidGlassNavigationBarContent(
     val currentOnTab by rememberUpdatedState(onTab)
 
     val slotWidthDp: Dp = with(density) { slotWidthPx.toDp() }
-    val idleWidth = (slotWidthDp - 2.dp).coerceAtLeast(48.dp)
+    val idleWidth = slotWidthDp.coerceAtLeast(48.dp)
+    val idleCapsuleHeight = if (slotWidthPx > 0f) {
+        minOf(rawIdleCapsuleHeight, idleWidth)
+    } else {
+        rawIdleCapsuleHeight
+    }
+    val idleHeightPx = with(density) { idleCapsuleHeight.toPx() }
     val activeBaseWidth = (slotWidthDp + 16.dp).coerceAtLeast(idleWidth)
     val idleWidthPx = with(density) { idleWidth.toPx() }
     val activeWidthPx = with(density) { activeBaseWidth.toPx() }
@@ -680,46 +705,17 @@ private fun LiquidGlassNavigationBarContent(
             translationY = if (isSolidMode) 0f else physics.jellyYState.floatValue
         }
 
-        // Soft perimeter luminous glow behind floating 58.dp pill (kept OUTSIDE `tabsBackdrop`
-        // so the +14.dp vertical bleed region stays purely transparent outside the bar pill).
+        // Continuous optical perimeter glow + inner-edge caustic bloom (OUTSIDE `tabsBackdrop`).
         if (navBarConfig.glassGlow && !isSolidMode) {
-            Canvas(
+            IosLiquidGlassCapsuleGlowOverlay(
+                isDark = isDark,
+                sizeScale = (outerBarHeight / 58.dp).coerceIn(0.45f, 1.25f),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp)
-                    .height(outerBarHeight + 24.dp)
+                    .padding(horizontal = 20.dp)
+                    .height(outerBarHeight)
                     .then(barSurfaceTransformModifier)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            ) {
-                val padPx = 12.dp.toPx()
-                val pillW = (size.width - padPx * 2f).coerceAtLeast(1f)
-                val pillH = outerBarHeight.toPx()
-                val corner = pillH / 2f
-                val glowBase = if (isDark) Color(0xFFE8F1FF) else Color.White
-                val alphaScale = if (isDark) 1f else 1.45f
-                val rings = listOf(
-                    9.dp to 0.045f,
-                    6.dp to 0.075f,
-                    3.dp to 0.115f,
-                    1.2.dp to 0.165f
-                )
-                for ((expandDp, baseAlpha) in rings) {
-                    val e = expandDp.toPx()
-                    drawRoundRect(
-                        color = glowBase.copy(alpha = (baseAlpha * alphaScale).coerceAtMost(0.42f)),
-                        topLeft = Offset(padPx - e, padPx - e),
-                        size = Size(pillW + e * 2f, pillH + e * 2f),
-                        cornerRadius = CornerRadius(corner + e, corner + e)
-                    )
-                }
-                drawRoundRect(
-                    color = Color.Black,
-                    topLeft = Offset(padPx, padPx),
-                    size = Size(pillW, pillH),
-                    cornerRadius = CornerRadius(corner, corner),
-                    blendMode = BlendMode.Clear
-                )
-            }
+            )
         }
 
         // ---- LAYER 1: Outer bar surface (blurred screenBackdrop) + indicator + single NavTab row ----
@@ -851,18 +847,6 @@ private fun LiquidGlassNavigationBarContent(
                                 },
                                 onDrawSurface = {
                                     drawRect(glassSurfaceColor)
-                                    if (configState.value.glassGlow) {
-                                        drawRect(
-                                            Brush.verticalGradient(
-                                                listOf(
-                                                    Color.White.copy(
-                                                        alpha = if (isDarkState.value) 0.09f else 0.22f
-                                                    ),
-                                                    Color.Transparent
-                                                )
-                                            )
-                                        )
-                                    }
                                 }
                             )
                     )
@@ -897,24 +881,6 @@ private fun LiquidGlassNavigationBarContent(
                     } else {
                         Modifier
                     }
-                    val indicatorBorderMod = when {
-                        isSolidMode -> Modifier.border(
-                            width = 0.5.dp,
-                            color = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f),
-                            shape = CircleShape
-                        )
-                        isFrostedMode -> Modifier.border(
-                            width = 0.75.dp,
-                            brush = Brush.verticalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = if (isDark) 0.42f else 0.88f),
-                                    Color.White.copy(alpha = if (isDark) 0.10f else 0.24f)
-                                )
-                            ),
-                            shape = CircleShape
-                        )
-                        else -> Modifier
-                    }
                     when {
                         isSolidMode -> {
                             Box(
@@ -933,7 +899,6 @@ private fun LiquidGlassNavigationBarContent(
                                     .then(indicatorShadowMod)
                                     .clip(CircleShape)
                                     .background(idlePillTint, CircleShape)
-                                    .then(indicatorBorderMod)
                             )
                         }
                         isFrostedMode -> {
@@ -954,7 +919,6 @@ private fun LiquidGlassNavigationBarContent(
                                         scaleY = lerpFloat(1f, 1.04f, e) * (1f - vNorm * 0.03f * e)
                                         alpha = 1f
                                     }
-                                    .then(indicatorBorderMod)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -970,7 +934,7 @@ private fun LiquidGlassNavigationBarContent(
                                             alpha = (pillBaseAlpha + extraGlow).coerceIn(0f, 1f)
                                         }
                                         .drawBehind {
-                                            val r = (size.minDimension * 0.5f - 1.5f).coerceAtLeast(0f)
+                                            val r = size.minDimension * 0.5f
                                             drawRoundRect(
                                                 color = opaquePillColor,
                                                 cornerRadius = CornerRadius(r, r)
@@ -1003,7 +967,7 @@ private fun LiquidGlassNavigationBarContent(
                                         alpha = pillBaseAlpha * fade
                                     }
                                     .drawBehind {
-                                        val r = (size.minDimension * 0.5f - 1.5f).coerceAtLeast(0f)
+                                        val r = size.minDimension * 0.5f
                                         drawRoundRect(
                                             color = opaquePillColor,
                                             cornerRadius = CornerRadius(r, r)
@@ -1106,6 +1070,8 @@ private fun LiquidGlassNavigationBarContent(
                         tabId = tab.id,
                         label = localizedLabel,
                         displayMode = resolvedDisplayMode,
+                        widthScale = widthScale,
+                        iconSize = scaledIconSize,
                         physics = physics,
                         activeTint = activeTint,
                         inactiveTint = inactiveTint,
@@ -1144,27 +1110,18 @@ private fun LiquidGlassNavigationBarContent(
             }
         }
 
-        // Sibling 58.dp Edge Highlight rim rendered OUTSIDE `tabsBackdrop` (and underneath Layer 2)
-        // so the bar's bright white perimeter is never refracted/smeared across Layer 2's droplet.
+        // Sibling physical iOS 26 specular Edge Highlight rim rendered OUTSIDE `tabsBackdrop`
+        // (and underneath Layer 2) so the rim is never refracted/smeared across Layer 2's droplet.
         if (navBarConfig.edgeHighlight && !isSolidMode) {
-            val rimTopAlpha = if (isDark) 0.58f else 0.88f
-            val rimBottomAlpha = if (isDark) 0.16f else 0.28f
-            Box(
+            IosLiquidGlassCapsuleHighlightOverlay(
+                isDark = isDark,
+                rimWidth = if (outerBarHeight >= 60.dp) 0.95.dp else 0.9.dp,
+                sizeScale = (outerBarHeight / 58.dp).coerceIn(0.45f, 1.25f),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp)
                     .height(outerBarHeight)
                     .then(barSurfaceTransformModifier)
-                    .border(
-                        width = 0.75.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = rimTopAlpha),
-                                Color.White.copy(alpha = rimBottomAlpha)
-                            )
-                        ),
-                        shape = CircleShape
-                    )
             )
         }
 
@@ -1207,23 +1164,23 @@ private fun LiquidGlassNavigationBarContent(
                             backdrop = tabsBackdrop,
                             shape = { CircleShape },
                             effects = {
-                                val cfg = configState.value
+                                val defaultCfg = LiquidGlassNavBarConfig.Default
                                 val expand = physics.expandState.floatValue.coerceIn(0f, 1f)
-                                if (cfg.vibrancy && expand > 0.02f) {
+                                if (defaultCfg.vibrancy && expand > 0.02f) {
                                     vibrancy()
                                 }
                                 // Clamp refractionHeight strictly <= 0.34f * dropletHeightPx so top & bottom
                                 // bevels never collide at the vertical centerline (zero horizontal fold seam).
-                                val targetH = cfg.refractionHeightDp.coerceIn(0f, 48f).dp.toPx()
-                                val targetA = cfg.refractionAmountDp.coerceIn(0f, 64f).dp.toPx()
+                                val targetH = defaultCfg.refractionHeightDp.dp.toPx()
+                                val targetA = defaultCfg.refractionAmountDp.dp.toPx()
                                 val safeRefractionHeight = (targetH * expand).coerceAtMost(size.minDimension * 0.34f)
                                 val safeRefractionAmount = (targetA * expand).coerceAtMost(size.minDimension * 0.48f)
                                 if (safeRefractionHeight >= 0.75f && safeRefractionAmount >= 0.75f) {
                                     lens(
                                         refractionHeight = safeRefractionHeight,
                                         refractionAmount = safeRefractionAmount,
-                                        depthEffect = cfg.depthEffect,
-                                        chromaticAberration = cfg.chromaticAberration
+                                        depthEffect = defaultCfg.depthEffect,
+                                        chromaticAberration = defaultCfg.chromaticAberration
                                     )
                                 }
                             },
@@ -1288,10 +1245,15 @@ fun LiquidGlassNavBarPreview(
     val cardShape = RoundedCornerShape(24.dp)
     val rimColor = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
 
+    val previewCardHeight = maxOf(
+        132.dp,
+        (OUTER_BAR_HEIGHT * navBarConfig.barWidthScale) + 54.dp
+    )
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(132.dp)
+            .height(previewCardHeight)
             .graphicsLayer { clip = false },
         contentAlignment = Alignment.Center
     ) {
@@ -1338,13 +1300,15 @@ private fun TabIcon(
     iconSize: Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
-    val iconModifier = modifier.size(iconSize)
-    when (tabId) {
-        AppTab.TODAY.id -> CalendarGlyph(iconModifier, tint)
-        AppTab.GAMES.id -> RocketGlyph(iconModifier, tint)
-        AppTab.APPS.id -> StackedDiamondsGlyph(iconModifier, tint)
-        AppTab.ARCADE.id -> ArcadeGlyph(iconModifier, tint)
-        else -> SearchGlyph(iconModifier, tint)
+    androidx.compose.runtime.key(iconSize) {
+        val iconModifier = modifier.size(iconSize)
+        when (tabId) {
+            AppTab.TODAY.id -> CalendarGlyph(iconModifier, tint)
+            AppTab.GAMES.id -> RocketGlyph(iconModifier, tint)
+            AppTab.APPS.id -> StackedDiamondsGlyph(iconModifier, tint)
+            AppTab.ARCADE.id -> ArcadeGlyph(iconModifier, tint)
+            else -> SearchGlyph(iconModifier, tint)
+        }
     }
 }
 
@@ -1354,6 +1318,8 @@ private fun RowScope.NavTab(
     tabId: Int,
     label: String,
     displayMode: NavBarDisplayMode,
+    widthScale: Float,
+    iconSize: Dp,
     physics: NavBarPhysicsController,
     activeTint: Color,
     inactiveTint: Color,
@@ -1389,6 +1355,7 @@ private fun RowScope.NavTab(
     }
 
     val iconScaleModifier = Modifier.graphicsLayer {
+        clip = false
         val prox = proximity()
         val morph = if (physics.liquidSelection && physics.styleMode != NavBarGlassStyle.SOLID) {
             physics.expandState.floatValue.coerceIn(0f, 1f)
@@ -1416,9 +1383,12 @@ private fun RowScope.NavTab(
             tabId = tabId,
             label = label,
             displayMode = displayMode,
+            widthScale = widthScale,
+            scaledIconSize = iconSize,
             tint = inactiveTint,
             iconScaleModifier = iconScaleModifier,
             modifier = Modifier.graphicsLayer {
+                clip = false
                 alpha = (1f - proximity()).coerceIn(0f, 1f)
             }
         )
@@ -1427,9 +1397,12 @@ private fun RowScope.NavTab(
             tabId = tabId,
             label = label,
             displayMode = displayMode,
+            widthScale = widthScale,
+            scaledIconSize = iconSize,
             tint = activeTint,
             iconScaleModifier = iconScaleModifier,
             modifier = Modifier.graphicsLayer {
+                clip = false
                 alpha = proximity().coerceIn(0f, 1f)
             }
         )
@@ -1441,6 +1414,8 @@ private fun NavTabFace(
     tabId: Int,
     label: String,
     displayMode: NavBarDisplayMode,
+    widthScale: Float,
+    scaledIconSize: Dp,
     tint: Color,
     iconScaleModifier: Modifier,
     modifier: Modifier = Modifier
@@ -1453,16 +1428,17 @@ private fun NavTabFace(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(scaledIconSize + 4.dp)
                         .then(iconScaleModifier),
                     contentAlignment = Alignment.Center
                 ) {
-                    TabIcon(tabId, tint, iconSize = 28.dp)
+                    TabIcon(tabId, tint, iconSize = scaledIconSize)
                 }
             }
         }
 
         NavBarDisplayMode.LABELS_ONLY -> {
+            val labelSp = (12.5f * widthScale).coerceIn(10.0f, 15.0f)
             Box(
                 modifier = modifier
                     .fillMaxSize()
@@ -1472,8 +1448,8 @@ private fun NavTabFace(
                 Text(
                     text = label,
                     style = AppTypography.caption2.copy(
-                        fontSize = 12.5.sp,
-                        lineHeight = 15.sp,
+                        fontSize = labelSp.sp,
+                        lineHeight = (labelSp + 2.5f).sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.15).sp,
                         textAlign = TextAlign.Center
@@ -1488,31 +1464,37 @@ private fun NavTabFace(
         }
 
         NavBarDisplayMode.ICONS_AND_LABELS, NavBarDisplayMode.AUTO -> {
+            val labelSp = (10.5f * widthScale).coerceIn(8.5f, 12.5f)
+            val iconLabelSpacer = (2.dp * widthScale).coerceIn(1.dp, 3.dp)
             Column(
-                modifier = modifier.fillMaxSize(),
+                modifier = modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
                 Box(
                     modifier = Modifier
-                        .size(28.dp)
+                        .size(scaledIconSize + 4.dp)
                         .then(iconScaleModifier),
                     contentAlignment = Alignment.Center
                 ) {
-                    TabIcon(tabId, tint, iconSize = 28.dp)
+                    TabIcon(tabId, tint, iconSize = scaledIconSize)
                 }
-                Spacer(Modifier.height(2.dp))
+                Spacer(Modifier.height(iconLabelSpacer))
                 Text(
                     text = label,
                     style = AppTypography.caption2.copy(
-                        fontSize = 10.5.sp,
-                        lineHeight = 12.5.sp,
+                        fontSize = labelSp.sp,
+                        lineHeight = (labelSp + 2.0f).sp,
                         fontWeight = FontWeight.SemiBold,
                         letterSpacing = (-0.1).sp,
                         textAlign = TextAlign.Center
                     ),
                     color = tint,
-                    maxLines = 1
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

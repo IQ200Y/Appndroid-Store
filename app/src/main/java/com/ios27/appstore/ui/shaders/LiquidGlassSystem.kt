@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
+import com.ios27.appstore.ui.components.GlassSurfaceRole
+import com.ios27.appstore.ui.components.resolveRoleSurfaceTuning
 import com.ios27.appstore.ui.theme.LocalAppColors
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import dev.chrisbanes.haze.HazeInput
@@ -462,7 +464,20 @@ fun Modifier.frostedGlass(
     val colors = LocalAppColors.current
     val hazeState = hazeStateOverride ?: LocalHazeState.current
     val shape = squircle(cornerRadius)
-    val resolvedTint = if (colors.isDark) tint.copy(alpha = tint.alpha * 0.6f) else tint
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = glassConfig.cardsAndToolbarsStyle,
+        role = GlassSurfaceRole.CARD_OR_TOOLBAR,
+        isDark = colors.isDark
+    )
+    val resolvedTint = when {
+        synced != null && tint == LiquidGlassTokens.Tier2Tint -> synced.surfaceColor
+        colors.isDark -> tint.copy(alpha = tint.alpha * 0.6f)
+        else -> tint
+    }
+    val effectiveBlurRadius = synced?.blurRadiusDp?.dp ?: blurRadius
+    val effectiveRimIntensity = if (synced != null && !synced.edgeHighlight) 0f else rimIntensity
+    val enableVibrancy = synced?.vibrancy ?: true
 
     if (!glassConfig.cardsAndToolbarsBlurEnabled) {
         val solidSurface = if (colors.isDark && tint == LiquidGlassTokens.Tier2Tint) {
@@ -496,15 +511,19 @@ fun Modifier.frostedGlass(
         return this.glassFallback(shape, resolvedTint.copy(alpha = 0.8f), rimIntensity)
     }
 
-    val blurStyle = remember(cornerRadius, resolvedTint, blurRadius) {
+    val blurStyle = remember(cornerRadius, resolvedTint, effectiveBlurRadius, enableVibrancy) {
         HazeBlurStyle {
-            blurRadius(blurRadius)
+            blurRadius(effectiveBlurRadius)
             backgroundColor(resolvedTint)
             colorEffects(
-                listOf(
-                    HazeColorEffect.tint(resolvedTint),
-                    HazeColorEffect.colorFilter(TIER2_SATURATION_FILTER)
-                )
+                if (enableVibrancy) {
+                    listOf(
+                        HazeColorEffect.tint(resolvedTint),
+                        HazeColorEffect.colorFilter(TIER2_SATURATION_FILTER)
+                    )
+                } else {
+                    listOf(HazeColorEffect.tint(resolvedTint))
+                }
             )
             noiseFactor(0.015f)
         }
@@ -514,12 +533,12 @@ fun Modifier.frostedGlass(
         .clipCompat(shape)
         .hazeBlur(input = HazeInput.Sources(hazeState), style = blurStyle)
         .then(
-            if (rimIntensity > 0f) Modifier.border(
+            if (effectiveRimIntensity > 0f) Modifier.border(
                 1.dp,
                 Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.75f * rimIntensity),
-                        Color.White.copy(alpha = 0.15f * rimIntensity)
+                        Color.White.copy(alpha = 0.75f * effectiveRimIntensity),
+                        Color.White.copy(alpha = 0.15f * effectiveRimIntensity)
                     )
                 ),
                 shape

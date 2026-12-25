@@ -30,8 +30,8 @@ android {
         applicationId = "com.ios27.appstore"
         minSdk = 26
         targetSdk = 37
-        versionCode = 219
-        versionName = "2.2.0"
+        versionCode = 300
+        versionName = "3.0.0"
     }
 
     buildTypes {
@@ -84,10 +84,10 @@ android {
                 "META-INF/NOTICE*",
                 "META-INF/*.kotlin_module",
                 "META-INF/versions/**",
-                // Xposed API metadata must not be packaged into the APK; the module
-                // entry point is assets/xposed_init (owned by W7), which we keep.
+                // Guard against any transitive dependency reintroducing Xposed module descriptors.
                 "META-INF/xposed/**",
-                "xposed/**"
+                "xposed/**",
+                "assets/xposed_init"
             )
         }
     }
@@ -111,6 +111,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.navigation:navigation-compose:2.10.0")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("androidx.window:window:1.3.0")
 
     // Images
     implementation("io.coil-kt:coil-compose:2.6.0")
@@ -163,8 +164,8 @@ dependencies {
     implementation("dev.rikka.shizuku:api:$shizukuVersion")
     implementation("dev.rikka.shizuku:provider:$shizukuVersion")
 
-    // Xposed hook API — compile-time only (host provides the runtime implementation).
-    compileOnly("de.robv.android.xposed:api:82")
+    // Dhizuku (Device Owner silent PackageInstaller UserService)
+    implementation("io.github.iamr0s:Dhizuku-API:2.5.4")
 
     // JVM unit tests
     testImplementation("junit:junit:4.13.2")

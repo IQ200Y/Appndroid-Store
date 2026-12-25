@@ -144,7 +144,14 @@ fun StoreSelfUpdateCardHost(
     }
 
     val isDark = LocalAppColors.current.isDark
-    val popupsStyle = LocalLiquidGlassConfig.current.popupsAndMenusStyle
+    val glassConfig = LocalLiquidGlassConfig.current
+    val popupsStyle = glassConfig.popupsAndMenusStyle
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = popupsStyle,
+        role = GlassSurfaceRole.POPUP_MENU,
+        isDark = isDark
+    )
     val hazeState = LocalHazeState.current
     val density = LocalDensity.current
 
@@ -210,47 +217,79 @@ fun StoreSelfUpdateCardHost(
                 .border(0.75.dp, solidBorderColor, UPDATE_CARD_SHAPE)
         }
         backdrop != null && backdropLive -> {
-            Modifier
+            val cardMod = Modifier
                 .drawBackdrop(
                     backdrop = backdrop,
                     shape = { UPDATE_CARD_SHAPE },
                     effects = {
                         val minDim = minOf(size.width, size.height)
                         if (minDim.isFinite() && minDim > 2f) {
-                            vibrancy()
-                            if (blurPx.isFinite() && blurPx > 0.5f) {
-                                blur(blurPx)
+                            if (synced == null || synced.vibrancy) {
+                                vibrancy()
+                            }
+                            val effBlurPx = if (synced != null) {
+                                synced.blurRadiusDp.dp.toPx()
+                            } else {
+                                blurPx
+                            }
+                            if (effBlurPx.isFinite() && effBlurPx > 0.5f) {
+                                blur(effBlurPx)
                             }
                             if (popupsStyle == GlassSurfaceStyle.LIQUID_GLASS) {
-                                val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
-                                val safeRefA = refAmountPx.coerceAtMost(minDim * 0.45f)
-                                if (safeRefH.isFinite() && safeRefA.isFinite() &&
-                                    safeRefH > 0.5f && safeRefA > 0.5f
-                                ) {
-                                    lens(
-                                        refractionHeight = safeRefH,
-                                        refractionAmount = safeRefA,
-                                        depthEffect = true,
-                                        chromaticAberration = false
+                                if (synced != null) {
+                                    val (lensH, lensA) = synced.clampLensForSize(
+                                        minDimensionPx = minDim,
+                                        density = density.density
                                     )
+                                    if (lensH >= 0.75f && lensA >= 0.75f) {
+                                        lens(
+                                            refractionHeight = lensH,
+                                            refractionAmount = lensA,
+                                            depthEffect = synced.depthEffect,
+                                            chromaticAberration = synced.chromaticAberration
+                                        )
+                                    }
+                                } else {
+                                    val safeRefH = refHeightPx.coerceAtMost(minDim * 0.38f)
+                                    val safeRefA = refAmountPx.coerceAtMost(minDim * 0.45f)
+                                    if (safeRefH.isFinite() && safeRefA.isFinite() &&
+                                        safeRefH > 0.5f && safeRefA > 0.5f
+                                    ) {
+                                        lens(
+                                            refractionHeight = safeRefH,
+                                            refractionAmount = safeRefA,
+                                            depthEffect = true,
+                                            chromaticAberration = false
+                                        )
+                                    }
                                 }
                             }
                         }
                     },
                     highlight = { null },
                     shadow = {
-                        Shadow(
-                            radius = 26.dp,
-                            offset = DpOffset(0.dp, 12.dp),
-                            color = shadowColor
-                        )
+                        if (synced == null || synced.dropShadow) {
+                            Shadow(
+                                radius = 26.dp,
+                                offset = DpOffset(0.dp, 12.dp),
+                                color = synced?.shadowColor ?: shadowColor
+                            )
+                        } else {
+                            null
+                        }
                     },
                     onDrawSurface = {
-                        drawRect(glassSurfaceTint)
-                        drawRect(topSpecularWash)
+                        drawRect(synced?.surfaceColor ?: glassSurfaceTint)
+                        if (synced == null || synced.topSheen) {
+                            drawRect(topSpecularWash)
+                        }
                     }
                 )
-                .border(0.75.dp, rimBrush, UPDATE_CARD_SHAPE)
+            if (synced == null || synced.edgeHighlight) {
+                cardMod.border(0.75.dp, rimBrush, UPDATE_CARD_SHAPE)
+            } else {
+                cardMod
+            }
         }
         hazeState != null -> {
             val hazeStyle = remember(frostedHazeTint, popupsStyle) {
@@ -271,7 +310,7 @@ fun StoreSelfUpdateCardHost(
                 .hazeBlur(
                     input = HazeInput.Sources(hazeState),
                     style = hazeStyle,
-                    performanceMode = HazePerformanceMode.Quality
+                    performanceMode = LocalLiquidGlassConfig.current.effectiveHazePerformanceMode
                 )
                 .background(topSpecularWash, UPDATE_CARD_SHAPE)
                 .border(0.75.dp, rimBrush, UPDATE_CARD_SHAPE)

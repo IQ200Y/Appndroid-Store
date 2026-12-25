@@ -67,6 +67,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,6 +98,8 @@ import coil.compose.AsyncImagePainter
 import coil.compose.rememberAsyncImagePainter
 import coil.request.ImageRequest
 import coil.size.Precision
+import coil.size.Scale
+import kotlinx.coroutines.delay
 import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.ImmutableList
@@ -116,7 +119,11 @@ import com.ios27.appstore.ui.components.CrossfadeAsyncImage
 import com.ios27.appstore.ui.components.GetButton
 import com.ios27.appstore.ui.components.IosActionButtonVariant
 import com.ios27.appstore.ui.components.IosAppActionButton
+import com.ios27.appstore.ui.components.CardAmbientAnchor
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.iosRefinedAppCardSurface
+import com.ios27.appstore.ui.components.rememberSubtleCardIconTint
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.IosPullToRefreshBox
 import com.ios27.appstore.ui.components.IosShimmerBox
 import com.ios27.appstore.ui.components.IosShimmerGroup
@@ -195,13 +202,7 @@ internal fun GamesScreenContent(
     val canvasBackground = if (colors.isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val statusBlurThresholdPx = with(density) { 8.dp.toPx() }
-    val showStatusBlur by remember(listState, statusBlurThresholdPx) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > statusBlurThresholdPx
-        }
-    }
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
 
     val view = LocalView.current
     LaunchedEffect(isTabActive, colors.isDark) {
@@ -394,9 +395,24 @@ internal fun GamesScreenContent(
                                 }
 
                                 shelf.kind == GamesShelfKind.HERO_BREAKOUT && shelf.breakout != null -> {
+                                    val breakoutItemKey = "games-shelf-${shelf.id}"
+                                    val isBreakoutInViewport by remember(listState, breakoutItemKey) {
+                                        derivedStateOf {
+                                            listState.layoutInfo.visibleItemsInfo.any { it.key == breakoutItemKey }
+                                        }
+                                    }
+                                    var isBreakoutVideoActive by remember(breakoutItemKey) { mutableStateOf(false) }
+                                    LaunchedEffect(isTabActive, isBreakoutInViewport, listState.isScrollInProgress) {
+                                        if (!isTabActive || !isBreakoutInViewport) {
+                                            isBreakoutVideoActive = false
+                                        } else if (!listState.isScrollInProgress) {
+                                            delay(220L)
+                                            isBreakoutVideoActive = true
+                                        }
+                                    }
                                     GamesHeroBreakoutSection(
                                         breakout = shelf.breakout,
-                                        isTabActive = isTabActive,
+                                        isTabActive = isBreakoutVideoActive,
                                         horizontalPadding = layout.horizontalPadding,
                                         onClick = {
                                             onOpenGamesEditorial(
@@ -568,10 +584,12 @@ internal fun GamesScreenContent(
                 }
             }
 
-            if (isTabActive && showStatusBlur) {
+            if (isTabActive && statusBlurReveal.isVisible) {
                 IosProgressiveStatusBarBlur(
                     hazeState = screenHaze,
-                    modifier = Modifier.align(Alignment.TopCenter),
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .graphicsLayer { alpha = statusBlurReveal.alpha },
                     extraHeightBelowStatusBar = if (layout.useTopFloatingNavBar) {
                         layout.activeTopNavBarClearance + 10.dp
                     } else {
@@ -679,6 +697,8 @@ private fun GamesRibbonPillsRow(
                     CrossfadeAsyncImage(
                         url = pill.iconUrl,
                         contentDescription = pill.title,
+                        targetWidth = 20.dp,
+                        targetHeight = 20.dp,
                         modifier = Modifier.size(20.dp),
                         contentScale = ContentScale.Fit,
                         filterQuality = FilterQuality.Medium
@@ -755,12 +775,23 @@ private fun GamesColorMatchedArtwork(
     contentDescription: String?,
     baseColor: Color,
     modifier: Modifier = Modifier,
-    alignment: Alignment = Alignment.Center
+    alignment: Alignment = Alignment.Center,
+    targetWidth: Dp = 420.dp,
+    targetHeight: Dp = 420.dp
 ) {
     val ctx = LocalContext.current
-    val request = remember(url) {
+    val density = LocalDensity.current
+    val wPx = remember(targetWidth, density) {
+        with(density) { targetWidth.roundToPx() }.coerceIn(64, 1080)
+    }
+    val hPx = remember(targetHeight, density) {
+        with(density) { targetHeight.roundToPx() }.coerceIn(64, 1080)
+    }
+    val request = remember(url, wPx, hPx) {
         ImageRequest.Builder(ctx)
             .data(url)
+            .size(wPx, hPx)
+            .scale(Scale.FILL)
             .crossfade(240)
             .precision(Precision.INEXACT)
             .build()
@@ -826,11 +857,15 @@ private fun GamesHeroCard(
                 contentDescription = hero.headline,
                 baseColor = baseColor,
                 alignment = Alignment.TopCenter,
+                targetWidth = cardWidth,
+                targetHeight = cardHeight,
                 modifier = Modifier.fillMaxSize()
             )
 
             // Layer 2: Genuine progressive blurred lower half (API 31+) masked with DstIn alpha ramp
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                LocalLiquidGlassConfig.current.cardsAndToolbarsBlurEnabled
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -843,15 +878,14 @@ private fun GamesHeroCard(
                     CrossfadeAsyncImage(
                         url = hero.artworkUrl,
                         contentDescription = null,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .blur(26.dp, BlurredEdgeTreatment.Unbounded),
+                        modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         alignment = Alignment.TopCenter,
                         showShimmer = false,
                         filterQuality = FilterQuality.Low,
-                        targetWidth = (cardWidth / 3f).coerceAtLeast(110.dp),
-                        targetHeight = (cardHeight / 3f).coerceAtLeast(140.dp),
+                        targetWidth = (cardWidth / 2f).coerceAtLeast(160.dp),
+                        targetHeight = (cardHeight / 2f).coerceAtLeast(180.dp),
+                        blurRadius = 24.dp,
                         opaque = true
                     )
                 }
@@ -1037,6 +1071,8 @@ private fun GamesEditorialBricksSection(
                                 url = brick.artworkUrl,
                                 contentDescription = brick.title,
                                 baseColor = bg,
+                                targetWidth = 316.dp,
+                                targetHeight = 178.dp,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1083,9 +1119,10 @@ private fun GamesHeroBreakoutSection(
             )
         )
     }
+    val allowFeedAutoplayVideos = LocalLiquidGlassConfig.current.allowFeedAutoplayVideos
     var firstFrameRendered by remember(breakout.videoUrl) { mutableStateOf(false) }
     val posterAlpha by animateFloatAsState(
-        targetValue = if (breakout.videoUrl.isNotBlank() && firstFrameRendered) 0f else 1f,
+        targetValue = if (allowFeedAutoplayVideos && breakout.videoUrl.isNotBlank() && firstFrameRendered) 0f else 1f,
         animationSpec = tween(180),
         label = "breakoutPosterAlpha"
     )
@@ -1121,12 +1158,14 @@ private fun GamesHeroBreakoutSection(
                     contentDescription = breakout.title,
                     baseColor = baseColor,
                     alignment = Alignment.TopCenter,
+                    targetWidth = 760.dp,
+                    targetHeight = 430.dp,
                     modifier = Modifier
                         .fillMaxSize()
                         .alpha(posterAlpha)
                 )
             }
-            if (breakout.videoUrl.isNotBlank()) {
+            if (allowFeedAutoplayVideos && breakout.videoUrl.isNotBlank()) {
                 GamesAutoPlayVideoOverlay(
                     videoUrl = breakout.videoUrl,
                     isActive = isTabActive,
@@ -1245,6 +1284,8 @@ private fun GamesBrowseCategoriesSection(
                         CrossfadeAsyncImage(
                             url = tile.artworkUrl,
                             contentDescription = tile.title,
+                            targetWidth = 184.dp,
+                            targetHeight = 106.dp,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                             filterQuality = FilterQuality.Medium
@@ -1341,8 +1382,7 @@ private fun GamesVerticalChartCard(
     onClick: () -> Unit
 ) {
     val colors = LocalAppColors.current
-    val cardBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
-    val cardBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+    val iconTint = rememberSubtleCardIconTint(iconUrl = app.iconUrl, isDark = colors.isDark)
     val subtitle = rememberLocalizedGameSubtitle(app)
     val actionApp = rememberCleanPriceApp(app)
 
@@ -1350,9 +1390,13 @@ private fun GamesVerticalChartCard(
         modifier = Modifier
             .width(166.dp)
             .height(228.dp)
-            .clip(GAMES_CHART_CARD_SHAPE)
-            .background(cardBg)
-            .border(1.dp, cardBorder, GAMES_CHART_CARD_SHAPE)
+            .iosRefinedAppCardSurface(
+                shape = GAMES_CHART_CARD_SHAPE,
+                isDark = colors.isDark,
+                ambientTint = iconTint,
+                ambientAnchor = CardAmbientAnchor.CENTER_UPPER,
+                ambientStrength = 1.0f
+            )
             .appContextClickable(app = app, onClick = onClick)
     ) {
         Text(
@@ -1363,7 +1407,7 @@ private fun GamesVerticalChartCard(
                 letterSpacing = 0.sp,
                 fontFeatureSettings = "tnum"
             ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (colors.isDark) 0.52f else 0.48f),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(start = 14.dp, top = 12.dp)
@@ -1377,11 +1421,25 @@ private fun GamesVerticalChartCard(
             verticalArrangement = Arrangement.Center
         ) {
             Spacer(Modifier.height(8.dp))
-            SquircleAppIcon(
-                url = app.iconUrl,
-                name = cleanDisplayName(app.name),
-                size = 68.dp
-            )
+            Box(
+                modifier = if (colors.isDark) {
+                    Modifier.shadow(
+                        elevation = 8.dp,
+                        shape = RoundedCornerShape(16.dp),
+                        clip = false,
+                        ambientColor = Color.Black.copy(alpha = 0.55f),
+                        spotColor = Color.Black.copy(alpha = 0.55f)
+                    )
+                } else {
+                    Modifier
+                }
+            ) {
+                SquircleAppIcon(
+                    url = app.iconUrl,
+                    name = cleanDisplayName(app.name),
+                    size = 68.dp
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Text(
                 text = bidiSafeGameTitle(app.name),
@@ -1407,7 +1465,7 @@ private fun GamesVerticalChartCard(
                     letterSpacing = 0.sp,
                     textDirection = TextDirection.Content
                 ),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
                 textAlign = TextAlign.Center,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1494,6 +1552,8 @@ private fun GamesEventHorizontalCard(
                     url = event.artworkUrl,
                     contentDescription = event.title,
                     baseColor = baseColor,
+                    targetWidth = 300.dp,
+                    targetHeight = 169.dp,
                     modifier = Modifier.fillMaxSize()
                 )
             }

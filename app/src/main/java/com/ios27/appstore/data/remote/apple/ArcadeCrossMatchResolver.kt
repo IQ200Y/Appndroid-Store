@@ -13,6 +13,9 @@ import com.ios27.appstore.data.settings.RegionManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -63,15 +66,156 @@ class ArcadeCrossMatchResolver internal constructor(
 
     fun invalidateCache() {
         memoryCache.clear()
+        loadedLocaleContext = ""
         cacheLoaded = false
         runCatching { cacheFile.delete() }
+    }
+
+    /**
+     * Drops cached Play metadata summaries and negative misses while preserving verified
+     * Apple -> Android `packageName` mappings so account/region switches refresh
+     * prices & titles via a single `bulkDetails` batch.
+     */
+    fun invalidateSummariesKeepPackages() {
+        val keys = memoryCache.keys.toList()
+        for (k in keys) {
+            val entry = memoryCache[k] ?: continue
+            if (entry.packageName == NOT_FOUND_SENTINEL) {
+                memoryCache.remove(k)
+            } else if (entry.summary != null) {
+                memoryCache[k] = entry.copy(summary = null)
+            }
+        }
+        loadedLocaleContext = currentLocaleContext()
+    }
+
+    fun cacheKeyFor(lockup: ArcadeAppleLockup): String =
+        buildCacheKey(lockup, ArcadeCopySanitizer.stripArcadePlus(lockup.title))
+
+    suspend fun resolveBatch(
+        lockups: List<ArcadeAppleLockup>,
+        existingPool: List<AppInfo>,
+        searchPlay: suspend (String) -> List<AppInfo>,
+        lookupPackage: suspend (String) -> AppInfo?,
+        batchLookupPackages: (suspend (List<String>) -> Map<String, AppInfo>)? = null,
+        bypassNegativeCache: Boolean = false
+    ): Map<String, AppInfo> = withContext(Dispatchers.IO) {
+        if (lockups.isEmpty()) return@withContext emptyMap()
+        ensureCacheLoaded()
+
+        val poolByPkg = ConcurrentHashMap<String, AppInfo>(existingPool.size.coerceAtLeast(16)).apply {
+            existingPool
+                .asSequence()
+                .filter { isGameOnly(it) }
+                .distinctBy { it.packageName }
+                .forEach { put(it.packageName, it) }
+        }
+        val cacheMutated = AtomicBoolean(false)
+
+        // Fast Pre-Batch Phase: 1 bulkDetails RPC (chunks of 25) for all VERIFIED_ANDROID_ALIASES + summary-less cached packages.
+        if (batchLookupPackages != null) {
+            val nowBatch = nowMs()
+            val pkgsToBatch = LinkedHashSet<String>()
+            val lockupByPkg = HashMap<String, ArcadeAppleLockup>()
+            for (lockup in lockups) {
+                val cleanTitle = ArcadeCopySanitizer.stripArcadePlus(lockup.title)
+                if (cleanTitle.isBlank()) continue
+                if (isAppleFirstParty(lockup.developerName)) continue
+                if (isKnownArcadeExclusive(cleanTitle) ||
+                    (lockup.canonicalSlug.isNotBlank() && isKnownArcadeExclusive(lockup.canonicalSlug))
+                ) continue
+                val key = buildCacheKey(lockup, cleanTitle)
+                val cached = memoryCache[key]
+                val cachedPkg = if (cached != null &&
+                    cached.packageName != NOT_FOUND_SENTINEL &&
+                    (nowBatch - cached.cachedAtMs) in 0..HIT_TTL_MS &&
+                    cached.summary == null
+                ) {
+                    cached.packageName
+                } else {
+                    null
+                }
+                val aliasPkg = resolveVerifiedAlias(cleanTitle, lockup.bundleId, lockup.canonicalSlug)
+                val targetPkg = cachedPkg ?: aliasPkg
+                if (targetPkg != null && !poolByPkg.containsKey(targetPkg)) {
+                    val hasFreshSummary = cached != null &&
+                        cached.packageName == targetPkg &&
+                        cached.summary != null &&
+                        (nowBatch - cached.cachedAtMs) in 0..HIT_TTL_MS
+                    if (!hasFreshSummary) {
+                        pkgsToBatch += targetPkg
+                        lockupByPkg.putIfAbsent(targetPkg, lockup)
+                    }
+                }
+            }
+            if (pkgsToBatch.isNotEmpty()) {
+                val fetched = HashMap<String, AppInfo>(pkgsToBatch.size)
+                for (chunk in pkgsToBatch.chunked(25)) {
+                    val res = withTimeoutOrNull(8_000L) {
+                        runCatching { batchLookupPackages(chunk) }.getOrNull()
+                    }
+                    if (res != null) fetched.putAll(res)
+                }
+                if (fetched.isNotEmpty()) {
+                    val ts = nowMs()
+                    for ((pkg, app) in fetched) {
+                        val lockup = lockupByPkg[pkg]
+                        val clean = normalizeIcon(app, lockup?.iconUrl.orEmpty())
+                        if (isGameOnly(clean)) {
+                            poolByPkg[pkg] = clean
+                        }
+                    }
+                    for (lockup in lockups) {
+                        val cleanTitle = ArcadeCopySanitizer.stripArcadePlus(lockup.title)
+                        if (cleanTitle.isBlank()) continue
+                        val key = buildCacheKey(lockup, cleanTitle)
+                        val cachedPkg = memoryCache[key]?.packageName?.takeIf { it != NOT_FOUND_SENTINEL }
+                        val aliasPkg = resolveVerifiedAlias(cleanTitle, lockup.bundleId, lockup.canonicalSlug)
+                        val targetPkg = cachedPkg ?: aliasPkg ?: continue
+                        val freshApp = poolByPkg[targetPkg] ?: continue
+                        val clean = normalizeIcon(freshApp, lockup.iconUrl)
+                        memoryCache[key] = CacheEntry(clean.packageName, ts, PlayAppSummary.fromAppInfo(clean))
+                        cacheMutated.set(true)
+                    }
+                }
+            }
+        }
+
+        val poolList = poolByPkg.values.toList()
+        val pairs = coroutineScope {
+            lockups.map { lockup ->
+                async {
+                    val matched = resolveSingleInternal(
+                        lockup = lockup,
+                        poolList = poolList,
+                        poolByPkg = poolByPkg,
+                        searchPlay = searchPlay,
+                        lookupPackage = lookupPackage,
+                        cacheMutated = cacheMutated,
+                        bypassNegativeCache = bypassNegativeCache
+                    )
+                    if (matched != null) cacheKeyFor(lockup) to matched else null
+                }
+            }.awaitAll()
+        }
+
+        if (cacheMutated.get()) {
+            persistCache()
+        }
+
+        val out = LinkedHashMap<String, AppInfo>(pairs.size)
+        for (pair in pairs) {
+            if (pair != null) out[pair.first] = pair.second
+        }
+        out
     }
 
     suspend fun resolveSingle(
         lockup: ArcadeAppleLockup,
         existingPool: List<AppInfo>,
         searchPlay: suspend (String) -> List<AppInfo>,
-        lookupPackage: suspend (String) -> AppInfo?
+        lookupPackage: suspend (String) -> AppInfo?,
+        bypassNegativeCache: Boolean = false
     ): AppInfo? = withContext(Dispatchers.IO) {
         ensureCacheLoaded()
         val poolByPkg = existingPool
@@ -86,7 +230,8 @@ class ArcadeCrossMatchResolver internal constructor(
             poolByPkg = poolByPkg,
             searchPlay = searchPlay,
             lookupPackage = lookupPackage,
-            cacheMutated = cacheMutated
+            cacheMutated = cacheMutated,
+            bypassNegativeCache = bypassNegativeCache
         )
         if (cacheMutated.get()) {
             persistCache()
@@ -100,7 +245,8 @@ class ArcadeCrossMatchResolver internal constructor(
         poolByPkg: Map<String, AppInfo>,
         searchPlay: suspend (String) -> List<AppInfo>,
         lookupPackage: suspend (String) -> AppInfo?,
-        cacheMutated: AtomicBoolean
+        cacheMutated: AtomicBoolean,
+        bypassNegativeCache: Boolean = false
     ): AppInfo? {
         val cleanTitle = ArcadeCopySanitizer.stripArcadePlus(lockup.title)
         if (cleanTitle.isBlank()) return null
@@ -113,13 +259,13 @@ class ArcadeCrossMatchResolver internal constructor(
         val now = nowMs()
         val aliasPkg = resolveVerifiedAlias(cleanTitle, lockup.bundleId, lockup.canonicalSlug)
 
-        // 1. Check persistent cache (never honor stale NOT_FOUND when a verified alias exists)
+        // 1. Check persistent cache (never honor stale NOT_FOUND when a verified alias exists or bypassing negative cache)
         memoryCache[key]?.let { entry ->
             val age = now - entry.cachedAtMs
             val ttl = if (entry.packageName == NOT_FOUND_SENTINEL) MISS_TTL_MS else HIT_TTL_MS
             if (age in 0..ttl) {
                 if (entry.packageName == NOT_FOUND_SENTINEL) {
-                    if (aliasPkg == null) return null
+                    if (aliasPkg == null && !bypassNegativeCache) return null
                 } else {
                     poolByPkg[entry.packageName]?.let { return normalizeIcon(it, lockup.iconUrl) }
                     entry.summary?.toAppInfo()?.let { return normalizeIcon(it, lockup.iconUrl) }
@@ -151,11 +297,12 @@ class ArcadeCrossMatchResolver internal constructor(
         }
 
         try {
-            val matched = netSemaphore.withPermit {
+            val outcome = netSemaphore.withPermit {
                 withTimeoutOrNull(PER_ITEM_TIMEOUT_MS) {
                     performNetworkMatch(cleanTitle, lockup, aliasPkg, searchPlay, lookupPackage)
                 }
             }
+            val matched = outcome?.app
             if (matched != null) {
                 val clean = normalizeIcon(matched, lockup.iconUrl)
                 memoryCache[key] = CacheEntry(clean.packageName, nowMs(), PlayAppSummary.fromAppInfo(clean))
@@ -163,8 +310,11 @@ class ArcadeCrossMatchResolver internal constructor(
                 newDeferred.complete(clean)
                 return clean
             } else {
-                memoryCache[key] = CacheEntry(NOT_FOUND_SENTINEL, nowMs(), null)
-                cacheMutated.set(true)
+                // ONLY cache NOT_FOUND on a confirmed clean miss (never on timeout or transient error).
+                if (outcome != null && outcome.confirmedMiss) {
+                    memoryCache[key] = CacheEntry(NOT_FOUND_SENTINEL, nowMs(), null)
+                    cacheMutated.set(true)
+                }
                 newDeferred.complete(null)
                 return null
             }
@@ -180,17 +330,22 @@ class ArcadeCrossMatchResolver internal constructor(
         }
     }
 
+    private data class NetworkMatchOutcome(
+        val app: AppInfo?,
+        val confirmedMiss: Boolean
+    )
+
     private suspend fun performNetworkMatch(
         cleanTitle: String,
         lockup: ArcadeAppleLockup,
         aliasPkg: String?,
         searchPlay: suspend (String) -> List<AppInfo>,
         lookupPackage: suspend (String) -> AppInfo?
-    ): AppInfo? {
+    ): NetworkMatchOutcome {
         if (aliasPkg != null) {
             val direct = runCatching { lookupPackage(aliasPkg) }.getOrNull()
             if (direct != null && (!direct.iconUrl.isNullOrBlank() || lockup.iconUrl.isNotBlank())) {
-                return direct
+                return NetworkMatchOutcome(direct, confirmedMiss = false)
             }
         }
         if (lockup.bundleId.count { it == '.' } >= 2 &&
@@ -200,16 +355,23 @@ class ArcadeCrossMatchResolver internal constructor(
             val strippedBundle = lockup.bundleId.removeSuffix(".plus").removeSuffix("plus")
             val direct = runCatching { lookupPackage(strippedBundle) }.getOrNull()
             if (direct != null && isVerifiedMatch(cleanTitle, lockup, direct)) {
-                return direct
+                return NetworkMatchOutcome(direct, confirmedMiss = false)
             }
         }
         val queries = buildQueries(cleanTitle, lockup.canonicalSlug)
+        var hadCleanSearchSuccess = false
         for (q in queries) {
-            val candidates = runCatching { searchPlay(q) }.getOrDefault(emptyList())
-            val best = findBestVerifiedMatch(cleanTitle, lockup, candidates)
-            if (best != null) return best
+            val searchResult = runCatching { searchPlay(q) }
+            val err = searchResult.exceptionOrNull()
+            if (err is CancellationException) throw err
+            if (searchResult.isSuccess) {
+                hadCleanSearchSuccess = true
+                val candidates = searchResult.getOrDefault(emptyList())
+                val best = findBestVerifiedMatch(cleanTitle, lockup, candidates)
+                if (best != null) return NetworkMatchOutcome(best, confirmedMiss = false)
+            }
         }
-        return null
+        return NetworkMatchOutcome(app = null, confirmedMiss = hadCleanSearchSuccess)
     }
 
     private fun buildQueries(cleanTitle: String, canonicalSlug: String): List<String> {
@@ -324,7 +486,9 @@ class ArcadeCrossMatchResolver internal constructor(
         if (cacheLoaded && loadedLocaleContext == localeCtx) return
         cacheMutex.withLock {
             if (cacheLoaded && loadedLocaleContext == localeCtx) return
-            memoryCache.clear()
+            if (loadedLocaleContext.isNotEmpty() && loadedLocaleContext != localeCtx) {
+                invalidateSummariesKeepPackages()
+            }
             loadedLocaleContext = localeCtx
             cacheLoaded = true
             val file = cacheFile
@@ -332,7 +496,7 @@ class ArcadeCrossMatchResolver internal constructor(
             runCatching {
                 val root = JsonParser.parseString(file.readText()).asJsonObject
                 val savedLocale = root.get("locale")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
-                if (savedLocale != localeCtx) return
+                val sameLocale = savedLocale == localeCtx
                 val entries = root.getAsJsonObject("entries") ?: return
                 val now = nowMs()
                 for ((k, v) in entries.entrySet()) {
@@ -340,10 +504,17 @@ class ArcadeCrossMatchResolver internal constructor(
                     val pkg = obj.get("pkg")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                     val ts = obj.get("ts")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
                     if (pkg.isBlank()) continue
-                    val ttl = if (pkg == NOT_FOUND_SENTINEL) MISS_TTL_MS else HIT_TTL_MS
+                    val isMiss = pkg == NOT_FOUND_SENTINEL
+                    val ttl = if (isMiss) MISS_TTL_MS else HIT_TTL_MS
                     if (now - ts > ttl) continue
-                    val summary = obj.getAsJsonObject("summary")?.let(PlayAppSummary::fromJson)
-                    memoryCache[k] = CacheEntry(pkg, ts, summary)
+                    if (!sameLocale) {
+                        if (!isMiss) {
+                            memoryCache.putIfAbsent(k, CacheEntry(pkg, ts, null))
+                        }
+                    } else {
+                        val summary = obj.getAsJsonObject("summary")?.let(PlayAppSummary::fromJson)
+                        memoryCache[k] = CacheEntry(pkg, ts, summary)
+                    }
                 }
             }.onFailure { err ->
                 Log.w(TAG, "Ignoring corrupt arcade crossmatch cache: ${err.message}")
@@ -392,9 +563,9 @@ class ArcadeCrossMatchResolver internal constructor(
         private const val CACHE_FILE_NAME = "apple_arcade_crossmatch_v3.json"
         private const val NOT_FOUND_SENTINEL = "NOT_FOUND"
         private val HIT_TTL_MS = TimeUnit.DAYS.toMillis(7)
-        private val MISS_TTL_MS = TimeUnit.HOURS.toMillis(24)
-        private const val MAX_CONCURRENT_LOOKUPS = 6
-        private const val PER_ITEM_TIMEOUT_MS = 4_500L
+        private val MISS_TTL_MS = TimeUnit.HOURS.toMillis(6)
+        private const val MAX_CONCURRENT_LOOKUPS = 8
+        private const val PER_ITEM_TIMEOUT_MS = 5_000L
 
         private val KNOWN_ARCADE_EXCLUSIVES: Set<String> = setOf(
             "sneaky sasquatch",

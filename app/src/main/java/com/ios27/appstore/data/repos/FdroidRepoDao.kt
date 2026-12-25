@@ -61,11 +61,44 @@ interface FdroidRepoDao {
         SELECT a.* FROM fdroid_apps a
         INNER JOIN fdroid_repos r ON a.repoId = r.id
         WHERE r.enabled = 1
+          AND (
+            a.name LIKE '%' || :query || '%' COLLATE NOCASE
+            OR a.summary LIKE '%' || :query || '%' COLLATE NOCASE
+            OR a.packageName LIKE '%' || :query || '%' COLLATE NOCASE
+            OR a.developer LIKE '%' || :query || '%' COLLATE NOCASE
+          )
+        ORDER BY CASE WHEN a.name LIKE :query || '%' COLLATE NOCASE THEN 0 ELSE 1 END,
+                 a.updatedAtMs DESC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun searchEnabledAppsPaged(
+        query: String,
+        limit: Int = 25,
+        offset: Int = 0
+    ): List<FdroidAppEntity>
+
+    @Query(
+        """
+        SELECT a.* FROM fdroid_apps a
+        INNER JOIN fdroid_repos r ON a.repoId = r.id
+        WHERE r.enabled = 1
         ORDER BY a.updatedAtMs DESC
         LIMIT :limit
         """
     )
     suspend fun getEnabledApps(limit: Int = 120): List<FdroidAppEntity>
+
+    @Query(
+        """
+        SELECT a.* FROM fdroid_apps a
+        INNER JOIN fdroid_repos r ON a.repoId = r.id
+        WHERE r.enabled = 1
+        ORDER BY a.updatedAtMs DESC
+        LIMIT :limit OFFSET :offset
+        """
+    )
+    suspend fun getEnabledAppsPaged(limit: Int = 25, offset: Int = 0): List<FdroidAppEntity>
 
     @Query(
         """

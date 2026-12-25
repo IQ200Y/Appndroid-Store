@@ -1151,19 +1151,34 @@ class WebPlaySource(context: Context) : PlaySource {
     /** One page of live Play search results for [query]. */
     suspend fun searchPage(query: String, token: String?): PlayPaged = withContext(playIo) {
         ensureRegionCachesFresh()
-        val cursor = PlayPageToken.decode(token)?.let { BundleCursor(it.second, it.third) }
-        if (cursor == null) {
+        val decoded = PlayPageToken.decode(token)
+        if (decoded == null) {
             return@withContext executeInitialSearch(query)
         }
-        val bundle = web.search.next(query, cursor)
+        val (kind, id, nextPageUrl) = decoded
+        val cursor = BundleCursor(id, nextPageUrl)
+        val (effectiveKind, bundle) = when (kind) {
+            SEARCH_TOKEN_AUTH -> {
+                val authClient = GooglePlayAuthManager.currentAuthenticatedPlayClient(appContext)
+                if (authClient != null) {
+                    SEARCH_TOKEN_AUTH to authClient.search.next(query, cursor)
+                } else {
+                    SEARCH_TOKEN_WEB to web.search.next(query, cursor)
+                }
+            }
+            SEARCH_TOKEN_UK -> SEARCH_TOKEN_UK to webUkFallback.search.next(query, cursor)
+            else -> SEARCH_TOKEN_WEB to web.search.next(query, cursor)
+        }
         val hydrated = hydrateAuthenticatedOffers(
             bundle.clusters.flatMap { it.apps }.map { it.toListing(0) }
         )
         PlayPaged(
             listings = hydrated,
-            nextPageToken = bundle.next
-                ?.takeIf { it.nextPageUrl.isNotBlank() }
-                ?.let { PlayPageToken.encode("bundle", it.bundleId, it.nextPageUrl) }
+            nextPageToken = extractNextSearchToken(
+                bundle = bundle,
+                originKind = effectiveKind,
+                previousPageUrl = nextPageUrl
+            )
         )
     }
 
@@ -1194,12 +1209,11 @@ class WebPlaySource(context: Context) : PlaySource {
             appendBundle(authBundle)
             appendBundle(webBundle)
             val hydrated = hydrateAuthenticatedOffers(combined.values.toList())
-            val cursorSource = webBundle ?: authBundle
+            val nextToken = extractNextSearchToken(authBundle, SEARCH_TOKEN_AUTH)
+                ?: extractNextSearchToken(webBundle, SEARCH_TOKEN_WEB)
             return@coroutineScope PlayPaged(
                 listings = hydrated,
-                nextPageToken = cursorSource?.next
-                    ?.takeIf { it.nextPageUrl.isNotBlank() }
-                    ?.let { PlayPageToken.encode("bundle", it.bundleId, it.nextPageUrl) }
+                nextPageToken = nextToken
             )
         }
 
@@ -1230,11 +1244,13 @@ class WebPlaySource(context: Context) : PlaySource {
                 }
             }
         }
+        var primaryFromUk = false
         val primary = try {
             primaryDeferred.await()
         } catch (err: Throwable) {
             if (err is kotlinx.coroutines.CancellationException) throw err
             val uk = ukDeferred.await()
+            primaryFromUk = true
             uk ?: throw err
         }
 
@@ -1248,6 +1264,9 @@ class WebPlaySource(context: Context) : PlaySource {
             }
         }
 
+        var resolvedAuthBundle: StreamBundle? = null
+        var resolvedUkBundle: StreamBundle? = if (primaryFromUk) primary else null
+
         appendBundle(primary)
         // Collect any already-completed fallbacks without waiting, then short-circuit if >= 8 unique hits.
         if (authDeferred != null && authDeferred.isCompleted && !authDeferred.isCancelled) {
@@ -1258,9 +1277,10 @@ class WebPlaySource(context: Context) : PlaySource {
             } catch (_: Throwable) {
                 null
             }
+            resolvedAuthBundle = completedAuth
             appendBundle(completedAuth)
         }
-        if (ukDeferred.isCompleted && !ukDeferred.isCancelled) {
+        if (!primaryFromUk && ukDeferred.isCompleted && !ukDeferred.isCancelled) {
             val completedUk = try {
                 ukDeferred.await()
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -1268,6 +1288,7 @@ class WebPlaySource(context: Context) : PlaySource {
             } catch (_: Throwable) {
                 null
             }
+            resolvedUkBundle = completedUk
             appendBundle(completedUk)
         }
 
@@ -1280,11 +1301,13 @@ class WebPlaySource(context: Context) : PlaySource {
             } else {
                 null
             }
-            val ukBundle = if (!ukDeferred.isCompleted) {
+            if (authBundle != null) resolvedAuthBundle = authBundle
+            val ukBundle = if (!primaryFromUk && !ukDeferred.isCompleted) {
                 ukDeferred.await()
             } else {
                 null
             }
+            if (ukBundle != null) resolvedUkBundle = ukBundle
             appendBundle(authBundle)
             appendBundle(ukBundle)
             if (combined.size < GLOBAL_SEARCH_SPARSE_THRESHOLD) {
@@ -1302,11 +1325,12 @@ class WebPlaySource(context: Context) : PlaySource {
         }
 
         val hydrated = hydrateAuthenticatedOffers(combined.values.toList())
+        val nextToken = extractNextSearchToken(resolvedAuthBundle, SEARCH_TOKEN_AUTH)
+            ?: (if (!primaryFromUk) extractNextSearchToken(primary, SEARCH_TOKEN_WEB) else null)
+            ?: extractNextSearchToken(resolvedUkBundle, SEARCH_TOKEN_UK)
         PlayPaged(
             listings = hydrated,
-            nextPageToken = primary.next
-                ?.takeIf { it.nextPageUrl.isNotBlank() }
-                ?.let { PlayPageToken.encode("bundle", it.bundleId, it.nextPageUrl) }
+            nextPageToken = nextToken
         )
     }
 
@@ -1486,6 +1510,45 @@ class WebPlaySource(context: Context) : PlaySource {
                     path.endsWith(".mp4") || path.endsWith(".m3u8") || path.endsWith(".webm")
                 }
             return normalized.takeIf { isVideo }
+        }
+
+        internal const val SEARCH_TOKEN_AUTH = "search_auth"
+        internal const val SEARCH_TOKEN_WEB = "search_web"
+        internal const val SEARCH_TOKEN_UK = "search_uk"
+
+        internal fun encodeSearchToken(
+            originKind: String,
+            cursorId: String,
+            nextPageUrl: String,
+            previousPageUrl: String? = null
+        ): String? {
+            val trimmedUrl = nextPageUrl.trim()
+            if (trimmedUrl.isEmpty()) return null
+            if (!previousPageUrl.isNullOrBlank() && trimmedUrl == previousPageUrl.trim()) return null
+            return PlayPageToken.encode(originKind, cursorId, trimmedUrl)
+        }
+
+        internal fun extractNextSearchToken(
+            bundle: StreamBundle?,
+            originKind: String,
+            previousPageUrl: String? = null
+        ): String? {
+            if (bundle == null) return null
+            bundle.next?.takeIf { it.nextPageUrl.isNotBlank() }?.let { next ->
+                return encodeSearchToken(originKind, next.bundleId, next.nextPageUrl, previousPageUrl)
+            }
+            val clusterNext = bundle.clusters.firstNotNullOfOrNull { cluster ->
+                cluster.next?.takeIf { it.nextPageUrl.isNotBlank() }
+            }
+            if (clusterNext != null) {
+                return encodeSearchToken(
+                    originKind,
+                    clusterNext.clusterId,
+                    clusterNext.nextPageUrl,
+                    previousPageUrl
+                )
+            }
+            return null
         }
 
         internal fun decodeHtmlText(raw: String?): String =

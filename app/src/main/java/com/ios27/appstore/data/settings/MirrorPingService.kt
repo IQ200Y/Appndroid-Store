@@ -1,6 +1,7 @@
 package com.ios27.appstore.data.settings
 
 import android.content.Context
+import android.os.Build
 import com.aurora.gplayapi.PlayClient
 import com.aurora.gplayapi.model.AppField
 import com.aurora.gplayapi.model.ItemFields
@@ -10,6 +11,7 @@ import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
 import com.ios27.appstore.data.remote.play.OkHttpPlayHttpClient
 import com.ios27.appstore.data.remote.play.PlayClientProvider
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +39,35 @@ object MirrorPingService {
 
     internal const val PER_MIRROR_TIMEOUT_MS = 6_500L
     internal const val SLOW_THRESHOLD_MS = 801
+    internal const val PROBE_CACHE_TTL_MS = 60_000L
+
+    private data class CachedProbeEntry(
+        val results: Map<DownloadSourceId, MirrorProbeResult>,
+        val cachedAtMs: Long
+    )
+
+    private val probeCache = ConcurrentHashMap<String, CachedProbeEntry>()
+
+    fun getCachedProbeResults(packageName: String): Map<DownloadSourceId, MirrorProbeResult>? {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return null
+        val entry = probeCache[cleanPkg] ?: return null
+        if (System.currentTimeMillis() - entry.cachedAtMs > PROBE_CACHE_TTL_MS) {
+            probeCache.remove(cleanPkg, entry)
+            return null
+        }
+        return entry.results
+    }
+
+    /** Clears a cached probe entry when a mirror previously marked Unavailable is actively selected/used. */
+    fun invalidateCachedUnavailable(packageName: String, source: DownloadSourceId) {
+        val cleanPkg = packageName.trim()
+        if (cleanPkg.isEmpty()) return
+        val entry = probeCache[cleanPkg] ?: return
+        if (entry.results[source]?.reachable == false) {
+            probeCache.remove(cleanPkg, entry)
+        }
+    }
 
     private const val CHROME_UA =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 " +
@@ -63,6 +94,17 @@ object MirrorPingService {
     private const val DEFAULT_APKMIRROR_BASE = "https://www.apkmirror.com/?post_type=app_release&searchtype=apk&s="
     private val UPTODOWN_APP_LINK_REGEX =
         Regex("""https://[a-z0-9-]+\.en\.uptodown\.com/android""", RegexOption.IGNORE_CASE)
+    private val UPTODOWN_EXCLUDED_SLUGS = setOf(
+        "uptodown-android",
+        "uptodown-app-store",
+        "www",
+        "en",
+        "dw",
+        "img",
+        "static"
+    )
+    private val APKMIRROR_RELEASE_LINK_REGEX =
+        Regex("""href=["'](/apk/[^"']+-android-apk-download/)["']""", RegexOption.IGNORE_CASE)
 
     private val probeClient: OkHttpClient by lazy {
         NetworkModule.fastOkHttpClient.newBuilder()
@@ -92,8 +134,13 @@ object MirrorPingService {
 
     suspend fun probeMirrorsForApp(
         context: Context,
-        packageName: String
+        packageName: String,
+        forceRefresh: Boolean = false
     ): Map<DownloadSourceId, MirrorProbeResult> = withContext(Dispatchers.IO) {
+        val cleanPkg = packageName.trim()
+        if (!forceRefresh) {
+            getCachedProbeResults(cleanPkg)?.let { return@withContext it }
+        }
         val appContext = context.applicationContext
         val config = ProbeConfig(
             httpClient = probeClient,
@@ -101,7 +148,11 @@ object MirrorPingService {
             aptoideCacheGetMetaBaseUrl = DEFAULT_APTOIDE_CACHE_GETMETA_BASE,
             aptoideSearchBaseUrl = DEFAULT_APTOIDE_SEARCH_BASE
         )
-        probeMirrorsWithConfig(packageName, config)
+        val results = probeMirrorsWithConfig(cleanPkg, config)
+        if (cleanPkg.isNotEmpty()) {
+            probeCache[cleanPkg] = CachedProbeEntry(results, System.currentTimeMillis())
+        }
+        results
     }
 
     internal suspend fun probeMirrorsWithConfig(
@@ -254,6 +305,7 @@ object MirrorPingService {
     ): MirrorProbeResult {
         val base = config.apkPureBaseUrl.trimEnd('/')
         val kinds = listOf("APK", "XAPK")
+        var lastFailure: MirrorProbeResult? = null
         for (kind in kinds) {
             val url = "$base/b/$kind/$packageName?version=latest"
             val started = System.currentTimeMillis()
@@ -266,15 +318,24 @@ object MirrorPingService {
             val headOutcome = config.httpClient.executeCancellable(headReq) { resp ->
                 val ping = elapsedMs(started)
                 when {
+                    isValidApkPureProbeResponse(
+                        code = resp.code,
+                        contentType = resp.header("Content-Type"),
+                        location = resp.header("Location")
+                    ) -> reachableResult(DownloadSourceId.APKPURE, ping, "$kind HTTP ${resp.code}")
                     resp.code in 200..399 ->
-                        reachableResult(DownloadSourceId.APKPURE, ping, "$kind HTTP ${resp.code}")
+                        unavailableResult(DownloadSourceId.APKPURE, "Non-binary HTTP ${resp.code}")
                     resp.code == 405 -> null
                     resp.code == 404 && kind == "APK" -> SENTINEL_TRY_NEXT_KIND
                     else -> unavailableResult(DownloadSourceId.APKPURE, "HTTP ${resp.code}")
                 }
             }
             if (headOutcome === SENTINEL_TRY_NEXT_KIND) continue
-            if (headOutcome != null) return headOutcome
+            if (headOutcome != null) {
+                if (headOutcome.reachable) return headOutcome
+                lastFailure = headOutcome
+                break
+            }
 
             // HEAD returned 405 — fall back to 1-byte Range GET on the same endpoint.
             val getReq = Request.Builder()
@@ -287,16 +348,40 @@ object MirrorPingService {
             val getOutcome = config.httpClient.executeCancellable(getReq) { resp ->
                 val ping = elapsedMs(started)
                 when {
+                    isValidApkPureProbeResponse(
+                        code = resp.code,
+                        contentType = resp.header("Content-Type"),
+                        location = resp.header("Location")
+                    ) -> reachableResult(DownloadSourceId.APKPURE, ping, "$kind HTTP ${resp.code}")
                     resp.code in 200..399 ->
-                        reachableResult(DownloadSourceId.APKPURE, ping, "$kind HTTP ${resp.code}")
+                        unavailableResult(DownloadSourceId.APKPURE, "Non-binary HTTP ${resp.code}")
                     resp.code == 404 && kind == "APK" -> SENTINEL_TRY_NEXT_KIND
                     else -> unavailableResult(DownloadSourceId.APKPURE, "HTTP ${resp.code}")
                 }
             }
             if (getOutcome === SENTINEL_TRY_NEXT_KIND) continue
-            return getOutcome
+            if (getOutcome.reachable) return getOutcome
+            lastFailure = getOutcome
+            break
         }
-        return unavailableResult(DownloadSourceId.APKPURE, "HTTP 404")
+
+        // Fast CDN shortcut failed: check Versions cache or lightweight APKPure API before
+        // reporting Unavailable (handles apps like Canva that serve via APKPure's version API).
+        if (base == DEFAULT_APKPURE_BASE) {
+            val fallbackStarted = System.currentTimeMillis()
+            val availableViaApi = runCatching {
+                com.ios27.appstore.data.repos.AppVersionHistoryRepository
+                    .probeApkPureApiAvailable(packageName)
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
+            if (availableViaApi) {
+                return reachableResult(
+                    DownloadSourceId.APKPURE,
+                    elapsedMs(fallbackStarted),
+                    "APKPure API"
+                )
+            }
+        }
+        return lastFailure ?: unavailableResult(DownloadSourceId.APKPURE, "HTTP 404")
     }
 
     private suspend fun probeAptoide(
@@ -494,28 +579,114 @@ object MirrorPingService {
             .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
             .header("Referer", "https://en.uptodown.com/android")
             .build()
-        return config.httpClient.executeCancellable(req) { resp ->
-            val ping = elapsedMs(started)
+        val searchResult = config.httpClient.executeCancellable(req) { resp ->
             when {
-                resp.code in 300..399 ->
-                    reachableResult(DownloadSourceId.UPTODOWN, ping, "Uptodown HTTP ${resp.code}")
-                resp.code !in 200..299 ->
-                    unavailableResult(DownloadSourceId.UPTODOWN, "HTTP ${resp.code}")
+                resp.code in 300..399 -> resp.header("Location")?.trim()
+                resp.code !in 200..299 -> null
                 else -> {
                     val body = resp.body.string()
-                    when {
-                        body.contains("data-list-name=\"empty-search\"", ignoreCase = true) ->
-                            unavailableResult(DownloadSourceId.UPTODOWN, "Not found")
-                        body.isBlank() ||
-                            body.contains("data-origin=\"search\"", ignoreCase = true) ||
-                            UPTODOWN_APP_LINK_REGEX.containsMatchIn(body) ->
-                            reachableResult(DownloadSourceId.UPTODOWN, ping, "Uptodown HTTP ${resp.code}")
-                        else ->
-                            unavailableResult(DownloadSourceId.UPTODOWN, "Not found")
+                    if (body.contains("data-list-name=\"empty-search\"", ignoreCase = true)) {
+                        null
+                    } else {
+                        val searchIdx = body.indexOf("data-origin=\"search\"", ignoreCase = true)
+                        val searchScope = if (searchIdx >= 0) body.substring(searchIdx) else body
+                        UPTODOWN_APP_LINK_REGEX.findAll(searchScope)
+                            .map { it.value }
+                            .firstOrNull { link ->
+                                val slug = link
+                                    .removePrefix("https://")
+                                    .substringBefore(".en.uptodown.com")
+                                    .lowercase(java.util.Locale.ROOT)
+                                slug !in UPTODOWN_EXCLUDED_SLUGS
+                            }
                     }
                 }
             }
+        } ?: return unavailableResult(DownloadSourceId.UPTODOWN, "Not found")
+
+        // Verify the resolved Uptodown app page matches the target packageName before trusting /download.
+        var packageVerified = base != DEFAULT_UPTODOWN_SEARCH_BASE
+        val appPageUrl = searchResult.removeSuffix("/download").trimEnd('/')
+        if (!packageVerified) {
+            val infoReq = Request.Builder()
+                .url(appPageUrl)
+                .get()
+                .header("User-Agent", CHROME_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Referer", url)
+                .build()
+            packageVerified = runCatching {
+                config.httpClient.executeCancellable(infoReq) { resp ->
+                    if (resp.code !in 200..299) false
+                    else resp.body.string().contains(packageName, ignoreCase = true)
+                }
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
         }
+
+        // Verify the resolved Uptodown download page actually hosts a downloadable file
+        // (not a Google-Play-only redirect like #gplay-button or #btn-inactive).
+        var dlUrl = if (searchResult.endsWith("/download", ignoreCase = true)) {
+            searchResult
+        } else {
+            "${searchResult.trimEnd('/')}/download"
+        }
+        var referer = searchResult
+        for (hop in 0..2) {
+            val dlReq = Request.Builder()
+                .url(dlUrl)
+                .get()
+                .header("User-Agent", CHROME_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Referer", referer)
+                .build()
+            val hopOutcome = config.httpClient.executeCancellable(dlReq) { resp ->
+                val ping = elapsedMs(started)
+                when {
+                    resp.code in 300..399 -> {
+                        val loc = resp.header("Location")?.trim().orEmpty()
+                        if (loc.startsWith("http", ignoreCase = true)) {
+                            loc to null
+                        } else {
+                            null to unavailableResult(DownloadSourceId.UPTODOWN, "HTTP ${resp.code}")
+                        }
+                    }
+                    resp.code !in 200..299 ->
+                        null to unavailableResult(DownloadSourceId.UPTODOWN, "HTTP ${resp.code}")
+                    else -> {
+                        val dlBody = resp.body.string()
+                        if (!packageVerified && dlBody.contains(packageName, ignoreCase = true)) {
+                            packageVerified = true
+                        }
+                        if (!packageVerified) {
+                            return@executeCancellable null to unavailableResult(
+                                DownloadSourceId.UPTODOWN,
+                                "Package mismatch"
+                            )
+                        }
+                        val hasFileId = dlBody.contains("data-file-id=", ignoreCase = true)
+                        val hasDirectCdn = dlBody.contains("dw.uptodown", ignoreCase = true)
+                        val isInactive = dlBody.contains("id=\"btn-inactive\"", ignoreCase = true) ||
+                            dlBody.contains("id='btn-inactive'", ignoreCase = true)
+                        val isPlayOnly = dlBody.contains("gplay-button", ignoreCase = true) && !hasFileId
+                        val result = if ((hasFileId || hasDirectCdn) && !isInactive && !isPlayOnly) {
+                            reachableResult(DownloadSourceId.UPTODOWN, ping, "Uptodown HTTP ${resp.code}")
+                        } else {
+                            unavailableResult(DownloadSourceId.UPTODOWN, "No direct file")
+                        }
+                        null to result
+                    }
+                }
+            }
+            val (nextLoc, finalRes) = hopOutcome
+            if (finalRes != null) return finalRes
+            if (nextLoc != null && hop < 2) {
+                referer = dlUrl
+                dlUrl = nextLoc
+            } else {
+                break
+            }
+        }
+        return unavailableResult(DownloadSourceId.UPTODOWN, "Unavailable")
     }
 
     private suspend fun probeApkCombo(
@@ -523,14 +694,88 @@ object MirrorPingService {
         config: ProbeConfig
     ): MirrorProbeResult {
         val encoded = java.net.URLEncoder.encode(packageName, "UTF-8")
-        return probeSimpleEndpoint(
-            source = DownloadSourceId.APKCOMBO,
-            url = "${config.apkComboBaseUrl}$encoded",
-            userAgent = CHROME_UA,
-            okDetail = "APKCombo",
-            acceptRedirects = true,
-            config = config
-        )
+        if (config.apkComboBaseUrl != DEFAULT_APKCOMBO_DOWNLOADER_BASE) {
+            return probeSimpleEndpoint(
+                source = DownloadSourceId.APKCOMBO,
+                url = "${config.apkComboBaseUrl}$encoded",
+                userAgent = CHROME_UA,
+                okDetail = "APKCombo",
+                acceptRedirects = true,
+                config = config
+            )
+        }
+        val primaryAbi = Build.SUPPORTED_ABIS?.firstOrNull()?.takeIf { it.isNotBlank() } ?: "arm64-v8a"
+        val encodedAbi = java.net.URLEncoder.encode(primaryAbi, "UTF-8")
+        val ajaxUrl = "https://apkcombo.com/wp-json/apkcombo/v1/ajax" +
+            "?action=apkcombo_dl&package=$encoded&ui=en&device=phone&arches=$encodedAbi"
+        val started = System.currentTimeMillis()
+        val req = Request.Builder()
+            .url(ajaxUrl)
+            .get()
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "application/json")
+            .header("Referer", "https://apkcombo.com/")
+            .build()
+        val primaryCheck = config.httpClient.executeCancellable(req) { resp ->
+            val ping = elapsedMs(started)
+            if (!resp.isSuccessful) {
+                return@executeCancellable false to unavailableResult(
+                    DownloadSourceId.APKCOMBO,
+                    "HTTP ${resp.code}"
+                )
+            }
+            val body = resp.body.string()
+            val root = runCatching { JsonParser.parseString(body).asJsonObject }.getOrNull()
+                ?: return@executeCancellable false to unavailableResult(
+                    DownloadSourceId.APKCOMBO,
+                    "Invalid JSON"
+                )
+            val status = root.get("status")?.takeIf { !it.isJsonNull }?.asString?.trim()?.lowercase().orEmpty()
+            val error = root.get("error")?.takeIf { !it.isJsonNull }?.asString?.trim()?.lowercase().orEmpty()
+            when {
+                status == "ready" || status == "catalog" || status == "queued" ->
+                    false to reachableResult(DownloadSourceId.APKCOMBO, ping, "APKCombo $status")
+                status == "failed" && error == "verify" ->
+                    true to null
+                status == "failed" && error in setOf("not_found", "blocked", "too_large", "invalid") ->
+                    false to unavailableResult(DownloadSourceId.APKCOMBO, error)
+                else ->
+                    false to unavailableResult(DownloadSourceId.APKCOMBO, error.ifBlank { status.ifBlank { "Unavailable" } })
+            }
+        }
+        val (needsSearchCrossCheck, directResult) = primaryCheck
+        if (!needsSearchCrossCheck && directResult != null) return directResult
+
+        val searchUrl = "https://apkcombo.com/wp-json/apkcombo/v1/ajax?action=apkcombo_dl_search&q=$encoded"
+        val searchReq = Request.Builder()
+            .url(searchUrl)
+            .get()
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "application/json")
+            .header("Referer", "https://apkcombo.com/")
+            .build()
+        return config.httpClient.executeCancellable(searchReq) { resp ->
+            val ping = elapsedMs(started)
+            if (!resp.isSuccessful) {
+                return@executeCancellable unavailableResult(DownloadSourceId.APKCOMBO, "HTTP ${resp.code}")
+            }
+            val body = resp.body.string()
+            val matched = runCatching {
+                val results = JsonParser.parseString(body).asJsonObject
+                    .getAsJsonArray("results") ?: return@runCatching false
+                (0 until results.size()).any { i ->
+                    val item = results[i]?.takeIf { it.isJsonObject }?.asJsonObject ?: return@any false
+                    val pkgEl = item.get("package")
+                    pkgEl != null && !pkgEl.isJsonNull && pkgEl.isJsonPrimitive &&
+                        pkgEl.asString.equals(packageName, ignoreCase = true)
+                }
+            }.getOrDefault(false)
+            if (matched) {
+                reachableResult(DownloadSourceId.APKCOMBO, ping, "APKCombo verified")
+            } else {
+                unavailableResult(DownloadSourceId.APKCOMBO, "Not found")
+            }
+        }
     }
 
     private suspend fun probeApkMirror(
@@ -538,14 +783,124 @@ object MirrorPingService {
         config: ProbeConfig
     ): MirrorProbeResult {
         val encoded = java.net.URLEncoder.encode(packageName, "UTF-8")
-        return probeSimpleEndpoint(
-            source = DownloadSourceId.APKMIRROR,
-            url = "${config.apkMirrorBaseUrl}$encoded",
-            userAgent = CHROME_UA,
-            okDetail = "APKMirror",
-            acceptRedirects = true,
-            config = config
-        )
+        val started = System.currentTimeMillis()
+        val searchUrl = "${config.apkMirrorBaseUrl}$encoded"
+        val req = Request.Builder()
+            .url(searchUrl)
+            .get()
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Referer", "https://www.apkmirror.com/")
+            .build()
+        val candidatePath = config.httpClient.executeCancellable(req) { resp ->
+            if (resp.code !in 200..299) {
+                return@executeCancellable null
+            }
+            val body = resp.body.string()
+            extractApkMirrorSearchResultPath(body)
+        } ?: return unavailableResult(DownloadSourceId.APKMIRROR, "Not found")
+
+        // Verify the matched release page actually belongs to the requested packageName
+        // (prevents unrelated search results or sidebar links from reporting AVAILABLE).
+        val origin = runCatching {
+            val u = java.net.URL(config.apkMirrorBaseUrl)
+            val portPart = if (u.port > 0 && u.port != u.defaultPort) ":${u.port}" else ""
+            "${u.protocol}://${u.host}$portPart"
+        }.getOrDefault("https://www.apkmirror.com")
+        val releaseUrl = if (candidatePath.startsWith("http", ignoreCase = true)) {
+            candidatePath
+        } else {
+            "$origin$candidatePath"
+        }
+        val releaseReq = Request.Builder()
+            .url(releaseUrl)
+            .get()
+            .header("User-Agent", CHROME_UA)
+            .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+            .header("Referer", searchUrl)
+            .build()
+        return config.httpClient.executeCancellable(releaseReq) { resp ->
+            val ping = elapsedMs(started)
+            if (resp.code !in 200..299) {
+                return@executeCancellable unavailableResult(DownloadSourceId.APKMIRROR, "Not found")
+            }
+            val releaseBody = resp.body.string()
+            val matchesPackage = releaseBody.contains(packageName, ignoreCase = true) ||
+                releaseBody.contains("id=$packageName", ignoreCase = true)
+            if (matchesPackage) {
+                reachableResult(DownloadSourceId.APKMIRROR, ping, "APKMirror verified")
+            } else {
+                unavailableResult(DownloadSourceId.APKMIRROR, "Package mismatch")
+            }
+        }
+    }
+
+    /**
+     * Validates an APKPure CDN HEAD/GET probe response:
+     * - 200..299 must NOT serve `text/html` (Cloudflare/interstitial false positive).
+     * - 300..399 must redirect to an actual binary download host/path (e.g. `winudf.com`, `.apk`/`.xapk`).
+     */
+    internal fun isValidApkPureProbeResponse(
+        code: Int,
+        contentType: String?,
+        location: String?
+    ): Boolean {
+        if (code in 200..299) {
+            val ct = contentType?.lowercase(java.util.Locale.ROOT).orEmpty()
+            return !ct.contains("text/html")
+        }
+        if (code in 300..399) {
+            val loc = location?.trim()?.lowercase(java.util.Locale.ROOT).orEmpty()
+            if (loc.isBlank()) return false
+            val isBinaryHostOrPath = loc.contains("winudf.com") ||
+                loc.contains("d.apkpure.net") ||
+                loc.contains("d.apkpure.com") ||
+                loc.contains("r2.") ||
+                loc.contains(".apk") ||
+                loc.contains(".xapk") ||
+                loc.contains(".apks")
+            return isBinaryHostOrPath
+        }
+        return false
+    }
+
+    /**
+     * Extracts the first release path strictly from APKMirror's main search-results container
+     * (excluding sidebar "Latest Uploads" / "Popular Apps" links and rejecting empty searches).
+     */
+    internal fun extractApkMirrorSearchResultPath(html: String): String? {
+        if (html.isBlank()) return null
+        val isCloudflareChallenge =
+            html.contains("Just a moment", ignoreCase = true) ||
+                html.contains("Attention Required", ignoreCase = true) ||
+                html.contains("cf-browser-verification", ignoreCase = true)
+        if (isCloudflareChallenge) return null
+        if (html.contains("No results found", ignoreCase = true) ||
+            html.contains("Nothing Found", ignoreCase = true)
+        ) {
+            return null
+        }
+        val mainStart = listOf(
+            html.indexOf("id=\"content\"", ignoreCase = true),
+            html.indexOf("id='content'", ignoreCase = true),
+            html.indexOf("id=\"primary\"", ignoreCase = true),
+            html.indexOf("class=\"listWidget", ignoreCase = true)
+        ).filter { it >= 0 }.minOrNull() ?: 0
+        val scopedFromStart = html.substring(mainStart)
+        val sidebarCutoff = listOf(
+            scopedFromStart.indexOf("id=\"sidebar\"", ignoreCase = true),
+            scopedFromStart.indexOf("id='sidebar'", ignoreCase = true),
+            scopedFromStart.indexOf("class=\"sidebar", ignoreCase = true),
+            scopedFromStart.indexOf("<aside", ignoreCase = true),
+            scopedFromStart.indexOf("Latest Uploads", ignoreCase = true),
+            scopedFromStart.indexOf("Popular Apps", ignoreCase = true)
+        ).filter { it >= 0 }.minOrNull()
+        val mainResultsOnly = if (sidebarCutoff != null) {
+            scopedFromStart.substring(0, sidebarCutoff)
+        } else {
+            scopedFromStart
+        }
+        return APKMIRROR_RELEASE_LINK_REGEX.find(mainResultsOnly)?.groupValues?.getOrNull(1)
     }
 
     private suspend fun probeSimpleEndpoint(

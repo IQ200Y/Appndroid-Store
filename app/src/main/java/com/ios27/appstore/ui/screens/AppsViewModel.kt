@@ -89,7 +89,8 @@ internal data class AppsEditorialHero(
     val subtitle: String,
     val artworkUrl: String? = null,
     val artworkBgColorArgb: Long? = null,
-    val isAppleEditorial: Boolean = false
+    val isAppleEditorial: Boolean = false,
+    val videoUrl: String? = null
 )
 
 @Immutable
@@ -100,7 +101,9 @@ internal data class AppsEventCard(
     val title: String,
     val artworkUrl: String? = null,
     val artworkBgColorArgb: Long? = null,
-    val isAppleEditorial: Boolean = false
+    val isAppleEditorial: Boolean = false,
+    val subtitle: String = "",
+    val videoUrl: String? = null
 )
 
 @Immutable
@@ -185,7 +188,8 @@ internal object AppsCurator {
         appleEditorial: MatchedAppleEditorial = MatchedAppleEditorial(),
         daySeed: Long,
         isRefreshing: Boolean,
-        isHeroLoading: Boolean = true
+        isHeroLoading: Boolean = true,
+        allowLocalCatalogFallback: Boolean = false
     ): AppsCuratedUiState {
         fun enrich(app: AppInfo): AppInfo = enrichedMap[app.packageName] ?: app
 
@@ -194,10 +198,14 @@ internal object AppsCurator {
             return if (playApp.screenshots.isNotEmpty() && enriched.screenshots.isEmpty()) playApp else enriched
         }
 
-        val localNonGame = deduplicateFranchiseVariants(
-            localCatalog.filter { isNonGameAppEligible(it) }
-                .sortedByDescending { showcasePopularityScore(it) }
-        )
+        val localNonGame = if (allowLocalCatalogFallback) {
+            deduplicateFranchiseVariants(
+                localCatalog.filter { isNonGameAppEligible(it) }
+                    .sortedByDescending { showcasePopularityScore(it) }
+            )
+        } else {
+            emptyList()
+        }
 
         val fallbackPool = deduplicateFranchiseVariants(
             (w1.essential + w1.topFree + w1.homeStream + w1.editorsChoice +
@@ -248,7 +256,8 @@ internal object AppsCurator {
                 subtitle = subtitle,
                 artworkUrl = art,
                 artworkBgColorArgb = matched.apple.artworkBgColorArgb,
-                isAppleEditorial = true
+                isAppleEditorial = true,
+                videoUrl = matched.apple.videoUrl?.trim()?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -329,7 +338,9 @@ internal object AppsCurator {
                 title = title,
                 artworkUrl = matched.apple.artworkUrl.trim(),
                 artworkBgColorArgb = matched.apple.artworkBgColorArgb,
-                isAppleEditorial = true
+                isAppleEditorial = true,
+                subtitle = matched.apple.subtitle.trim(),
+                videoUrl = matched.apple.videoUrl?.trim()?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -346,11 +357,12 @@ internal object AppsCurator {
             val fallbackEvents1 = pickDiverseCategories(eventPool, count = needed)
             for (app in fallbackEvents1) {
                 if (whatsHappening.size >= 4) break
-                if (!event1Pkgs.add(app.packageName)) continue
-                val idx = whatsHappening.size
                 val cleanLandscapeUrl = verifiedLandscapePhotoMap[app.packageName]
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
+                if (!allowLocalCatalogFallback && cleanLandscapeUrl.isNullOrBlank()) continue
+                if (!event1Pkgs.add(app.packageName)) continue
+                val idx = whatsHappening.size
                 whatsHappening += AppsEventCard(
                     app = app,
                     eyebrow = EVENT_EYEBROWS_1[idx % EVENT_EYEBROWS_1.size],
@@ -388,7 +400,9 @@ internal object AppsCurator {
                 title = title,
                 artworkUrl = matched.apple.artworkUrl.trim(),
                 artworkBgColorArgb = matched.apple.artworkBgColorArgb,
-                isAppleEditorial = true
+                isAppleEditorial = true,
+                subtitle = matched.apple.subtitle.trim(),
+                videoUrl = matched.apple.videoUrl?.trim()?.takeIf { it.isNotBlank() }
             )
         }
 
@@ -405,11 +419,12 @@ internal object AppsCurator {
             val fallbackEvents2 = pickDiverseCategories(events2Pool, count = needed)
             for (app in fallbackEvents2) {
                 if (eventsYouMightLike.size >= 4) break
-                if (!event2Pkgs.add(app.packageName)) continue
-                val idx = eventsYouMightLike.size
                 val cleanLandscapeUrl = verifiedLandscapePhotoMap[app.packageName]
                     ?.trim()
                     ?.takeIf { it.isNotBlank() && !samePlayAsset(it, app.iconUrl) }
+                if (!allowLocalCatalogFallback && cleanLandscapeUrl.isNullOrBlank()) continue
+                if (!event2Pkgs.add(app.packageName)) continue
+                val idx = eventsYouMightLike.size
                 eventsYouMightLike += AppsEventCard(
                     app = app,
                     eyebrow = EVENT_EYEBROWS_2[idx % EVENT_EYEBROWS_2.size],
@@ -1269,7 +1284,8 @@ internal class AppsEditorialDiskStore(
         val aiApps: List<AppInfo> = emptyList(),
         val popCultureApps: List<AppInfo> = emptyList(),
         val betterDayApps: List<AppInfo> = emptyList(),
-        val fitnessApps: List<AppInfo> = emptyList()
+        val fitnessApps: List<AppInfo> = emptyList(),
+        val mediaSchemaVersion: Int = 1
     )
 
     private val storeFile: File get() = File(storageDir, FILE_NAME)
@@ -1303,6 +1319,7 @@ internal class AppsEditorialDiskStore(
 
         val savedAtMs = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
         val lastDaySeed = root.get("lastDaySeed")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+        val mediaSchemaVersion = root.get("mediaSchemaVersion")?.takeIf { it.isJsonPrimitive }?.asInt ?: 1
         val shownHeroPkgs = root.getAsJsonArray("shownHeroPkgs")?.mapNotNull {
             it.takeIf { p -> p.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank)
         }.orEmpty()
@@ -1361,7 +1378,8 @@ internal class AppsEditorialDiskStore(
             aiApps = aiApps,
             popCultureApps = popCultureApps,
             betterDayApps = betterDayApps,
-            fitnessApps = fitnessApps
+            fitnessApps = fitnessApps,
+            mediaSchemaVersion = mediaSchemaVersion
         )
     }.getOrNull()
 
@@ -1381,6 +1399,7 @@ internal class AppsEditorialDiskStore(
             val root = JsonObject().apply {
                 addProperty("savedAtMs", snapshot.savedAtMs)
                 addProperty("lastDaySeed", snapshot.lastDaySeed)
+                addProperty("mediaSchemaVersion", CURRENT_MEDIA_SCHEMA_VERSION)
                 addProperty("effectiveRegion", RegionManager.effectiveCountryCode())
                 addProperty("effectiveLanguage", AppLanguageManager.effectiveLanguageKey())
                 addProperty("accountId", GooglePlayAuthManager.activeAccountId.value.orEmpty())
@@ -1547,6 +1566,7 @@ internal class AppsEditorialDiskStore(
         addProperty("artworkUrl", card.artworkUrl.orEmpty())
         if (card.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", card.artworkBgColorArgb)
         addProperty("isAppleEditorial", card.isAppleEditorial)
+        if (!card.videoUrl.isNullOrBlank()) addProperty("videoUrl", card.videoUrl)
     }
 
     private fun parseHeroCard(elem: com.google.gson.JsonElement): AppsEditorialHero? {
@@ -1562,7 +1582,8 @@ internal class AppsEditorialDiskStore(
             subtitle = obj.get("subtitle")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             artworkUrl = artworkUrl,
             artworkBgColorArgb = obj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong,
-            isAppleEditorial = obj.get("isAppleEditorial")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+            isAppleEditorial = obj.get("isAppleEditorial")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
+            videoUrl = obj.get("videoUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank)
         )
     }
 
@@ -1571,9 +1592,11 @@ internal class AppsEditorialDiskStore(
         addProperty("eyebrow", card.eyebrow)
         addProperty("badge", card.badge)
         addProperty("title", card.title)
+        if (card.subtitle.isNotBlank()) addProperty("subtitle", card.subtitle)
         if (!card.artworkUrl.isNullOrBlank()) addProperty("artworkUrl", card.artworkUrl)
         if (card.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", card.artworkBgColorArgb)
         addProperty("isAppleEditorial", card.isAppleEditorial)
+        if (!card.videoUrl.isNullOrBlank()) addProperty("videoUrl", card.videoUrl)
     }
 
     private fun parseEventCard(elem: com.google.gson.JsonElement): AppsEventCard? {
@@ -1587,7 +1610,9 @@ internal class AppsEditorialDiskStore(
             title = obj.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             artworkUrl = obj.get("artworkUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank),
             artworkBgColorArgb = obj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong,
-            isAppleEditorial = obj.get("isAppleEditorial")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true
+            isAppleEditorial = obj.get("isAppleEditorial")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: true,
+            subtitle = obj.get("subtitle")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
+            videoUrl = obj.get("videoUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank)
         )
     }
 
@@ -1600,6 +1625,7 @@ internal class AppsEditorialDiskStore(
         addProperty("iosBundleId", item.iosBundleId)
         addProperty("artworkUrl", item.artworkUrl)
         if (item.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", item.artworkBgColorArgb)
+        if (!item.videoUrl.isNullOrBlank()) addProperty("videoUrl", item.videoUrl)
     }
 
     private fun parseAppleHero(obj: JsonObject): AppleEditorialHeroItem? {
@@ -1615,7 +1641,8 @@ internal class AppsEditorialDiskStore(
             developerName = obj.get("developerName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             iosBundleId = obj.get("iosBundleId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             artworkUrl = artworkUrl,
-            artworkBgColorArgb = obj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong
+            artworkBgColorArgb = obj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong,
+            videoUrl = obj.get("videoUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank)
         )
     }
 
@@ -1629,6 +1656,7 @@ internal class AppsEditorialDiskStore(
         addProperty("iosBundleId", item.iosBundleId)
         addProperty("artworkUrl", item.artworkUrl)
         if (item.artworkBgColorArgb != null) addProperty("artworkBgColorArgb", item.artworkBgColorArgb)
+        if (!item.videoUrl.isNullOrBlank()) addProperty("videoUrl", item.videoUrl)
     }
 
     private fun parseAppleEvent(obj: JsonObject): AppleEditorialEventItem? {
@@ -1645,12 +1673,14 @@ internal class AppsEditorialDiskStore(
             developerName = obj.get("developerName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             iosBundleId = obj.get("iosBundleId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             artworkUrl = artworkUrl,
-            artworkBgColorArgb = obj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong
+            artworkBgColorArgb = obj.get("artworkBgColorArgb")?.takeIf { it.isJsonPrimitive }?.asLong,
+            videoUrl = obj.get("videoUrl")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf(String::isNotBlank)
         )
     }
 
     companion object {
         private const val FILE_NAME = "apps_editorial_resolved_v1.json"
+        const val CURRENT_MEDIA_SCHEMA_VERSION = 2
     }
 }
 
@@ -1684,6 +1714,7 @@ internal class AppsViewModel(
     private var shownEventPkgs: List<String> = emptyList()
     private var lastDiskDaySeed: Long = daySeed
     private var lastDiskSavedAtMs: Long = 0L
+    private var lastDiskMediaSchemaVersion: Int = AppsEditorialDiskStore.CURRENT_MEDIA_SCHEMA_VERSION
     private var hydratedFromMemory: Boolean = false
 
     private val _uiState = MutableStateFlow(initInitialState())
@@ -1757,6 +1788,7 @@ internal class AppsViewModel(
         loadJob?.cancel()
         enrichJob?.cancel()
         activeFetchJob?.cancel()
+        (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = false)
         hydratedFromMemory = false
         lastDiskSavedAtMs = 0L
         wave1 = AppsWave1Pools()
@@ -1768,8 +1800,8 @@ internal class AppsViewModel(
         matchedApplePool = MatchedAppleEditorial()
         activeAppleEditorial = MatchedAppleEditorial()
         diskStore.clear()
-        crossMatcher.invalidateCache()
-        _uiState.value = AppsCuratedUiState()
+        crossMatcher.invalidateSummariesKeepPackages()
+        _uiState.value = AppsCuratedUiState(isHeroLoading = true)
         startLoading(forceRefresh = false)
     }
 
@@ -1804,6 +1836,7 @@ internal class AppsViewModel(
     private suspend fun hydrateEditorialFromDiskCache() {
         val loaded = withContext(Dispatchers.IO) { diskStore.load() } ?: return
         lastDiskSavedAtMs = loaded.savedAtMs
+        lastDiskMediaSchemaVersion = loaded.mediaSchemaVersion
         matchedApplePool = loaded.matchedEditorial
         lastDiskDaySeed = loaded.lastDaySeed
         shownHeroPkgs = loaded.shownHeroPkgs
@@ -1891,7 +1924,7 @@ internal class AppsViewModel(
                 .debounce(300L)
                 .collect { catalog ->
                     localCatalog = catalog
-                    if (loadJob?.isActive != true && _uiState.value.essentialApps.isEmpty()) {
+                    if (!NetworkMonitor.isOnline.value && loadJob?.isActive != true && _uiState.value.essentialApps.isEmpty()) {
                         recomputeAndEmit(isRefreshing = _uiState.value.isRefreshing)
                     }
                 }
@@ -1950,7 +1983,8 @@ internal class AppsViewModel(
                                 feed = fetchedFeed,
                                 existingPool = poolSnapshot,
                                 searchPlay = { query -> playRepo?.searchPlayAppsForCrossMatch(query).orEmpty() },
-                                lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) }
+                                lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) },
+                                batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() }
                             ).also { freshMatchedRef.set(it) }
                         } else {
                             MatchedAppleEditorial().also { freshMatchedRef.set(it) }
@@ -2134,9 +2168,51 @@ internal class AppsViewModel(
                     Long.MAX_VALUE
                 }
 
-                // Fresh cache (< 30 min) or in-memory hit: keep visible feed 100% calm (zero rug-pull).
+                // Fresh cache (< 30 min) or in-memory hit: keep visible feed 100% calm (zero rug-pull),
+                // EXCEPT when an older media schema (< 2) is hydrated on upgrade — run a single quiet
+                // background editorial media upgrade so live video URLs and event subtitles arrive immediately.
                 if (hasVisibleAppsContent && (hydratedFromMemory || cacheAgeMs < FEED_CACHE_TTL_MS)) {
                     warmVisibleIcons(existingVisibleState)
+                    if (lastDiskMediaSchemaVersion < AppsEditorialDiskStore.CURRENT_MEDIA_SCHEMA_VERSION) {
+                        val playRepo = repository as? PlayAppRepository
+                        enrichJob = viewModelScope.launch {
+                            val freshMatched = withContext(Dispatchers.IO) {
+                                val fetchedFeed = runCatching { appleSource.fetchFeed(forceRefresh = true) }
+                                    .getOrDefault(AppleEditorialFeed())
+                                appleFeed = fetchedFeed
+                                if (fetchedFeed.heroes.isEmpty() && fetchedFeed.events.isEmpty()) {
+                                    null
+                                } else {
+                                    val poolSnapshot = (wave1.essential + wave1.topFree + wave1.missed +
+                                        wave1.latestFinds + wave1.editorsChoice + wave1.homeStream +
+                                        wave2.freshlyUpdated + wave2.popular + wave2.aiApps +
+                                        wave2.popCulture + wave2.betterDay + wave2.fitness + localCatalog)
+                                        .filter { isNonGameAppEligible(it) }
+                                        .distinctBy { it.packageName }
+                                    runCatching {
+                                        crossMatcher.resolveAll(
+                                            feed = fetchedFeed,
+                                            existingPool = poolSnapshot,
+                                            searchPlay = { q -> playRepo?.searchPlayAppsForCrossMatch(q).orEmpty() },
+                                            lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) },
+                                            batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() }
+                                        )
+                                    }.getOrNull()
+                                }
+                            }
+                            ensureActive()
+                            lastDiskMediaSchemaVersion = AppsEditorialDiskStore.CURRENT_MEDIA_SCHEMA_VERSION
+                            if (freshMatched != null && (freshMatched.heroes.isNotEmpty() || freshMatched.events.isNotEmpty())) {
+                                val mergedPool = AppsCurator.mergeMatchedPools(freshMatched, matchedApplePool)
+                                matchedApplePool = mergedPool
+                                activeAppleEditorial = mergedPool
+                                val upgraded = recomputeAndEmit(isRefreshing = false, isHeroLoading = false)
+                                persistEditorialSnapshot(upgraded)
+                            } else {
+                                persistEditorialSnapshot(_uiState.value)
+                            }
+                        }
+                    }
                     return@launch
                 }
 
@@ -2193,7 +2269,8 @@ internal class AppsViewModel(
                                     feed = fetchedFeed,
                                     existingPool = poolSnapshot,
                                     searchPlay = { query -> playRepo?.searchPlayAppsForCrossMatch(query).orEmpty() },
-                                    lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) }
+                                    lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) },
+                                    batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() }
                                 )
                             }.getOrDefault(MatchedAppleEditorial()).also { freshMatchedRef.set(it) }
                         } else {
@@ -2242,10 +2319,12 @@ internal class AppsViewModel(
                     val initialCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false)
                     hydratedFromMemory = true
                     warmVisibleIcons(initialCurated)
-                    persistEditorialSnapshot(initialCurated)
+                    if (initialCurated.essentialApps.any { it.source.equals("play", ignoreCase = true) }) {
+                        persistEditorialSnapshot(initialCurated)
+                    }
 
-                    // Quietly finish Wave 2 / any slow Wave 1 fetches into disk cache ONLY
-                    // (never yank the already-rendered Apps feed out from under the user).
+                    // Quietly finish Wave 2 / any slow Wave 1 fetches. Emit to UI if cold load timed out early
+                    // or Wave 2 just arrived so the screen never stays frozen on empty/partial state.
                     enrichJob = viewModelScope.launch {
                         val bgEssential = if (essentialRef.get() == null) runCatching { essentialD.await() }.getOrNull() else null
                         val bgTopFree = if (topFreeRef.get() == null) runCatching { topFreeD.await() }.getOrNull() else null
@@ -2293,9 +2372,21 @@ internal class AppsViewModel(
                                 )
                             }
                         }
-                        val quietCurated = recomputeAndEmit(isRefreshing = false, isHeroLoading = false, emitToUi = false)
-                        persistEditorialSnapshot(quietCurated)
-                        warmPaletteFor(initialCurated)
+                        val shouldEmitUpdate = initialCurated.heroes.isEmpty() ||
+                            initialCurated.essentialApps.isEmpty() ||
+                            initialCurated.freshlyUpdatedApps.isEmpty()
+                        val quietCurated = recomputeAndEmit(
+                            isRefreshing = false,
+                            isHeroLoading = false,
+                            emitToUi = shouldEmitUpdate
+                        )
+                        if (shouldEmitUpdate) {
+                            warmVisibleIcons(quietCurated)
+                        }
+                        if (quietCurated.essentialApps.any { it.source.equals("play", ignoreCase = true) }) {
+                            persistEditorialSnapshot(quietCurated)
+                        }
+                        warmPaletteFor(if (shouldEmitUpdate) quietCurated else initialCurated)
                     }
                     return@launch
                 } else {
@@ -2318,7 +2409,8 @@ internal class AppsViewModel(
                                         feed = fetchedFeed,
                                         existingPool = poolSnapshot,
                                         searchPlay = { query -> playRepo?.searchPlayAppsForCrossMatch(query).orEmpty() },
-                                        lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) }
+                                        lookupPackage = { pkg -> playRepo?.getPlayAppForCrossMatch(pkg) },
+                                        batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() }
                                     )
                                 }.getOrDefault(MatchedAppleEditorial())
                             } else {
@@ -2545,7 +2637,8 @@ internal class AppsViewModel(
                 appleEditorial = activeAppleEditorial,
                 daySeed = daySeed,
                 isRefreshing = isRefreshing,
-                isHeroLoading = isHeroLoading
+                isHeroLoading = isHeroLoading,
+                allowLocalCatalogFallback = !NetworkMonitor.isOnline.value
             )
         }
         val wave1Empty = wave1 == AppsWave1Pools()
@@ -2675,7 +2768,7 @@ internal class AppsViewModel(
 
     companion object {
         private const val REFRESH_BUDGET_MS = 3_800L
-        private const val COLD_LOAD_BUDGET_MS = 4_500L
+        private const val COLD_LOAD_BUDGET_MS = 7_500L
         private const val FEED_CACHE_TTL_MS = 30L * 60L * 1000L
 
         fun factory(

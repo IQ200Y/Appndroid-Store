@@ -205,11 +205,11 @@ fun CrossfadeAsyncImage(
         with(density) { targetWidth.roundToPx() }
     } else {
         val screenWidthDp = LocalConfiguration.current.screenWidthDp
-        with(density) { screenWidthDp.dp.roundToPx() }
+        minOf(with(density) { screenWidthDp.dp.roundToPx() }, 1080)
     }.coerceAtLeast(1)
     val heightPx = with(density) {
         if (targetHeight != Dp.Unspecified) targetHeight.roundToPx()
-        else (widthPx * 9 / 16).coerceAtLeast(1)
+        else (widthPx * 9 / 16).coerceIn(1, 1080)
     }.coerceAtLeast(1)
     val blurRadiusPx = if (blurRadius > 0.dp) with(density) { blurRadius.toPx() } else 0f
     val blurBucket = blurRadiusPx.roundToInt()

@@ -2,17 +2,20 @@
 
 <img src="docs/screenshots/banner.jpg" alt="Appndroid Store" width="700" />
 
-# Appndroid Store (`v2.2.0`)
+# Appndroid Store (`v3.0.0`)
 
-[![Version](https://img.shields.io/badge/Version-v2.2.0-007AFF?style=for-the-badge)](https://github.com/IQ200Y/Appndroid-Store/releases/latest)
+[![Total Downloads](https://img.shields.io/github/downloads/IQ200Y/Appndroid-Store/total?style=for-the-badge&color=007AFF&label=Downloads)](https://github.com/IQ200Y/Appndroid-Store/releases)
+[![Latest Downloads](https://img.shields.io/github/downloads/IQ200Y/Appndroid-Store/latest/total?style=for-the-badge&color=34C759&label=Latest%20Downloads)](https://github.com/IQ200Y/Appndroid-Store/releases/latest)
+[![Latest Release](https://img.shields.io/github/v/release/IQ200Y/Appndroid-Store?style=for-the-badge&color=5856D6&label=Version)](https://github.com/IQ200Y/Appndroid-Store/releases/latest)
+[![GitHub Stars](https://img.shields.io/github/stars/IQ200Y/Appndroid-Store?style=for-the-badge&color=FF9500&label=Stars)](https://github.com/IQ200Y/Appndroid-Store/stargazers)
+
 [![Platform](https://img.shields.io/badge/Platform-Android%208.0%2B-34C759?style=for-the-badge&logo=android&logoColor=white)](https://developer.android.com)
 [![Built With](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white)](https://kotlinlang.org)
 [![License](https://img.shields.io/badge/License-GPL--3.0-blue?style=for-the-badge)](LICENSE)
-
 [![Telegram](https://img.shields.io/badge/Telegram-@appndroidstore-26A5E4?style=for-the-badge&logo=telegram&logoColor=white)](https://t.me/appndroidstore)
 [![Instagram](https://img.shields.io/badge/Instagram-@qi10y-E4405F?style=for-the-badge&logo=instagram&logoColor=white)](https://instagram.com/qi10y)
 
-**Appndroid Store** is an open-source, iOS-inspired Android App Store built with Kotlin, Jetpack Compose, and real-time GPU-accelerated Liquid Glass refraction. Designed for 120Hz fluidity across phones and tablets, it brings editorial discovery, multi-mirror verification, silent Shizuku/Root installation, and background auto-updates together in one unified experience.
+**Appndroid Store** is an open-source, iOS-inspired Android App Store built with Kotlin, Jetpack Compose, and real-time GPU-accelerated Liquid Glass refraction. Designed for 120Hz fluidity across phones, foldables, and tablets, it brings editorial discovery, multi-mirror verification, silent Shizuku/Dhizuku/Root installation, and background auto-updates together in one unified experience.
 
 </div>
 
@@ -20,15 +23,25 @@
 
 <div align="center">
 
-<img src="docs/screenshots/v2.2.0-banner.png" alt="Appndroid Store v2.2.0 — What's New" width="760" />
+<img src="docs/screenshots/v3.0.0-banner.jpg" alt="Appndroid Store v3.0.0 — What's New" width="760" />
 
 </div>
 
 ## Screenshots
 
-| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings (`v2.2.0`) | Tablet · Adaptive Layout |
+| Phone · Today & Discovery | Phone · App Detail & Preview | Phone · Settings | Tablet · Adaptive Layout |
 | :---: | :---: | :---: | :---: |
 | <img src="docs/screenshots/phone-today.jpg" alt="Phone Today" width="210" /> | <img src="docs/screenshots/phone-detail.jpg" alt="Phone App Detail" width="210" /> | <img src="docs/screenshots/phone-settings.jpg" alt="Phone Settings" width="210" /> | <img src="docs/screenshots/tablet-layout.jpg" alt="Tablet Layout" width="260" /> |
+
+---
+
+## What's New in `v3.0.0`
+
+- **Book-Style Foldable Support:** Automatic `Side` navigation bar on book-style foldables (`Pixel Fold`, `Galaxy Z Fold`, `OnePlus Open`, `Magic V`, `Mix Fold`, `X Fold`, `Find N`), hinge-aware **Dual-Tab** (two store tabs side by side) and organized **Single-Tab** inner screen layouts, plus Fold-only display & Dual-Tab app opening settings (`Same Half` / `Opposite Half` / `Full Screen`).
+- **Advanced Search Filters:** Native anchored iOS 27 Liquid Glass morph popup with `Sources` in `All`, `Sort By`, `Type`, `Price` & `Max Price` slider, `On Sale`, `No IAP`, `No Ads`, `Min Rating`, `Min Downloads`, `Age Rating`, `Max Size` slider, `Install Status`, and `Compatible Only`.
+- **7-Level Navigation Bar Thickness Slider:** Adjustable bar thickness (`1`–`7`, default `4`) across `Bottom`, `Top`, and `Side` modes with concentric `4.dp` droplet margins and proportional icon/label scaling.
+- **Cold-Start, Feed & Account-Switch Performance:** Staged startup eliminating cold-start UI freezes, faster batched feed resolution across `Apps`, `Games`, and `Arcade`, two-pass shimmer loading, and instant account switching.
+- **32-bit Device Compatibility & Settings Polish:** Improved ABI compatibility validation and cleaner Settings organization (`Include Sideloaded & Third-Party Apps` moved to `Advanced Settings`).
 
 ---
 

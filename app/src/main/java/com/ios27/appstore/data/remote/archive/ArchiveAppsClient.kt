@@ -154,12 +154,173 @@ object ArchiveAppsClient {
     internal fun upgradeAptoideImageUrl(url: String?): String? {
         val raw = url?.trim() ?: return null
         if (raw.isEmpty()) return null
-        // Strip small Aptoide thumbnail resize suffixes like _100x100.png or _icon.png when present.
-        return raw.replace(Regex("_(?:\\d{2,3}x\\d{2,3}|icon)(?=\\.(?:png|jpe?g|webp)(?:\\?|$))", RegexOption.IGNORE_CASE), "")
+        // Preserve canonical Aptoide CDN filenames like *_icon.png (stripping _icon causes HTTP 404).
+        // Only upgrade http:// to https:// and strip tiny query-string downscale params (?w=96).
+        val httpsUrl = if (raw.startsWith("http://", ignoreCase = true)) {
+            "https://" + raw.removePrefix("http://").removePrefix("HTTP://")
+        } else {
+            raw
+        }
+        return httpsUrl.replace(Regex("""([?&])w=\d{1,3}(?=&|$)""", RegexOption.IGNORE_CASE), "$1")
+            .trimEnd('?', '&')
     }
 
     fun isArchiveSource(source: String?): Boolean =
         source?.startsWith(SOURCE_PREFIX, ignoreCase = true) == true
+
+    internal fun isValidArchiveDownloadUrl(url: String?): Boolean {
+        val clean = url?.trim() ?: return false
+        if (!clean.startsWith("http://", ignoreCase = true) &&
+            !clean.startsWith("https://", ignoreCase = true)
+        ) {
+            return false
+        }
+        val lower = clean.lowercase(Locale.ROOT)
+        if (lower.contains("play.google.com/store/apps") ||
+            lower.contains("uptodown-android") ||
+            lower.contains("uptodown-app-store") ||
+            lower.contains("com.uptodown")
+        ) {
+            return false
+        }
+        val path = lower.substringBefore('?')
+        if (path.endsWith(".html") || path.endsWith(".htm") || path.endsWith(".js") || path.endsWith(".css")) {
+            return false
+        }
+        return lower.contains("dw.uptodown.com/dwn/") ||
+            lower.contains("dw.uptodown.net/dwn/") ||
+            lower.contains(".aptoide.com/") ||
+            lower.contains("winudf.com/b/") ||
+            lower.contains("d.apkpure.") ||
+            path.endsWith(".apk") ||
+            path.endsWith(".xapk") ||
+            path.endsWith(".apks") ||
+            path.endsWith(".apkm")
+    }
+
+    data class ArchiveSearchPage(
+        val apps: List<AppInfo>,
+        val nextAptoideOffset: Int,
+        val hasMore: Boolean
+    )
+
+    /**
+     * Paginated Archive/Regional search:
+     * - Page 0 (`aptoideOffset <= 0`): runs Uptodown + Aptoide page 1 concurrently, merges & ranks.
+     * - Page N (`aptoideOffset > 0`): fetches the next Aptoide page at `aptoideOffset` with strict
+     *   clean-entry and query-relevance filtering.
+     */
+    suspend fun searchPage(
+        query: String,
+        aptoideOffset: Int = 0
+    ): ArchiveSearchPage = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2) {
+            return@withContext ArchiveSearchPage(emptyList(), nextAptoideOffset = 0, hasMore = false)
+        }
+
+        if (aptoideOffset <= 0) {
+            coroutineScope {
+                val uptodownDeferred = async {
+                    withTimeoutOrNull(MIRROR_TIMEOUT_MS) {
+                        runCatchingNonCancel { searchUptodownVerified(trimmed) }.orEmpty()
+                    }.orEmpty()
+                }
+                val aptoideDeferred = async {
+                    withTimeoutOrNull(MIRROR_TIMEOUT_MS) {
+                        runCatchingNonCancel {
+                            fetchAptoideSearchPage(
+                                query = trimmed,
+                                offset = 0,
+                                limit = APTOIDE_PAGE_LIMIT,
+                                requireQueryRelevance = true
+                            )
+                        }
+                    } ?: AptoidePageResult(emptyList(), 0)
+                }
+
+                val uptodownApps = uptodownDeferred.await()
+                val page1 = aptoideDeferred.await()
+
+                data class ScoredEntry(val app: AppInfo, val trusted: Boolean)
+                val merged = LinkedHashMap<String, ScoredEntry>(uptodownApps.size + page1.items.size)
+
+                for (utdApp in uptodownApps) {
+                    if (!isValidPackageName(utdApp.packageName)) continue
+                    merged[utdApp.packageName] = ScoredEntry(utdApp, trusted = true)
+                }
+
+                for (entry in page1.items) {
+                    val pkg = entry.app.packageName
+                    if (!isValidPackageName(pkg)) continue
+                    val existing = merged[pkg]
+                    if (existing == null) {
+                        merged[pkg] = ScoredEntry(entry.app, entry.trusted)
+                    } else {
+                        val combinedApp = mergeEnrichedDetails(existing.app, entry.app)
+                        merged[pkg] = ScoredEntry(combinedApp, trusted = true)
+                        if (!entry.app.apkUrl.isNullOrBlank()) {
+                            ArchiveMetadataCache.put(
+                                ArchiveCompatibilityMeta(
+                                    packageName = pkg,
+                                    mirrorName = "Uptodown",
+                                    fallbackApkUrl = entry.app.apkUrl
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val ranked = merged.values
+                    .sortedWith(
+                        compareByDescending<ScoredEntry> { relevanceRankScore(trimmed, it.app, it.trusted) }
+                            .thenByDescending { it.app.downloadCount }
+                    )
+                    .map { it.app }
+
+                ranked.forEach { ArchiveMetadataCache.putArchivedApp(it) }
+                ArchiveSearchPage(
+                    apps = ranked,
+                    nextAptoideOffset = page1.nextOffset,
+                    hasMore = page1.nextOffset > 0 && page1.rawCount > 0
+                )
+            }
+        } else {
+            val nextPage = withTimeoutOrNull(MIRROR_TIMEOUT_MS) {
+                runCatchingNonCancel {
+                    fetchAptoideSearchPage(
+                        query = trimmed,
+                        offset = aptoideOffset,
+                        limit = APTOIDE_PAGE_LIMIT,
+                        requireQueryRelevance = true
+                    )
+                }
+            } ?: AptoidePageResult(emptyList(), 0, 0)
+
+            val filteredEntries = nextPage.items.filter { entry ->
+                val app = entry.app
+                isValidPackageName(app.packageName) &&
+                    isCleanEntry(title = app.name, packageName = app.packageName, summary = app.summary) &&
+                    matchesQueryRelevance(trimmed, app.name, app.packageName, app.developer)
+            }
+
+            val ranked = filteredEntries
+                .distinctBy { it.app.packageName }
+                .sortedWith(
+                    compareByDescending<AptoideSearchEntry> { relevanceRankScore(trimmed, it.app, it.trusted) }
+                        .thenByDescending { it.app.downloadCount }
+                )
+                .map { it.app }
+
+            ranked.forEach { ArchiveMetadataCache.putArchivedApp(it) }
+            val validNext = if (nextPage.nextOffset > aptoideOffset) nextPage.nextOffset else 0
+            ArchiveSearchPage(
+                apps = ranked,
+                nextAptoideOffset = validNext,
+                hasMore = validNext > 0 && nextPage.rawCount > 0
+            )
+        }
+    }
 
     /**
      * Searches Uptodown (resolving verified real Android packageNames) and clean-filtered
@@ -301,6 +462,7 @@ object ArchiveAppsClient {
                         utd.copy(
                             screenshots = utd.screenshots.ifEmpty { apt.screenshots },
                             iconUrl = utd.iconUrl ?: apt.iconUrl,
+                            bannerUrl = apt.bannerUrl ?: utd.bannerUrl,
                             category = utd.category.ifBlank { apt.category },
                             shortDescription = utd.shortDescription.ifBlank { apt.shortDescription },
                             developer = utd.developer.ifBlank { apt.developer },
@@ -317,6 +479,7 @@ object ArchiveAppsClient {
             ArchiveMetadataCache.putPreview(preview)
             val updatedApp = app.copy(
                 iconUrl = preview.iconUrl ?: app.iconUrl,
+                featureGraphicUrl = preview.bannerUrl ?: app.featureGraphicUrl,
                 screenshots = preview.screenshots.ifEmpty { app.screenshots },
                 category = preview.category.ifBlank { app.category },
                 summary = preview.shortDescription.ifBlank { app.summary },
@@ -355,7 +518,8 @@ object ArchiveAppsClient {
                 if (fromUptodown != null &&
                     fromUptodown.screenshots.isNotEmpty() &&
                     !fromUptodown.iconUrl.isNullOrBlank() &&
-                    !fromUptodown.apkUrl.isNullOrBlank()
+                    !fromUptodown.apkUrl.isNullOrBlank() &&
+                    !fromUptodown.featureGraphicUrl.isNullOrBlank()
                 ) {
                     fromUptodown
                 } else {
@@ -363,7 +527,13 @@ object ArchiveAppsClient {
                     val fromAptoide = withTimeoutOrNull(DETAIL_TIMEOUT_MS) {
                         runCatchingNonCancel { fetchAptoideMeta(base) }
                     }
-                    mergeEnrichedDetails(base, fromAptoide)
+                    // Prefer Aptoide's original 1024x500 Play Feature Graphic (`graphic`) when available.
+                    val merged = mergeEnrichedDetails(base, fromAptoide)
+                    if (!fromAptoide?.featureGraphicUrl.isNullOrBlank()) {
+                        merged.copy(featureGraphicUrl = fromAptoide.featureGraphicUrl)
+                    } else {
+                        merged
+                    }
                 }
             }
         }
@@ -552,6 +722,7 @@ object ArchiveAppsClient {
         val description = extractUptodownDescription(html).ifBlank { seed.description }
         val summary = firstCleanSummaryLine(description).ifBlank { seed.summary }
         val iconUrl = upgradeUptodownImageUrl(extractUptodownIconUrl(html) ?: seed.iconUrl, isIcon = true)
+        val uptodownBanner = extractUptodownCoverBannerUrl(html, iconUrl)
         val screenshots = extractUptodownScreenshots(html).take(6)
         val versionName = Regex(
             """<div[^>]*class=["'][^"']*version[^"']*["'][^>]*>([\s\S]*?)</div>""",
@@ -562,17 +733,24 @@ object ArchiveAppsClient {
         val downloadPageUrl = "${detailPageUrl.trimEnd('/')}/download"
         val downloadHtml = httpGet(downloadPageUrl, referer = detailPageUrl)
         val directApkUrl = downloadHtml?.let { dHtml ->
-            Regex("""https://dw\.uptodown\.(?:com|net)/dwn/[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-                .find(dHtml)?.value
+            val btnTag = Regex(
+                """<[^>]*id=["']detail-download-button["'][^>]*>""",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(dHtml)?.value.orEmpty()
+            val candidate = Regex(
+                """https://dw\.uptodown\.(?:com|net)/dwn/[^\s"'<>]+""",
+                RegexOption.IGNORE_CASE
+            ).find(btnTag)?.value
                 ?: Regex("""data-url=["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                    .find(dHtml)?.groupValues?.getOrNull(1)?.trim()?.let { raw ->
+                    .find(btnTag)?.groupValues?.getOrNull(1)?.trim()?.let { raw ->
                         when {
                             raw.startsWith("http://", true) || raw.startsWith("https://", true) -> raw
                             raw.startsWith("//") -> "https:$raw"
-                            raw.length >= 24 && !raw.contains(' ') -> "https://dw.uptodown.com/dwn/${raw.trimStart('/')}"
+                            raw.length >= 24 && !raw.contains(' ') -> "https://dw.uptodown.net/dwn/${raw.trimStart('/')}"
                             else -> null
                         }
                     }
+            candidate?.takeIf(::isValidArchiveDownloadUrl)
         }
 
         ArchiveMetadataCache.put(
@@ -588,6 +766,7 @@ object ArchiveAppsClient {
             name = title,
             developer = developer,
             iconUrl = iconUrl,
+            featureGraphicUrl = seed.featureGraphicUrl ?: uptodownBanner,
             screenshots = screenshots.ifEmpty { seed.screenshots },
             summary = summary,
             description = description,
@@ -598,6 +777,24 @@ object ArchiveAppsClient {
             metadataSource = "Uptodown",
             isFree = true
         )
+    }
+
+    private fun extractUptodownCoverBannerUrl(html: String, iconUrl: String?): String? {
+        val raw = Regex(
+            """<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        ).find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?: Regex(
+                """<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']""",
+                RegexOption.IGNORE_CASE
+            ).find(html)?.groupValues?.getOrNull(1)?.trim()
+            ?: return null
+        if (!raw.startsWith("http", ignoreCase = true)) return null
+        val lower = raw.lowercase(Locale.US)
+        val rejectedTokens = listOf("uptodown", "apkpure", "logo", "default", "placeholder", "favicon", "avatar", "/icon/")
+        if (rejectedTokens.any { lower.contains(it) }) return null
+        if (!iconUrl.isNullOrBlank() && raw.substringBefore('?') == iconUrl.substringBefore('?')) return null
+        return upgradeUptodownImageUrl(raw, isIcon = false)
     }
 
     private fun extractUptodownPackageName(html: String): String? =
@@ -696,7 +893,8 @@ object ArchiveAppsClient {
 
     private data class AptoidePageResult(
         val items: List<AptoideSearchEntry>,
-        val nextOffset: Int
+        val nextOffset: Int,
+        val rawCount: Int = 0
     )
 
     private fun fetchAptoideSearchPage(
@@ -809,7 +1007,7 @@ object ArchiveAppsClient {
             candidates.add(AptoideSearchEntry(app = app, trusted = trusted))
         }
 
-        return AptoidePageResult(items = candidates, nextOffset = nextOffset)
+        return AptoidePageResult(items = candidates, nextOffset = nextOffset, rawCount = list.length())
     }
 
     private fun fetchAptoidePreviewMedia(seed: AppInfo): ArchivePreviewMedia? {
@@ -873,7 +1071,10 @@ object ArchiveAppsClient {
             shortDescription = shortDesc,
             developer = devName,
             apkUrl = apkUrl,
-            iconUrl = iconUrl
+            iconUrl = iconUrl,
+            bannerUrl = upgradeAptoideImageUrl(
+                data.optCleanString("graphic").takeIf { it.startsWith("http") && it != iconUrl }
+            ) ?: seed.featureGraphicUrl
         )
     }
 

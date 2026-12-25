@@ -610,6 +610,24 @@ internal class TodayViewModel(
                 ensureActive()
 
                 var rawShelves = rawFeed?.shelves.orEmpty()
+                // Immediate US storefront fallback when a non-US storefront returns empty shelves.
+                if (rawShelves.isEmpty() && activeStorefront != "us") {
+                    rawFeed = withContext(Dispatchers.IO) {
+                        try {
+                            todayFeedRepository.fetchCombinedAppleFeed(
+                                forceRefresh = true,
+                                storefrontCode = "us",
+                                langCode = activeLang
+                            )
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            null
+                        }
+                    }
+                    ensureActive()
+                    rawShelves = rawFeed?.shelves.orEmpty()
+                }
                 // Cold-start quiet retry after 1.2s if no disk cache exists and first live fetch failed while network woke up.
                 if (rawShelves.isEmpty() && _uiState.value.shelves.isEmpty()) {
                     kotlinx.coroutines.delay(1_200L)
@@ -842,43 +860,59 @@ internal class TodayViewModel(
                     }
                 }
 
-                // Wave 2: Resolve all remaining shelves (5-12) in parallel, merge in exact order, & persist v3 cache.
+                // Wave 2: Resolve remaining shelves in bounded 2-shelf chunks (12s timeout each)
+                // so a slow network request can never stall "Loading more stories" indefinitely.
                 if (wave2Raw.isNotEmpty()) {
                     enrichJob = viewModelScope.launch {
                         try {
-                            val wave2Matched = todayFeedRepository.crossMatchShelves(
-                                shelves = wave2Raw,
-                                existingPool = existingPool,
-                                listCandidateLimit = 12,
-                                riverCandidateLimit = 16
-                            )
-                            ensureActive()
-                            val combinedShelves = mergeMatchedShelves(wave1Matched, wave2Matched)
-                            if (combinedShelves.isNotEmpty()) {
+                            var accumulatedShelves = wave1Matched
+                            val chunks = wave2Raw.chunked(2)
+                            chunks.forEachIndexed { chunkIndex, chunk ->
+                                ensureActive()
+                                val chunkMatched = withTimeoutOrNull(12_000L) {
+                                    todayFeedRepository.crossMatchShelves(
+                                        shelves = chunk,
+                                        existingPool = existingPool,
+                                        listCandidateLimit = 12,
+                                        riverCandidateLimit = 16
+                                    )
+                                }.orEmpty()
+                                ensureActive()
+                                val isLastChunk = chunkIndex == chunks.lastIndex
+                                if (chunkMatched.isNotEmpty()) {
+                                    accumulatedShelves = mergeMatchedShelves(accumulatedShelves, chunkMatched)
+                                    val nowMs = System.currentTimeMillis()
+                                    lastDiskSavedAtMs = nowMs
+                                    todayFeedRepository.saveMultiShelfSnapshot(
+                                        TodayMultiShelfSnapshot(nowMs, accumulatedShelves, updatesCountCache)
+                                    )
+                                    if (!isSilentDiskOnlyRefresh) {
+                                        val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
+                                        val nextUi = buildMultiShelfUiState(
+                                            shelves = accumulatedShelves,
+                                            updatesCount = updatesCountCache,
+                                            isRefreshing = false,
+                                            isLoadingAppleToday = false,
+                                            isLoadingMoreAppleToday = !isLastChunk,
+                                            appleTodayLoadFailed = false
+                                        ).let { ui ->
+                                            if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
+                                        }
+                                        _uiState.value = nextUi
+                                        hydratedFromMemory = true
+                                        (repository as? PlayAppRepository)?.cacheTodayState(nextUi)
+                                        warmVisibleIcons(nextUi)
+                                        launchPaletteWarmup(nextUi)
+                                    }
+                                }
+                            }
+                            if (accumulatedShelves.isNotEmpty() && isSilentDiskOnlyRefresh) {
                                 val nowMs = System.currentTimeMillis()
                                 lastDiskSavedAtMs = nowMs
                                 todayFeedRepository.saveMultiShelfSnapshot(
-                                    TodayMultiShelfSnapshot(nowMs, combinedShelves, updatesCountCache)
+                                    TodayMultiShelfSnapshot(nowMs, accumulatedShelves, updatesCountCache)
                                 )
-                                if (!isSilentDiskOnlyRefresh) {
-                                    val installedSnapshot = InstalledPackageMonitor.currentInstalledVersions()
-                                    val fullUi = buildMultiShelfUiState(
-                                        shelves = combinedShelves,
-                                        updatesCount = updatesCountCache,
-                                        isRefreshing = false,
-                                        isLoadingAppleToday = false,
-                                        isLoadingMoreAppleToday = false,
-                                        appleTodayLoadFailed = false
-                                    ).let { ui ->
-                                        if (installedSnapshot != null) ui.withInstallSnapshot(installedSnapshot) else ui
-                                    }
-                                    _uiState.value = fullUi
-                                    hydratedFromMemory = true
-                                    (repository as? PlayAppRepository)?.cacheTodayState(fullUi)
-                                    warmVisibleIcons(fullUi)
-                                    launchPaletteWarmup(fullUi)
-                                }
-                            } else if (!isSilentDiskOnlyRefresh && _uiState.value.shelves.isEmpty()) {
+                            } else if (accumulatedShelves.isEmpty() && !isSilentDiskOnlyRefresh && _uiState.value.shelves.isEmpty()) {
                                 _uiState.update { it.copy(appleTodayLoadFailed = true) }
                             }
                         } catch (ce: CancellationException) {
@@ -888,14 +922,12 @@ internal class TodayViewModel(
                                 _uiState.update { it.copy(appleTodayLoadFailed = true) }
                             }
                         } finally {
-                            if (!isSilentDiskOnlyRefresh) {
-                                _uiState.update {
-                                    it.copy(
-                                        isLoadingAppleToday = false,
-                                        isLoadingMoreAppleToday = false,
-                                        isRefreshing = false
-                                    )
-                                }
+                            _uiState.update {
+                                it.copy(
+                                    isLoadingAppleToday = false,
+                                    isLoadingMoreAppleToday = false,
+                                    isRefreshing = false
+                                )
                             }
                         }
                     }
@@ -910,12 +942,12 @@ internal class TodayViewModel(
                     _uiState.update { it.copy(appleTodayLoadFailed = true) }
                 }
             } finally {
-                if (loadId == activeLoadId) {
+                if (loadId == activeLoadId && enrichJob?.isActive != true) {
                     _uiState.update {
                         it.copy(
-                            isRefreshing = false,
-                            isLoadingAppleToday = if (enrichJob?.isActive == true && it.shelves.isEmpty()) true else false,
-                            isLoadingMoreAppleToday = if (enrichJob?.isActive == true && it.shelves.isNotEmpty()) true else false
+                            isLoadingAppleToday = false,
+                            isLoadingMoreAppleToday = false,
+                            isRefreshing = false
                         )
                     }
                 }

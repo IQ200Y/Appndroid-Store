@@ -23,11 +23,13 @@ import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.data.repository.UpdateOriginWarning
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.AppLanguageManager
+import com.ios27.appstore.data.settings.AutoUpdateScope
 import com.ios27.appstore.data.settings.BatterySaverManager
 import com.ios27.appstore.data.settings.DownloadNetworkMode
 import com.ios27.appstore.data.settings.IgnoredUpdatesManager
 import com.ios27.appstore.data.settings.PurchasesRepository
 import com.ios27.appstore.data.settings.SettingsRepository
+import com.ios27.appstore.data.settings.SkippedUpdateEntry
 import com.ios27.appstore.installer.root.InstallManager
 import com.ios27.appstore.installer.root.InstallPhase
 import com.ios27.appstore.installer.root.InstallSourceTracker
@@ -82,6 +84,36 @@ object AutoUpdateManager {
         PAUSED,
         PENDING_CONFIRMATION_OR_IDLE,
         TIMEOUT
+    }
+
+    /**
+     * Pure policy filter for whether a candidate update is allowed by the user's
+     * auto-update scope, ignored packages, and skipped-version state.
+     */
+    internal fun isAllowedByAutoUpdatePolicy(
+        packageName: String,
+        targetVersionCode: Long,
+        targetVersionName: String,
+        scope: AutoUpdateScope,
+        selectedPackages: Set<String>,
+        ignoredPackages: Set<String>,
+        skippedByPackage: Map<String, SkippedUpdateEntry>
+    ): Boolean {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return false
+        if (pkg in ignoredPackages) return false
+        if (IgnoredUpdatesManager.isVersionSkippedForEntry(
+                entry = skippedByPackage[pkg],
+                remoteVersionCode = targetVersionCode,
+                remoteVersionName = targetVersionName
+            )
+        ) {
+            return false
+        }
+        return when (scope) {
+            AutoUpdateScope.ALL_APPS -> true
+            AutoUpdateScope.SELECTED_APPS -> pkg in selectedPackages
+        }
     }
 
     /** Schedules periodic WorkManager checks if enabled, or cancels existing work if disabled. */
@@ -179,6 +211,7 @@ object AutoUpdateManager {
     ): Boolean = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         runCatching { SettingsRepository.init(appContext) }
+        runCatching { IgnoredUpdatesManager.init(appContext) }
         runCatching { BatterySaverManager.init(appContext) }
         runCatching { NetworkMonitor.init(appContext) }
         runCatching { InstallManager.init(appContext) }
@@ -235,6 +268,9 @@ object AutoUpdateManager {
                     ?.toMutableSet()
                     ?: mutableSetOf()
                 val ignoredPackages = IgnoredUpdatesManager.ignoredPackages.value
+                val skippedByPackage = IgnoredUpdatesManager.skippedByPackage.value
+                val autoUpdateScope = currentSettings.autoUpdateScope
+                val selectedPackages = currentSettings.autoUpdateSelectedPackages
                 InstallSourceTracker.hydrateVersionHistory(appContext)
                 val versionHistoryPackages = InstallSourceTracker.versionHistoryPackages.value
                 val ownedPackages = PurchasesRepository.ownedPackages.value
@@ -247,9 +283,18 @@ object AutoUpdateManager {
                     val inQueue = pkg in pausedPackages || isActiveOrPausedPhase(phase)
                     val targetKey = targetKey(pkg, item.playApp.versionCode)
                     val paidUnavailable = !item.playApp.isFree && pkg !in ownedPackages
+                    val allowedByPolicy = isAllowedByAutoUpdatePolicy(
+                        packageName = pkg,
+                        targetVersionCode = item.playApp.versionCode,
+                        targetVersionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                        scope = autoUpdateScope,
+                        selectedPackages = selectedPackages,
+                        ignoredPackages = ignoredPackages,
+                        skippedByPackage = skippedByPackage
+                    )
                     pkg.isNotEmpty() &&
                         pkg != appContext.packageName &&
-                        pkg !in ignoredPackages &&
+                        allowedByPolicy &&
                         pkg !in versionHistoryPackages &&
                         item.originWarning == UpdateOriginWarning.NONE &&
                         pkg !in conflictPackages &&
@@ -287,6 +332,18 @@ object AutoUpdateManager {
             if (!latestSettings.autoUpdateAppsEnabled) break
             if (!isNetworkAllowedForAutoUpdate(appContext, latestSettings.downloadNetworkMode)) break
             val pkg = item.packageName
+            if (!isAllowedByAutoUpdatePolicy(
+                    packageName = pkg,
+                    targetVersionCode = item.playApp.versionCode,
+                    targetVersionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                    scope = latestSettings.autoUpdateScope,
+                    selectedPackages = latestSettings.autoUpdateSelectedPackages,
+                    ignoredPackages = IgnoredUpdatesManager.ignoredPackages.value,
+                    skippedByPackage = IgnoredUpdatesManager.skippedByPackage.value
+                )
+            ) {
+                continue
+            }
             if (isPackageBusy(pkg)) continue
 
             InstallManager.markSilentAutoUpdate(pkg)
@@ -344,6 +401,18 @@ object AutoUpdateManager {
             if (!isNetworkAllowedForAutoUpdate(appContext, latestSettings.downloadNetworkMode)) break
 
             val pkg = item.packageName
+            if (!isAllowedByAutoUpdatePolicy(
+                    packageName = pkg,
+                    targetVersionCode = item.playApp.versionCode,
+                    targetVersionName = item.newVersionName.ifBlank { item.playApp.versionName },
+                    scope = latestSettings.autoUpdateScope,
+                    selectedPackages = latestSettings.autoUpdateSelectedPackages,
+                    ignoredPackages = IgnoredUpdatesManager.ignoredPackages.value,
+                    skippedByPackage = IgnoredUpdatesManager.skippedByPackage.value
+                )
+            ) {
+                continue
+            }
             if (isPackageBusy(pkg)) continue
 
             if (stagedCount >= maxStage) {

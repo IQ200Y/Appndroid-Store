@@ -96,6 +96,9 @@ private const val LIQUID_GLASS_SLIDER_AGSL = """
     uniform float velNorm;
     uniform float isDark;
     uniform float isRtl;
+    uniform float refractionScale;
+    uniform float caScale;
+    uniform float sheenScale;
 
     float sdCapsule(float2 p, float2 halfSize) {
         float r = min(halfSize.x, halfSize.y);
@@ -113,18 +116,24 @@ private const val LIQUID_GLASS_SLIDER_AGSL = """
         return len > 0.0001 ? (g / len) : float2(0.0, -1.0);
     }
 
-    float3 sampleSliderScene(float2 pos, float edgeSoftness) {
+    float4 sampleSliderScene(float2 pos, float edgeSoftness) {
         float s = max(edgeSoftness, 0.001);
         float dInactive = sdCapsule(pos - inactiveTrackCenter, inactiveTrackHalfSize);
         float inInactive = 1.0 - smoothstep(-s, s, dInactive);
-        float3 col = mix(surfaceColor.rgb, inactiveTrackColor.rgb, inInactive);
+        float3 trackOnlyCol = inactiveTrackColor.rgb;
+        float cov = inInactive;
 
         if (hasActiveTrack > 0.5) {
             float dActive = sdCapsule(pos - activeTrackCenter, activeTrackHalfSize);
             float inActive = 1.0 - smoothstep(-s, s, dActive);
-            col = mix(col, activeTrackColor.rgb, inActive);
+            trackOnlyCol = mix(trackOnlyCol, activeTrackColor.rgb, inActive);
+            cov = max(cov, inActive);
         }
-        return col;
+        if (surfaceColor.a < 0.5) {
+            return float4(trackOnlyCol * cov, cov);
+        }
+        float3 col = mix(surfaceColor.rgb, trackOnlyCol, cov);
+        return float4(col, 1.0);
     }
 
     half4 main(float2 fragCoord) {
@@ -180,12 +189,12 @@ private const val LIQUID_GLASS_SLIDER_AGSL = """
         float sloshX = -velNorm * R * 0.16 * (1.0 - t) * lpClamp;
 
         float2 refractedBase = float2(
-            fragCoord.x - n.x * (rimFlare * 0.62 * R * lpClamp) + sloshX,
-            lensCenter.y + lp.y * centerMag * flareCompress
+            fragCoord.x - n.x * (rimFlare * 0.62 * R * lpClamp * refractionScale) + sloshX,
+            lensCenter.y + lp.y * mix(1.0, centerMag * flareCompress, refractionScale)
         );
 
         // Chromatic RGB vertical/radial dispersion along curved dome rims
-        float dispAmt = rimTight * R * lpClamp;
+        float dispAmt = rimTight * R * lpClamp * refractionScale * caScale;
         float2 posR = refractedBase + float2(-n.x * dispAmt * 0.18, -dispAmt * 0.14);
         float2 posG = refractedBase + float2(-n.x * dispAmt * 0.10,  dispAmt * 0.10);
         float2 posB = refractedBase + float2(-n.x * dispAmt * 0.02, -dispAmt * 0.20);
@@ -193,10 +202,11 @@ private const val LIQUID_GLASS_SLIDER_AGSL = """
         // Optical softness: crisp sharp bar in center, luminous soft flare along curved dome walls
         float softness = R * mix(0.022, 0.16, rimFlare * (0.45 + 0.55 * domeMask));
 
-        float rCh = sampleSliderScene(posR, softness).r;
-        float gCh = sampleSliderScene(posG, softness).g;
-        float bCh = sampleSliderScene(posB, softness).b;
-        float3 glassRgb = float3(rCh, gCh, bCh);
+        float4 sR = sampleSliderScene(posR, softness);
+        float4 sG = sampleSliderScene(posG, softness);
+        float4 sB = sampleSliderScene(posB, softness);
+        float3 glassRgb = float3(sR.r, sG.g, sB.b);
+        float sceneAlpha = max(sR.a, max(sG.a, sB.a));
 
         // 3. Saturated directional spectral rim caustics (no 360-degree uniform white/gray ring)
         float activeSide = 1.0 - smoothstep(-0.32, 0.06, signedX);
@@ -205,40 +215,55 @@ private const val LIQUID_GLASS_SLIDER_AGSL = """
         float bottomArc = smoothstep(0.10, 0.88, n.y);
         float equatorBand = 1.0 - smoothstep(0.0, 0.62, abs(lp.y) / R);
 
-        // Bright cyan-blue luminous sideways-"Y" entry flare on active dome apex
         float activeApexGlow = hasActiveTrack * activeSide * domeMask * rimWide * equatorBand * lpClamp;
-        glassRgb = mix(glassRgb, float3(0.08, 0.62, 1.00), activeApexGlow * 0.42);
-
-        // Crisp silvery-gray curved meniscus flare on inactive dome apex
         float inactiveApexGlow = inactiveSide * domeMask * rimTight * (0.35 + 0.65 * equatorBand) * lpClamp;
         float3 silverTint = isDark > 0.5 ? float3(0.46, 0.48, 0.52) : float3(0.76, 0.78, 0.82);
-        glassRgb = mix(glassRgb, silverTint, inactiveApexGlow * 0.40);
 
-        // Vivid emerald-green upper-active curve & electric cobalt-blue lower-active curve
         float rimCaustic = (1.0 - smoothstep(0.0, 0.19, t)) * sideShoulder * lpClamp;
         float3 emeraldGlow = float3(0.06, 0.82, 0.38) * topArc * activeSide * hasActiveTrack * rimCaustic * 0.58;
         float3 cobaltGlow  = float3(0.08, 0.44, 1.00) * bottomArc * activeSide * hasActiveTrack * rimCaustic * 0.62;
-
-        // Delicate warm golden-amber caustic strictly on lower-inactive curved rim
         float3 amberGlow   = float3(0.92, 0.56, 0.24) * bottomArc * inactiveSide * rimCaustic * (isDark > 0.5 ? 0.34 : 0.22);
 
-        glassRgb = clamp(glassRgb + emeraldGlow + cobaltGlow + amberGlow, 0.0, 1.0);
-
-        // Whisper-soft specular sheen only on the left & right curved domes
         float domeRimSheen = (1.0 - smoothstep(0.0, 0.07, t)) * pow(abs(n.x), 1.65)
-            * (isDark > 0.5 ? 0.24 : 0.32) * lpClamp;
+            * (isDark > 0.5 ? 0.24 : 0.32) * lpClamp * sheenScale;
+
+        float whiteMix = 1.0 - smoothstep(0.05, 0.58, lpClamp);
+
+        if (surfaceColor.a < 0.5) {
+            // Transparent-container crystal glass composite (MorphMenu popups)
+            float3 trackPremul = glassRgb;
+            float crystalAlpha = (isDark > 0.5 ? 0.09 : 0.14) * lpClamp;
+            float3 crystalTint = isDark > 0.5 ? float3(0.86, 0.91, 1.0) : float3(1.0, 1.0, 1.0);
+            float3 bodyPremul = trackPremul + crystalTint * crystalAlpha * (1.0 - sceneAlpha);
+            float bodyAlpha = clamp(sceneAlpha + crystalAlpha * (1.0 - sceneAlpha), 0.0, 1.0);
+
+            float3 lightAdd = emeraldGlow + cobaltGlow + amberGlow
+                + float3(0.08, 0.62, 1.00) * (activeApexGlow * 0.42)
+                + silverTint * (inactiveApexGlow * 0.40)
+                + float3(0.90, 0.94, 1.0) * domeRimSheen;
+            float lightAlpha = clamp(max(lightAdd.r, max(lightAdd.g, lightAdd.b)), 0.0, 1.0);
+            float3 glassPremul = clamp(bodyPremul + lightAdd, 0.0, 1.0);
+            float glassFillAlpha = clamp(max(bodyAlpha, lightAlpha), 0.0, 1.0);
+            float finalLensAlpha = mix(glassFillAlpha, 1.0, whiteMix);
+            float3 lensPremul = mix(glassPremul, float3(1.0, 1.0, 1.0), whiteMix);
+
+            float effectiveLensAlpha = lensAlpha * finalLensAlpha;
+            float outAlpha = effectiveLensAlpha + baseAlpha * (1.0 - effectiveLensAlpha);
+            float3 outPremul = lensPremul * lensAlpha + basePremul * (1.0 - effectiveLensAlpha);
+            return half4(outPremul, outAlpha);
+        }
+
+        // Opaque Settings card path (100% preserved)
+        glassRgb = mix(glassRgb, float3(0.08, 0.62, 1.00), activeApexGlow * 0.42);
+        glassRgb = mix(glassRgb, silverTint, inactiveApexGlow * 0.40);
+        glassRgb = clamp(glassRgb + emeraldGlow + cobaltGlow + amberGlow, 0.0, 1.0);
         glassRgb = clamp(glassRgb + float3(0.90, 0.94, 1.0) * domeRimSheen, 0.0, 1.0);
 
-        // Subtle fluid depth shading near the outer curve
         float subtleDepth = (1.0 - smoothstep(0.05, 0.28, t)) * (1.0 - smoothstep(0.0, 0.06, t))
             * (isDark > 0.5 ? 0.08 : 0.04) * lpClamp;
         glassRgb *= (1.0 - subtleDepth);
 
-        // 4. Seamless crossfade from opaque white resting pill to crystal-clear liquid
-        float whiteMix = 1.0 - smoothstep(0.05, 0.58, lpClamp);
         float3 lensRgb = mix(glassRgb, float3(1.0, 1.0, 1.0), whiteMix);
-
-        // 5. Premultiplied SrcOver composite of lens over base track + soft shadow
         float outAlpha = lensAlpha + baseAlpha * (1.0 - lensAlpha);
         float3 outPremul = lensRgb * lensAlpha + basePremul * (1.0 - lensAlpha);
         return half4(outPremul, outAlpha);
@@ -269,7 +294,10 @@ private fun updateSliderShaderUniforms(
     lensProgress: Float,
     velNorm: Float,
     isDark: Boolean,
-    isRtl: Boolean
+    isRtl: Boolean,
+    refractionScale: Float = 1f,
+    caScale: Float = 1f,
+    sheenScale: Float = 1f
 ) {
     shader.setFloatUniform("inactiveTrackCenter", inactiveCenterX, inactiveCenterY)
     shader.setFloatUniform("inactiveTrackHalfSize", inactiveHalfW.coerceAtLeast(1f), inactiveHalfH.coerceAtLeast(1f))
@@ -280,11 +308,14 @@ private fun updateSliderShaderUniforms(
     shader.setFloatUniform("lensHalfSize", lensHalfW.coerceAtLeast(1f), lensHalfH.coerceAtLeast(1f))
     shader.setFloatUniform("activeTrackColor", activeTrackColor.red, activeTrackColor.green, activeTrackColor.blue, 1f)
     shader.setFloatUniform("inactiveTrackColor", inactiveTrackColor.red, inactiveTrackColor.green, inactiveTrackColor.blue, 1f)
-    shader.setFloatUniform("surfaceColor", surfaceColor.red, surfaceColor.green, surfaceColor.blue, 1f)
+    shader.setFloatUniform("surfaceColor", surfaceColor.red, surfaceColor.green, surfaceColor.blue, surfaceColor.alpha)
     shader.setFloatUniform("lensProgress", lensProgress.coerceIn(0f, 1.08f))
     shader.setFloatUniform("velNorm", velNorm.coerceIn(-1f, 1f))
     shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
     shader.setFloatUniform("isRtl", if (isRtl) 1f else 0f)
+    shader.setFloatUniform("refractionScale", refractionScale)
+    shader.setFloatUniform("caScale", caScale)
+    shader.setFloatUniform("sheenScale", sheenScale)
 }
 
 /**
@@ -307,7 +338,8 @@ fun IosLiquidGlassSlider(
     defaultValue: Float? = null,
     onValueChangeFinished: (() -> Unit)? = null,
     surfaceColor: Color = Color.Unspecified,
-    activeTrackColor: Color = Color.Unspecified
+    activeTrackColor: Color = Color.Unspecified,
+    transparentContainer: Boolean = LocalInsideMorphMenu.current
 ) {
     val glassConfig = LocalLiquidGlassConfig.current
     val isDark = LocalAppColors.current.isDark
@@ -324,10 +356,11 @@ fun IosLiquidGlassSlider(
         else -> SliderRenderMode.LIQUID_GLASS
     }
 
-    val resolvedSurfaceColor = if (surfaceColor == Color.Unspecified) {
-        if (isDark) Color(0xFF1C1C1E) else Color.White
-    } else {
-        surfaceColor
+    val resolvedSurfaceColor = when {
+        surfaceColor != Color.Unspecified -> surfaceColor
+        transparentContainer -> Color.Transparent
+        isDark -> Color(0xFF1C1C1E)
+        else -> Color.White
     }
     val resolvedActiveColor = if (activeTrackColor == Color.Unspecified) {
         if (isDark) IosSliderBlueDark else IosSliderBlueLight
@@ -374,6 +407,13 @@ fun IosLiquidGlassSlider(
     val isDarkState = rememberUpdatedState(isDark)
     val isRtlState = rememberUpdatedState(isRtl)
     val sliderModeState = rememberUpdatedState(sliderMode)
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = glassConfig.controlsStyle,
+        role = GlassSurfaceRole.CONTROL_SWITCH,
+        isDark = isDark
+    )
+    val syncedState = rememberUpdatedState(synced)
     val surfaceColorState = rememberUpdatedState(resolvedSurfaceColor)
     val activeColorState = rememberUpdatedState(resolvedActiveColor)
     val inactiveColorState = rememberUpdatedState(resolvedInactiveColor)
@@ -791,7 +831,10 @@ fun IosLiquidGlassSlider(
                     lensProgress = lp,
                     velNorm = velNormState.floatValue,
                     isDark = dark,
-                    isRtl = rtl
+                    isRtl = rtl,
+                    refractionScale = syncedState.value?.agslRefractionScale ?: 1f,
+                    caScale = syncedState.value?.agslCaScale ?: 1f,
+                    sheenScale = syncedState.value?.agslSheenScale ?: 1f
                 )
                 drawRect(brush = agslBrush)
                 return@Canvas

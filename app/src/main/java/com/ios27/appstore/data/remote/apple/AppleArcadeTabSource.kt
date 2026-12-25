@@ -144,7 +144,8 @@ data class ArcadeRawShelf(
     val showcase: ArcadeShowcaseItem? = null,
     val categoryTiles: List<ArcadeCategoryTileItem> = emptyList(),
     val perkCards: List<ArcadePerkCardItem> = emptyList(),
-    val footer: ArcadeFooterData? = null
+    val footer: ArcadeFooterData? = null,
+    val seeAllUrl: String? = null
 )
 
 data class ArcadeApplePageData(
@@ -206,6 +207,45 @@ class AppleArcadeTabSource {
         val jsonText = extractSerializedServerData(html)
             ?: return@withContext ArcadeSeeAllPageData(sf, lang)
         parseSeeAllPageJson(jsonText, sf, lang)
+    }
+
+    private val roomLockupsCache = java.util.concurrent.ConcurrentHashMap<String, List<ArcadeAppleLockup>>()
+
+    /** Fetches full curated lockup items from an Apple Arcade `seeAllAction` room URL (cached in memory). */
+    fun fetchRoomLockups(seeAllUrl: String, langCode: String): List<ArcadeAppleLockup> {
+        val cleanUrl = seeAllUrl.trim().takeIf { it.startsWith("https://", ignoreCase = true) } ?: return emptyList()
+        roomLockupsCache[cleanUrl]?.let { return it }
+        val html = fetchHtml(cleanUrl, langCode) ?: return emptyList()
+        val jsonText = extractSerializedServerData(html) ?: return emptyList()
+        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return emptyList()
+        val pageData = root.getAsJsonArray("data")
+            ?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.getAsJsonObject("data")
+            ?: root
+        val shelvesJson = pageData.arr("shelves") ?: return emptyList()
+        val collected = ArrayList<ArcadeAppleLockup>()
+        for (i in 0 until shelvesJson.size()) {
+            val sh = shelvesJson[i].takeIf { it.isJsonObject }?.asJsonObject ?: continue
+            val items = sh.arr("items") ?: continue
+            collected.addAll(parseLockups(items))
+        }
+        val deduped = collected.distinctBy { it.adamId.ifBlank { it.title.lowercase(Locale.US) } }
+        if (deduped.isNotEmpty()) {
+            roomLockupsCache[cleanUrl] = deduped
+        }
+        return deduped
+    }
+
+    private fun extractShelfSeeAllUrl(shelfObj: JsonObject, headerObj: JsonObject?): String? {
+        val candidates = listOf(
+            shelfObj.obj("seeAllAction")?.str("pageUrl"),
+            shelfObj.obj("seeAllAction")?.str("actionUrl"),
+            shelfObj.obj("seeAllAction")?.str("url"),
+            headerObj?.obj("titleAction")?.str("pageUrl"),
+            headerObj?.obj("seeAllAction")?.str("pageUrl"),
+            headerObj?.obj("action")?.str("pageUrl")
+        )
+        return candidates.firstOrNull { !it.isNullOrBlank() && it.startsWith("https://", ignoreCase = true) }
     }
 
     private fun fetchHtml(url: String, lang: String): String? {
@@ -391,7 +431,8 @@ class AppleArcadeTabSource {
                             subtitle = cleanSubtitle,
                             contentType = ct,
                             kind = ArcadeShelfKind.COMING_SOON,
-                            lockups = lockups
+                            lockups = lockups,
+                            seeAllUrl = extractShelfSeeAllUrl(sh, header)
                         )
                     }
                     return@runCatching
@@ -413,7 +454,8 @@ class AppleArcadeTabSource {
                         subtitle = cleanSubtitle,
                         contentType = ct,
                         kind = if (isTopChart) ArcadeShelfKind.VERTICAL_CHART else ArcadeShelfKind.LOCKUPS,
-                        lockups = lockups
+                        lockups = lockups,
+                        seeAllUrl = extractShelfSeeAllUrl(sh, header)
                     )
                 }
             }

@@ -192,7 +192,7 @@ class LiquidGlassMetaballGroupTest {
     }
 
     @Test
-    fun packMetaballUniformsHandlesUpToFourSlotsAndPadOffset() {
+    fun packMetaballUniformsHandlesUpToFiveSlotsAndPadOffset() {
         val pad = 84f
         val packed = packMetaballUniforms(
             slots = listOf(
@@ -200,18 +200,53 @@ class LiquidGlassMetaballGroupTest {
                 MetaballSlotInput(100f, 20f, 30f, 30f, 30f),
                 MetaballSlotInput(190f, 20f, 80f, 30f, 99f), // radius clamped to hh = 30f
                 MetaballSlotInput(300f, 20f, 30f, 30f, 30f),
-                MetaballSlotInput(400f, 20f, 30f, 30f, 30f)  // ignored past 4 slots
+                MetaballSlotInput(400f, 20f, 30f, 30f, 30f),
+                MetaballSlotInput(500f, 20f, 30f, 30f, 30f)  // ignored past 5 slots
             ),
             padPx = pad
         )
-        assertEquals(4, packed.count)
+        assertEquals(5, packed.count)
         assertEquals(10f + pad, packed.s0.centerX, 0.001f)
         assertEquals(20f + pad, packed.s0.centerY, 0.001f)
         assertEquals(30f, packed.s2.radius, 0.001f)
         assertEquals(300f + pad, packed.s3.centerX, 0.001f)
+        assertEquals(400f + pad, packed.s4.centerX, 0.001f)
 
         val emptyPacked = packMetaballUniforms(emptyList(), padPx = pad)
         assertEquals(0, emptyPacked.count)
+    }
+
+    @Test
+    fun fiveSlotClusterWithVerticalCapsuleAndFourCirclesFusesSmoothly() {
+        val density = 3f
+        val pad = 36f * density
+        val pillHalfW = 23f * density
+        val pillHalfH = 119f * density
+        val r = 21f * density
+        val railCy = 400f * density
+        val railTop = railCy - pillHalfH
+        val c0Cy = railTop - r // 0.dp gap to rail top -> fuses cleanly with rail!
+        val c1Cy = c0Cy - 2f * r - 10f * density // 10.dp gap from c0 -> no bridge
+        val c2Cy = c1Cy - 2f * r // 0.dp gap from c1 -> fuses cleanly with c1!
+        val c3Cy = c2Cy - 2f * r - 12f * density // 12.dp gap from c2 -> no bridge
+
+        val packed = packMetaballUniforms(
+            slots = listOf(
+                MetaballSlotInput(200f, railCy, pillHalfW, pillHalfH, pillHalfW),
+                MetaballSlotInput(200f, c0Cy, r, r, r),
+                MetaballSlotInput(200f, c1Cy, r, r, r),
+                MetaballSlotInput(200f, c2Cy, r, r, r),
+                MetaballSlotInput(200f, c3Cy, r, r, r)
+            ),
+            padPx = pad
+        )
+        assertEquals(5, packed.count)
+        // Bridge between rail top and circle 0 is strictly negative (fused!)
+        assertTrue(evalMetaballSceneSdf(200f + pad, railTop + pad, packed, density) < 0f)
+        // Midpoint between c1 and c2 (0.dp gap) is strictly negative (fused!)
+        assertTrue(evalMetaballSceneSdf(200f + pad, (c1Cy + c2Cy) * 0.5f + pad, packed, density) < 0f)
+        // Midpoint between c2 and c3 (12.dp gap) stays positive (no unintended bridge!)
+        assertTrue(evalMetaballSceneSdf(200f + pad, (c2Cy + c3Cy) * 0.5f + pad, packed, density) > 0f)
     }
 
     @Test

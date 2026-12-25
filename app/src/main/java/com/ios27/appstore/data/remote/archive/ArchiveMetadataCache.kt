@@ -23,7 +23,8 @@ data class ArchivePreviewMedia(
     val shortDescription: String = "",
     val developer: String = "",
     val apkUrl: String? = null,
-    val iconUrl: String? = null
+    val iconUrl: String? = null,
+    val bannerUrl: String? = null
 )
 
 /**

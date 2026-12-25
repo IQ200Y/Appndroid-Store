@@ -1,5 +1,6 @@
 package com.ios27.appstore.installer.root
 
+import android.app.Activity
 import android.app.ActivityManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -7,6 +8,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.os.Process
 import com.ios27.appstore.notifications.DownloadNotificationHelper
+import java.lang.ref.WeakReference
 
 /**
  * Receives the asynchronous result of a PackageInstaller commit/uninstall.
@@ -31,8 +33,18 @@ class InstallResultReceiver : BroadcastReceiver() {
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             val confirmation = pendingUserActionIntent(intent)
             if (confirmation != null) {
+                val resumedActivity = activeActivityRef?.get()?.takeIf {
+                    !it.isFinishing && !it.isDestroyed
+                }
+                val startedFromActivity = if (resumedActivity != null) {
+                    runCatching { resumedActivity.startActivity(confirmation) }.isSuccess
+                } else {
+                    false
+                }
+                if (startedFromActivity) return
+
                 confirmation.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                val startedInForeground = if (isAppInForeground(context)) {
+                val startedInForeground = if (resumedActivity == null && isAppInForeground(context)) {
                     runCatching { context.startActivity(confirmation) }.isSuccess
                 } else {
                     false
@@ -93,5 +105,18 @@ class InstallResultReceiver : BroadcastReceiver() {
         const val EXTRA_REQUEST_CODE = "com.ios27.appstore.installer.root.EXTRA_REQUEST_CODE"
         const val EXTRA_IS_UNINSTALL = "com.ios27.appstore.installer.root.EXTRA_IS_UNINSTALL"
         const val EXTRA_APK_PATH = "com.ios27.appstore.installer.root.EXTRA_APK_PATH"
+
+        @Volatile
+        private var activeActivityRef: WeakReference<Activity>? = null
+
+        fun onActivityResumed(activity: Activity) {
+            activeActivityRef = WeakReference(activity)
+        }
+
+        fun onActivityPaused(activity: Activity) {
+            if (activeActivityRef?.get() === activity) {
+                activeActivityRef = null
+            }
+        }
     }
 }

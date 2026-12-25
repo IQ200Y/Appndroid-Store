@@ -57,6 +57,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -99,6 +100,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import com.ios27.appstore.ui.components.iosLiquidGlassIconRim
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -161,6 +163,7 @@ import coil.request.CachePolicy
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import coil.size.Precision
+import coil.size.Scale
 import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.EditorialStory
@@ -191,6 +194,7 @@ import com.ios27.appstore.ui.components.IosActionButtonVariant
 import com.ios27.appstore.ui.components.IosAppActionButton
 import com.ios27.appstore.ui.components.IosLiquidGlassCircleButton
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.IosPullToRefreshBox
 import com.ios27.appstore.ui.components.IosShimmerBox
 import com.ios27.appstore.ui.components.IosShimmerGroup
@@ -237,6 +241,9 @@ private val TODAY_SHELF_ICON_SHAPE = RoundedCornerShape(14.dp)
 private val TODAY_RIBBON_SHAPE = RoundedCornerShape(bottomEnd = 12.dp)
 private val TODAY_HORIZONTAL_PADDING = 20.dp
 
+@Volatile
+private var hasCompletedColdStartVideoGrace = false
+
 /**
  * Today tab: iOS 27 Magazine editorial feed powered by multi-storefront Apple
  * editorial cards, compact spotlight, grouped trending list, Dream Big feature,
@@ -269,11 +276,6 @@ fun TodayScreen(
         factory = remember(application, repository) { TodayViewModel.factory(application, repository) }
     )
 
-    LaunchedEffect(Unit) {
-        InstalledAppsRepository.ensureStarted(context)
-        UpdatesRepository.ensureStarted(context)
-    }
-
     val uiState by viewModel.uiState.collectAsState()
     val isOnline by NetworkMonitor.isOnline.collectAsState()
     val visibility by AppVisibilityManager.state.collectAsState()
@@ -301,12 +303,7 @@ fun TodayScreen(
     LaunchedEffect(dockState, isHeaderScrolledOut) {
         dockState?.updateTabScrolled(0, isHeaderScrolledOut)
     }
-    val showStatusBlur by remember(listState, statusBlurThresholdPx) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > statusBlurThresholdPx
-        }
-    }
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
 
     val view = LocalView.current
     LaunchedEffect(isTabActive, colors.isDark) {
@@ -436,11 +433,21 @@ fun TodayScreen(
         }
     }
 
+    var coldStartVideoReady by remember { mutableStateOf(hasCompletedColdStartVideoGrace) }
+    LaunchedEffect(Unit) {
+        if (!coldStartVideoReady) {
+            delay(2_600L)
+            hasCompletedColdStartVideoGrace = true
+            coldStartVideoReady = true
+        }
+    }
+
     val canAutoPlayVideo = isTabActive &&
         isLifecycleResumed &&
         !areOverlaysOpen &&
         activeAppListModal == null &&
-        !glassConfig.isBatterySaverOverrideActive
+        !glassConfig.isBatterySaverOverrideActive &&
+        coldStartVideoReady
 
     val videoPositionsMs = remember { HashMap<String, Long>() }
     val videoPausedFrames = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -482,25 +489,31 @@ fun TodayScreen(
         }
     }
 
-    LaunchedEffect(visibleVideoMetrics, canAutoPlayVideo) {
+    LaunchedEffect(visibleVideoMetrics, canAutoPlayVideo, listState.isScrollInProgress) {
         if (!canAutoPlayVideo || visibleVideoMetrics.isEmpty()) {
             activeVideoCardId = null
             return@LaunchedEffect
         }
         val currentId = activeVideoCardId
         val currentEntry = visibleVideoMetrics.firstOrNull { it.first == currentId && it.second > 0.05f }
-        if (currentEntry != null) {
+        if (currentId != null && currentEntry == null) {
+            activeVideoCardId = null
+        }
+        if (listState.isScrollInProgress) return@LaunchedEffect
+        val targetId = if (currentEntry != null) {
             val dominantOther = visibleVideoMetrics
                 .filter { it.first != currentId && it.second >= 0.65f && it.second > currentEntry.second + 0.25f }
                 .maxWithOrNull(compareBy<Triple<String, Float, Int>> { it.second }.thenByDescending { -it.third })
-            if (dominantOther != null) {
-                activeVideoCardId = dominantOther.first
-            }
+            dominantOther?.first ?: currentId
         } else {
-            val best = visibleVideoMetrics
+            visibleVideoMetrics
                 .filter { it.second > 0.05f }
                 .maxWithOrNull(compareBy<Triple<String, Float, Int>> { it.second }.thenByDescending { -it.third })
-            activeVideoCardId = best?.first
+                ?.first
+        }
+        if (targetId != activeVideoCardId) {
+            delay(220L)
+            activeVideoCardId = targetId
         }
     }
     Box(
@@ -703,36 +716,64 @@ fun TodayScreen(
                         }
 
                         if (layout.isTablet && shelf.cards.size >= 2) {
-                            val rows = shelf.cards.chunked(layout.todayColumns)
+                            val shelfCols = when {
+                                shelf.cards.size <= 1 -> 1
+                                shelf.cards.size == 2 -> 2
+                                shelf.cards.size == 4 && layout.todayColumns == 3 -> 2
+                                else -> layout.todayColumns
+                            }
+                            val rows = shelf.cards.chunked(shelfCols)
                             items(
                                 items = rows,
                                 key = { row -> "trow-${shelf.shelfIndex}-${row.joinToString("|") { it.id }}" },
                                 contentType = { "today-tablet-shelf-row" }
                             ) { rowCards ->
                                 TabletCenteredContainer {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = shelfHPad),
-                                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        rowCards.forEach { card ->
+                                    if (rowCards.size == 1) {
+                                        val card = rowCards.first()
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = shelfHPad),
+                                            contentAlignment = Alignment.Center
+                                        ) {
                                             TodayShelfCardItem(
                                                 card = card,
                                                 onOpenApp = onOpenApp,
                                                 onOpenTodayStory = onOpenTodayStory,
                                                 onOpenAppList = { activeAppListModal = it },
-                                                isVideoActive = activeVideoCardId == card.id,
+                                                isVideoActive = glassConfig.allowFeedAutoplayVideos && activeVideoCardId == card.id,
                                                 savedPositionMs = videoPositionsMs[card.id] ?: 0L,
                                                 pausedFrame = videoPausedFrames[card.id],
                                                 onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
                                                 useFixedHeight = true,
-                                                modifier = Modifier.weight(1f)
+                                                modifier = Modifier
+                                                    .widthIn(max = 580.dp)
+                                                    .fillMaxWidth()
                                             )
                                         }
-                                        repeat((layout.todayColumns - rowCards.size).coerceAtLeast(0)) {
-                                            Spacer(Modifier.weight(1f))
+                                    } else {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = shelfHPad),
+                                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                            verticalAlignment = Alignment.Top
+                                        ) {
+                                            rowCards.forEach { card ->
+                                                TodayShelfCardItem(
+                                                    card = card,
+                                                    onOpenApp = onOpenApp,
+                                                    onOpenTodayStory = onOpenTodayStory,
+                                                    onOpenAppList = { activeAppListModal = it },
+                                                    isVideoActive = glassConfig.allowFeedAutoplayVideos && activeVideoCardId == card.id,
+                                                    savedPositionMs = videoPositionsMs[card.id] ?: 0L,
+                                                    pausedFrame = videoPausedFrames[card.id],
+                                                    onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
+                                                    useFixedHeight = true,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -744,20 +785,30 @@ fun TodayScreen(
                                 key = { "vcard-${shelf.shelfIndex}-${it.id}" },
                                 contentType = { it::class.simpleName }
                             ) { card ->
-                                val isActiveVid = activeVideoCardId == card.id
+                                val isActiveVid = glassConfig.allowFeedAutoplayVideos && activeVideoCardId == card.id
                                 if (layout.isTablet) {
                                     TabletCenteredContainer {
-                                        TodayShelfCardItem(
-                                            card = card,
-                                            onOpenApp = onOpenApp,
-                                            onOpenTodayStory = onOpenTodayStory,
-                                            onOpenAppList = { activeAppListModal = it },
-                                            isVideoActive = isActiveVid,
-                                            savedPositionMs = videoPositionsMs[card.id] ?: 0L,
-                                            pausedFrame = videoPausedFrames[card.id],
-                                            onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
-                                            modifier = Modifier.padding(horizontal = shelfHPad)
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = shelfHPad),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            TodayShelfCardItem(
+                                                card = card,
+                                                onOpenApp = onOpenApp,
+                                                onOpenTodayStory = onOpenTodayStory,
+                                                onOpenAppList = { activeAppListModal = it },
+                                                isVideoActive = isActiveVid,
+                                                savedPositionMs = videoPositionsMs[card.id] ?: 0L,
+                                                pausedFrame = videoPausedFrames[card.id],
+                                                onSaveVideoState = { pos, bmp -> savePausedVideoState(card.id, pos, bmp) },
+                                                useFixedHeight = true,
+                                                modifier = Modifier
+                                                    .widthIn(max = 580.dp)
+                                                    .fillMaxWidth()
+                                            )
+                                        }
                                     }
                                 } else {
                                     TodayShelfCardItem(
@@ -816,10 +867,12 @@ fun TodayScreen(
             }
         }
 
-        if (isTabActive && showStatusBlur) {
+        if (isTabActive && statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = screenHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (layout.useTopFloatingNavBar) {
                     layout.activeTopNavBarClearance + 10.dp
                 } else {
@@ -867,7 +920,9 @@ private fun TodayTabletDateHeader(
 ) {
     val context = LocalContext.current
     LaunchedEffect(Unit) {
-        com.ios27.appstore.data.repos.GitHubReleasesRepository.init(context)
+        withContext(Dispatchers.IO) {
+            com.ios27.appstore.data.repos.GitHubReleasesRepository.init(context)
+        }
     }
     val updatesCount by remember {
         UpdatesRepository.availableUpdates
@@ -912,12 +967,18 @@ private fun TodayTabletDateHeader(
                 .padding(end = 12.dp)
         )
 
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (updatesCount > 0) {
-                val badgeText = if (updatesCount > 99) "99+" else updatesCount.toString()
+        if (!layout.useSideFloatingNavBar) {
+            val routing = com.ios27.appstore.ui.components.computeTopBarDropletRouting(
+                updatesCount = updatesCount,
+                mergeUpdatesWithInstalled = settingsState.mergeUpdatesWithInstalled,
+                moveInstalledAppsToSettings = settingsState.moveInstalledAppsToSettings
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+            if (routing.showUpdatesDroplet) {
+                val badgeText = if (routing.updatesBadgeCount > 99) "99+" else routing.updatesBadgeCount.toString()
                 Box {
                     IosLiquidGlassCircleButton(
                         icon = Icons.Rounded.ArrowCircleDown,
@@ -964,25 +1025,57 @@ private fun TodayTabletDateHeader(
                     surfaceColor = pillTint
                 )
             }
-            IosLiquidGlassCircleButton(
-                icon = Icons.Rounded.Apps,
-                contentDescription = stringResource(R.string.settings_installed),
-                onClick = onOpenInstalledApps,
-                backdrop = null,
-                isActive = isGlassActive,
-                size = 36.dp,
-                iconSize = 18.dp,
-                surfaceColor = pillTint
-            )
+            if (routing.showInstalledDroplet) {
+                Box {
+                    IosLiquidGlassCircleButton(
+                        icon = Icons.Rounded.Apps,
+                        contentDescription = stringResource(
+                            if (settingsState.mergeUpdatesWithInstalled) R.string.settings_installed_and_updates
+                            else R.string.settings_installed
+                        ),
+                        onClick = onOpenInstalledApps,
+                        backdrop = null,
+                        isActive = isGlassActive,
+                        size = 36.dp,
+                        iconSize = 18.dp,
+                        surfaceColor = pillTint
+                    )
+                    if (routing.installedBadgeCount > 0) {
+                        val badgeText = if (routing.installedBadgeCount > 99) "99+" else routing.installedBadgeCount.toString()
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .offset(x = 3.dp, y = (-3).dp)
+                                .defaultMinSize(minWidth = 16.dp, minHeight = 16.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFFF3B30))
+                                .border(1.5.dp, canvasBackground, CircleShape)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = badgeText,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                lineHeight = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                style = TextStyle(fontFamily = IosFontFamily, fontFeatureSettings = "tnum"),
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
             if (showAccountButton) {
                 TabletAccountAvatarButton(
-                    updatesCount = 0,
+                    updatesCount = routing.accountBadgeCount,
                     backdrop = null,
                     isActive = isGlassActive,
                     onClick = onOpenAccount,
                     buttonSize = 36.dp,
                     avatarSize = 27.dp
                 )
+            }
             }
         }
     }
@@ -1120,9 +1213,12 @@ private fun TodayDropletClusterHost(
     onOpenGitHubApps: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    if (LocalAppWindowLayout.current.useSideFloatingNavBar) return
     val context = LocalContext.current
     LaunchedEffect(Unit) {
-        com.ios27.appstore.data.repos.GitHubReleasesRepository.init(context)
+        withContext(Dispatchers.IO) {
+            com.ios27.appstore.data.repos.GitHubReleasesRepository.init(context)
+        }
     }
     val updatesCount by remember {
         UpdatesRepository.availableUpdates
@@ -1143,6 +1239,8 @@ private fun TodayDropletClusterHost(
         onOpenAccount = onOpenAccount,
         showGitHubQuickButton = showGitHubQuickButton,
         onOpenGitHubApps = onOpenGitHubApps,
+        mergeUpdatesWithInstalled = settingsState.mergeUpdatesWithInstalled,
+        moveInstalledAppsToSettings = settingsState.moveInstalledAppsToSettings,
         modifier = modifier
     )
 }
@@ -1190,10 +1288,10 @@ private fun TodayTallEditorialCard(
     val artworkAccent = remember(card.artworkBgColorArgb) {
         card.artworkBgColorArgb?.let { applyTodayAppleHslGuard(Color(it.toInt())) }
     }
-    val targetBaseColor = rememberTodayEditorialColor(
+    val targetBaseColor = artworkAccent ?: rememberTodayEditorialColor(
         primaryUrl = card.artworkUrl,
         secondaryUrl = card.app.iconUrl,
-        fallback = artworkAccent ?: Color(0xFF1E568E)
+        fallback = Color(0xFF1E568E)
     )
     val cardBaseColor by animateColorAsState(
         targetValue = targetBaseColor,
@@ -1256,6 +1354,8 @@ private fun TodayTallEditorialCard(
             val artRequest = remember(card.artworkUrl) {
                 ImageRequest.Builder(artContext)
                     .data(card.artworkUrl)
+                    .size(900, 960)
+                    .scale(Scale.FILL)
                     .crossfade(240)
                     .precision(Precision.INEXACT)
                     .build()
@@ -1589,10 +1689,10 @@ private fun TodayDreamBigCard(
     val artworkAccent = remember(story.artworkBgColorArgb) {
         story.artworkBgColorArgb?.let { applyTodayAppleHslGuard(Color(it.toInt())) }
     }
-    val targetBaseColor = rememberTodayEditorialColor(
+    val targetBaseColor = artworkAccent ?: rememberTodayEditorialColor(
         primaryUrl = story.artworkUrl,
         secondaryUrl = null,
-        fallback = artworkAccent ?: Color(0xFF1E4C7A)
+        fallback = Color(0xFF1E4C7A)
     )
     val baseColor by animateColorAsState(
         targetValue = targetBaseColor,
@@ -2567,7 +2667,7 @@ internal fun TodayCardVideoOverlay(
         val trackSelector = DefaultTrackSelector(appCtx).apply {
             setParameters(
                 buildUponParameters()
-                    .setMaxVideoSize(1920, 1080)
+                    .setMaxVideoSize(1280, 720)
                     .setExceedRendererCapabilitiesIfNecessary(false)
             )
         }
@@ -2772,7 +2872,7 @@ private fun TodayShelfCardItem(
             card = card,
             onOpenApp = onOpenApp,
             onOpenStory = { onOpenTodayStory(card) },
-            modifier = modifier
+            modifier = if (useFixedHeight) modifier.height(fixedCardHeight) else modifier
         )
         is TodayIconRiverChartCardUiModel -> TodayIconRiverChartCard(
             card = card,
@@ -2934,16 +3034,29 @@ private fun TodayMultiAppListCard(
                             .padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val listIconShape = RoundedCornerShape(12.dp)
                         Box(
                             modifier = Modifier
                                 .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(listIconShape)
                                 .background(if (colors.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
-                                .border(0.5.dp, borderColor, RoundedCornerShape(12.dp))
+                                .then(
+                                    if (iconUrl.isNotBlank()) {
+                                        Modifier.iosLiquidGlassIconRim(
+                                            shape = listIconShape,
+                                            isDarkTheme = colors.isDark,
+                                            strokeWidth = 0.85.dp
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             CrossfadeAsyncImage(
                                 url = iconUrl,
                                 contentDescription = displayName,
+                                targetWidth = 48.dp,
+                                targetHeight = 48.dp,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )
@@ -3047,8 +3160,10 @@ private fun TodayIconRiverChartCard(
     val row1LoopPx = (row1Apps.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
     val row2LoopPx = (row2Apps.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
 
-    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current
-    val driftProgress = if (isTabActive) {
+    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current &&
+        LocalLiquidGlassConfig.current.allowContinuousMarqueeAnimations
+    val staticZeroState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val driftProgressState: androidx.compose.runtime.State<Float> = if (isTabActive) {
         val infiniteTransition = rememberInfiniteTransition(label = "todayIconRiver")
         infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -3058,9 +3173,9 @@ private fun TodayIconRiverChartCard(
                 repeatMode = RepeatMode.Restart
             ),
             label = "todayIconRiverDrift"
-        ).value
+        )
     } else {
-        0f
+        staticZeroState
     }
 
     Column(
@@ -3101,7 +3216,7 @@ private fun TodayIconRiverChartCard(
                         modifier = Modifier
                             .wrapContentWidth(align = Alignment.Start, unbounded = true)
                             .graphicsLayer {
-                                translationX = -(driftProgress * row1LoopPx)
+                                translationX = -(driftProgressState.value * row1LoopPx)
                             }
                     ) {
                         repeat(2) {
@@ -3115,7 +3230,7 @@ private fun TodayIconRiverChartCard(
                         modifier = Modifier
                             .wrapContentWidth(align = Alignment.Start, unbounded = true)
                             .graphicsLayer {
-                                translationX = -row2LoopPx + (driftProgress * row2LoopPx)
+                                translationX = -row2LoopPx + (driftProgressState.value * row2LoopPx)
                             }
                     ) {
                         repeat(2) {
@@ -3214,11 +3329,23 @@ private fun TodayRiverAppIcon(
             .shadow(4.dp, iconShape, clip = false)
             .clip(iconShape)
             .background(Color.White.copy(alpha = 0.12f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.22f), iconShape)
+            .then(
+                if (iconUrl.isNotBlank()) {
+                    Modifier.iosLiquidGlassIconRim(
+                        shape = iconShape,
+                        isDarkTheme = true,
+                        strokeWidth = 0.85.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         CrossfadeAsyncImage(
             url = iconUrl,
             contentDescription = displayName,
+            targetWidth = size,
+            targetHeight = size,
             modifier = Modifier.fillMaxSize(),
             contentScale = ContentScale.Crop
         )
@@ -3240,10 +3367,10 @@ private fun TodayEditorialMultiAppHeroCard(
     val artworkAccent = remember(card.artworkBgColorArgb) {
         card.artworkBgColorArgb?.let { applyTodayAppleHslGuard(Color(it.toInt())) }
     }
-    val targetBaseColor = rememberTodayEditorialColor(
+    val targetBaseColor = artworkAccent ?: rememberTodayEditorialColor(
         primaryUrl = card.artworkUrl,
         secondaryUrl = card.apps.firstOrNull()?.iconUrl,
-        fallback = artworkAccent ?: Color(0xFF1A2236)
+        fallback = Color(0xFF1A2236)
     )
     val cardBaseColor by animateColorAsState(
         targetValue = targetBaseColor,
@@ -3293,6 +3420,8 @@ private fun TodayEditorialMultiAppHeroCard(
                 val heroArtRequest = remember(card.artworkUrl) {
                     ImageRequest.Builder(heroArtContext)
                         .data(card.artworkUrl)
+                        .size(900, 960)
+                        .scale(Scale.FILL)
                         .crossfade(240)
                         .precision(Precision.INEXACT)
                         .build()
@@ -3406,8 +3535,10 @@ private fun TodayStreamingPosterRiverCard(
     val row1LoopPx = (row1Posters.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
     val row2LoopPx = (row2Posters.size.coerceAtLeast(1) * stepPx).coerceAtLeast(1f)
 
-    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current
-    val driftProgress = if (isTabActive) {
+    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current &&
+        LocalLiquidGlassConfig.current.allowContinuousMarqueeAnimations
+    val staticZeroState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val driftProgressState: androidx.compose.runtime.State<Float> = if (isTabActive) {
         val infiniteTransition = rememberInfiniteTransition(label = "todayPosterRiver")
         infiniteTransition.animateFloat(
             initialValue = 0f,
@@ -3417,9 +3548,9 @@ private fun TodayStreamingPosterRiverCard(
                 repeatMode = RepeatMode.Restart
             ),
             label = "todayPosterRiverDrift"
-        ).value
+        )
     } else {
-        0f
+        staticZeroState
     }
     val categoryText = localizedTodayAppSubtitle(card.app)
 
@@ -3455,7 +3586,7 @@ private fun TodayStreamingPosterRiverCard(
                         horizontalArrangement = Arrangement.spacedBy(spacing),
                         modifier = Modifier
                             .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                            .graphicsLayer { translationX = -(driftProgress * row1LoopPx) }
+                            .graphicsLayer { translationX = -(driftProgressState.value * row1LoopPx) }
                     ) {
                         repeat(2) {
                             row1Posters.forEach { url ->
@@ -3469,6 +3600,9 @@ private fun TodayStreamingPosterRiverCard(
                                         url = url,
                                         contentDescription = card.title,
                                         contentScale = ContentScale.Crop,
+                                        targetWidth = posterW,
+                                        targetHeight = posterH,
+                                        opaque = true,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -3479,7 +3613,7 @@ private fun TodayStreamingPosterRiverCard(
                         horizontalArrangement = Arrangement.spacedBy(spacing),
                         modifier = Modifier
                             .wrapContentWidth(align = Alignment.Start, unbounded = true)
-                            .graphicsLayer { translationX = -row2LoopPx + (driftProgress * row2LoopPx) }
+                            .graphicsLayer { translationX = -row2LoopPx + (driftProgressState.value * row2LoopPx) }
                     ) {
                         repeat(2) {
                             row2Posters.forEach { url ->
@@ -3493,6 +3627,9 @@ private fun TodayStreamingPosterRiverCard(
                                         url = url,
                                         contentDescription = card.title,
                                         contentScale = ContentScale.Crop,
+                                        targetWidth = posterW,
+                                        targetHeight = posterH,
+                                        opaque = true,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }
@@ -3657,16 +3794,29 @@ private fun TodayChartAppsModal(
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.width(24.dp)
                         )
+                        val chartIconShape = RoundedCornerShape(12.dp)
                         Box(
                             modifier = Modifier
                                 .size(50.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(chartIconShape)
                                 .background(if (colors.isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
-                                .border(0.5.dp, borderColor, RoundedCornerShape(12.dp))
+                                .then(
+                                    if (iconUrl.isNotBlank()) {
+                                        Modifier.iosLiquidGlassIconRim(
+                                            shape = chartIconShape,
+                                            isDarkTheme = colors.isDark,
+                                            strokeWidth = 0.85.dp
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         ) {
                             CrossfadeAsyncImage(
                                 url = iconUrl,
                                 contentDescription = displayName,
+                                targetWidth = 50.dp,
+                                targetHeight = 50.dp,
                                 modifier = Modifier.fillMaxSize(),
                                 contentScale = ContentScale.Crop
                             )

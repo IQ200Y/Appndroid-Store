@@ -366,6 +366,11 @@ class SearchRepository(
         return out
     }
 
+    data class PagedSearchResults(
+        val items: List<SearchResultItem>,
+        val nextPageToken: String?
+    )
+
     /**
      * Fast Phase 1 search: executes a single [searchDirect] query and maps cards immediately
      * using already-cached metadata and zero-I/O URL/memory orientation checks.
@@ -377,7 +382,61 @@ class SearchRepository(
         val baseApps = searchDirect(trimmed, limit)
         if (baseApps.isEmpty()) return emptyList()
 
-        return withContext(Dispatchers.Default) {
+        return mapAppsToSearchResultItems(baseApps)
+    }
+
+    /**
+     * Paginated Google Play search using [AppRepository.searchLive] (`nextPageToken`),
+     * falling back to [AppRepository.search] on page 0 if live search returns empty.
+     */
+    suspend fun searchPrimaryPaged(
+        query: String,
+        pageToken: String? = null,
+        limit: Int = 30
+    ): PagedSearchResults {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty() || limit <= 0) return PagedSearchResults(emptyList(), null)
+
+        val livePage = runCatching { repository.searchLive(trimmed, pageToken) }
+            .getOrElse {
+                if (it is CancellationException) throw it
+                null
+            }
+
+        val rawApps: List<AppInfo>
+        val nextToken: String?
+        if (livePage != null && livePage.apps.isNotEmpty()) {
+            rawApps = livePage.apps
+            nextToken = livePage.nextPageToken?.takeIf { it.isNotBlank() }
+        } else if (pageToken == null) {
+            rawApps = runCatching { repository.search(trimmed) }
+                .getOrElse {
+                    if (it is CancellationException) throw it
+                    emptyList()
+                }
+            nextToken = null
+        } else {
+            return PagedSearchResults(emptyList(), null)
+        }
+
+        val cleanedSeq = rawApps.asSequence()
+            .filter { it.packageName.isNotBlank() }
+            .distinctBy { it.packageName }
+        val cleaned = if (nextToken != null) {
+            cleanedSeq.toList()
+        } else {
+            cleanedSeq.take(limit).toList()
+        }
+        if (cleaned.isEmpty()) return PagedSearchResults(emptyList(), nextToken)
+
+        return PagedSearchResults(
+            items = mapAppsToSearchResultItems(cleaned),
+            nextPageToken = nextToken
+        )
+    }
+
+    private suspend fun mapAppsToSearchResultItems(baseApps: List<AppInfo>): List<SearchResultItem> =
+        withContext(Dispatchers.Default) {
             baseApps.map { base ->
                 val cachedRich = hydratedAppCache[base.packageName]?.takeIf { isFresh(it.cachedAtMs) }?.app
                     ?: repository.peekCachedApp(base.packageName)
@@ -402,7 +461,6 @@ class SearchRepository(
                 buildSearchResultItem(app = merged, isLandscape = isLand)
             }
         }
-    }
 
     /**
      * Async Phase 2 enrichment: hydrates and probes screenshot orientation for the top visible
@@ -423,7 +481,12 @@ class SearchRepository(
             val chunkEnd = minOf(chunkStart + 4, topCount)
             val indices = (chunkStart until chunkEnd).toList()
 
-            val needMetaPkgs = indices
+            val playIndices = indices.filter {
+                working[it].app.source.equals("play", ignoreCase = true)
+            }
+            if (playIndices.isEmpty()) continue
+
+            val needMetaPkgs = playIndices
                 .map { working[it].app }
                 .filter { !isRichApp(it) || it.screenshots.size < 2 }
                 .map { it.packageName }
@@ -441,8 +504,8 @@ class SearchRepository(
                 emptyMap()
             }
 
-            val mergedChunkApps = ArrayList<Pair<Int, AppInfo>>(indices.size)
-            for (idx in indices) {
+            val mergedChunkApps = ArrayList<Pair<Int, AppInfo>>(playIndices.size)
+            for (idx in playIndices) {
                 val currentApp = working[idx].app
                 val rich = hydratedMap[currentApp.packageName]
                 val merged = if (rich != null) mergeSearchApp(currentApp, rich) else currentApp
@@ -676,6 +739,11 @@ class SearchRepository(
         chartRank = if (rich.chartRank > 0) rich.chartRank else base.chartRank,
         apkUrl = rich.apkUrl ?: base.apkUrl,
         sizeBytes = if (rich.sizeBytes > 0L) rich.sizeBytes else base.sizeBytes,
+        updatedAt = if (rich.updatedAt > 0L) rich.updatedAt else base.updatedAt,
+        downloadCount = if (rich.downloadCount > 0L) rich.downloadCount else base.downloadCount,
+        ageRating = rich.ageRating.ifBlank { base.ageRating },
+        containsAds = rich.containsAds ?: base.containsAds,
+        offersIap = rich.offersIap ?: base.offersIap,
         versionCode = if (rich.versionCode > 0L) rich.versionCode else base.versionCode,
         versionName = rich.versionName.ifBlank { base.versionName },
         rawPriceMicros = if (rich.rawPriceMicros > 0L || rich.rawCurrencyCode != null) rich.rawPriceMicros
@@ -685,6 +753,42 @@ class SearchRepository(
         rawOriginalPriceMicros = rich.rawOriginalPriceMicros
             ?: if (rich.formattedPrice == base.formattedPrice) base.rawOriginalPriceMicros else null
     )
+
+    /**
+     * Batch-hydrates up to 30 Play search items that are missing real `sizeBytes`,
+     * `downloadCount`, `containsAds`, or `offersIap` so advanced filters and sorting
+     * evaluate authentic Play metadata without blocking UI.
+     */
+    suspend fun hydrateItemsForFiltering(
+        items: List<SearchResultItem>
+    ): Map<String, SearchResultItem> = withContext(Dispatchers.IO) {
+        val candidates = items.asSequence()
+            .filter { item ->
+                item.app.source.equals("play", ignoreCase = true) &&
+                    item.app.packageName.isNotBlank() &&
+                    (
+                        item.app.sizeBytes <= 0L ||
+                            item.app.downloadCount <= 0L ||
+                            item.app.containsAds == null ||
+                            item.app.offersIap == null
+                        )
+            }
+            .distinctBy { it.app.packageName }
+            .take(30)
+            .toList()
+        if (candidates.isEmpty()) return@withContext emptyMap()
+
+        val hydrated = fetchBatchHydrated(candidates.map { it.app.packageName })
+        if (hydrated.isEmpty()) return@withContext emptyMap()
+
+        val out = LinkedHashMap<String, SearchResultItem>(candidates.size)
+        for (item in candidates) {
+            val rich = hydrated[item.app.packageName] ?: continue
+            val merged = mergeSearchApp(item.app, rich)
+            out[item.app.packageName] = item.copy(app = merged)
+        }
+        out
+    }
 
     internal suspend fun detectScreenshotIsLandscape(url: String): Boolean {
         val trimmed = url.trim()
@@ -1304,7 +1408,40 @@ class SearchRepository(
                 if (!app.isInstalled) return app
                 return app.copy(isInstalled = false, installState = InstallState.GET)
             }
-            val hasUpdate = app.apkUrl != null && app.versionCode > installedCode
+            val isSuppressed = app.packageName in com.ios27.appstore.data.settings.IgnoredUpdatesManager.ignoredPackages.value ||
+                app.packageName in com.ios27.appstore.installer.root.InstallSourceTracker.archivedDelistedPackages.value ||
+                app.metadataSource.equals("archive-delisted", ignoreCase = true)
+            val isKnownUpdate = app.packageName in UpdatesRepository.availableUpdatePackages.value
+            val installedVersionName = InstalledAppsRepository.installedApps.value
+                .firstOrNull { it.packageName == app.packageName }
+                ?.versionName
+            val isPlaySource = app.source.equals("play", ignoreCase = true)
+            val isSignedInPlay = UpdatesRepository.isSignedInPlaySource(app.source)
+            val hasUpdate = when {
+                isSuppressed -> false
+                isKnownUpdate -> true
+                isPlaySource -> (isSignedInPlay ||
+                    (app.versionName.isNotBlank() && !installedVersionName.isNullOrBlank())) &&
+                    UpdatesRepository.isEligibleVersionUpdate(
+                        installedVersionCode = installedCode,
+                        installedVersionName = installedVersionName,
+                        remoteVersionCode = app.versionCode,
+                        remoteVersionName = app.versionName,
+                        allowLowerSemVerOnHigherVersionCode = true,
+                        allowSameVersionNameOnHigherVersionCode = isSignedInPlay,
+                        packageName = app.packageName
+                    )
+                app.apkUrl != null -> UpdatesRepository.isEligibleVersionUpdate(
+                    installedVersionCode = installedCode,
+                    installedVersionName = installedVersionName,
+                    remoteVersionCode = app.versionCode,
+                    remoteVersionName = app.versionName,
+                    allowLowerSemVerOnHigherVersionCode = false,
+                    allowSameVersionNameOnHigherVersionCode = false,
+                    packageName = app.packageName
+                )
+                else -> false
+            }
             return app.copy(
                 isInstalled = true,
                 installState = if (hasUpdate) InstallState.UPDATE else InstallState.OPEN
@@ -1328,6 +1465,7 @@ class SearchRepository(
             if (app.versionName.isNotBlank()) addProperty("versionName", app.versionName)
             if (app.versionCode > 0L) addProperty("versionCode", app.versionCode)
             if (app.sizeBytes > 0L) addProperty("sizeBytes", app.sizeBytes)
+            if (app.updatedAt > 0L) addProperty("updatedAt", app.updatedAt)
             addProperty("rating", app.rating)
             addProperty("ratingCount", app.ratingCount)
             addProperty("category", app.category)
@@ -1381,6 +1519,7 @@ class SearchRepository(
                 versionName = str("versionName").orEmpty(),
                 versionCode = longOrNull("versionCode") ?: 0L,
                 sizeBytes = longOrNull("sizeBytes") ?: 0L,
+                updatedAt = longOrNull("updatedAt") ?: 0L,
                 rating = floatOrNull("rating") ?: 0f,
                 ratingCount = longOrNull("ratingCount") ?: 0L,
                 category = str("category").orEmpty(),

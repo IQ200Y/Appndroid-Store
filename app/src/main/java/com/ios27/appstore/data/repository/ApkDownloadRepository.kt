@@ -11,6 +11,7 @@ import com.ios27.appstore.data.remote.NetworkModule
 import com.ios27.appstore.data.remote.play.FileData
 import com.ios27.appstore.data.remote.play.PaidAppNotOwnedException
 import com.ios27.appstore.data.remote.play.PlayDownloader
+import com.ios27.appstore.data.repos.DeepArchiveWebEngine
 import com.ios27.appstore.data.settings.DownloadSourceId
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.integrity.ThreatSignatures
@@ -162,19 +163,27 @@ class ApkDownloadRepository private constructor() {
             )
         }
 
-        // Source-locked Archived / Delisted Apps direct mirror resolution (Uptodown / clean Aptoide).
+        if (forcedSource != null) {
+            logD(TAG, "resolve() strict forcedSource=$forcedSource pkg=$pkg")
+            return@withContext resolveStrictMirror(app, forcedSource, failures, config)
+        }
+
+        // Archived / Delisted Apps direct mirror resolution (Auto mode: Aptoide / APKPure / Uptodown).
         if (com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(app.source)) {
             val cachedMeta = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(pkg)
-            val enrichedApp = if (app.apkUrl.isNullOrBlank()) {
+            val isValidCandidate: (String?) -> Boolean = { raw ->
+                com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isValidArchiveDownloadUrl(raw)
+            }
+            val enrichedApp = if (!isValidCandidate(app.apkUrl)) {
                 runCatching {
                     com.ios27.appstore.data.remote.archive.ArchiveAppsClient.fetchFullArchiveDetails(app)
                 }.getOrNull()
             } else {
                 null
             }
-            val candidateUrl = app.apkUrl?.takeIf { it.isNotBlank() }
-                ?: enrichedApp?.apkUrl?.takeIf { it.isNotBlank() }
-                ?: cachedMeta?.fallbackApkUrl?.takeIf { it.isNotBlank() }
+            val candidateUrl = app.apkUrl?.takeIf(isValidCandidate)
+                ?: enrichedApp?.apkUrl?.takeIf(isValidCandidate)
+                ?: cachedMeta?.fallbackApkUrl?.takeIf(isValidCandidate)
             if (!candidateUrl.isNullOrBlank()) {
                 val directUrl = normalizeUrl(candidateUrl)
                 return@withContext ResolvedDownload.DirectApk(
@@ -185,17 +194,13 @@ class ApkDownloadRepository private constructor() {
                     displayName = app.name.ifBlank { cachedMeta?.mirrorName ?: "Archive" }
                 )
             }
-            // Fallback to existing Uptodown / Aptoide resolvers when direct URL wasn't cached.
-            resolveUptodown(app, failures, config)?.let { return@withContext it }
+            // Prefer fast direct-API mirrors (Aptoide, APKPure) before Uptodown Turnstile fallback.
             resolveAptoide(pkg, failures, config)?.let { return@withContext it }
+            resolveApkPure(pkg, failures, config)?.let { return@withContext it }
+            resolveUptodown(app, failures, config)?.let { return@withContext it }
             return@withContext ResolvedDownload.Unavailable(
                 "Download failed: archive mirror returned no APK"
             )
-        }
-
-        if (forcedSource != null) {
-            logD(TAG, "resolve() strict forcedSource=$forcedSource pkg=$pkg")
-            return@withContext resolveStrictMirror(app, forcedSource, failures, config)
         }
 
         val activeDebugTier = config.debugForceTierProvider()
@@ -430,14 +435,14 @@ class ApkDownloadRepository private constructor() {
      * 302 to the signed winudf.com object. A returned XAPK is unpacked by
      * [com.ios27.appstore.installer.root.RootPackageInstaller.collectApkFiles].
      */
-    private fun resolveApkPure(
+    private suspend fun resolveApkPure(
         packageName: String,
         failures: MutableList<TierFailure>,
         config: ResolverConfig
     ): ResolvedDownload.DirectApk? {
         if (packageName.isBlank()) return null
         val activeDebugTier = config.debugForceTierProvider()
-        val is64BitOnly = Build.SUPPORTED_32_BIT_ABIS.isEmpty()
+        val is64BitOnly = Build.SUPPORTED_32_BIT_ABIS?.isEmpty() == true
         val kinds = when {
             activeDebugTier == "apkpure_xapk" -> listOf("XAPK")
             is64BitOnly -> listOf("XAPK", "APK")
@@ -500,6 +505,46 @@ class ApkDownloadRepository private constructor() {
             } catch (t: Throwable) {
                 logE(TAG, "APKPure FAIL $kind url=$url ${t.message}", t)
                 failures += TierFailure("APKPure", t.message ?: t::class.java.simpleName)
+            }
+        }
+
+        // Fallback: reuse AppVersionHistoryRepository's APKPure API resolution when the
+        // d.apkpure.net/b/{APK|XAPK}/<pkg>?version=latest shortcut fails (e.g. Canva).
+        val ctx = appContext
+        if (ctx != null && baseUrl == "https://d.apkpure.net") {
+            val fallback = try {
+                com.ios27.appstore.data.repos.AppVersionHistoryRepository
+                    .resolveLatestApkPureMirrorFallback(ctx, packageName)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logE(TAG, "APKPure fallback FAIL pkg=$packageName ${t.message}", t)
+                failures += TierFailure("APKPure", t.message ?: t::class.java.simpleName)
+                null
+            }
+            if (fallback != null) {
+                val (rawUrl, fallbackBundle) = fallback
+                val normalized = normalizeUrl(rawUrl)
+                if (ThreatSignatures.cheatTagMatch(normalized) == null) {
+                    val probe = if (config.verifyArchiveBytes) {
+                        probeArchiveDownload(normalized, config.httpClient, referer = "https://apkpure.com/")
+                    } else {
+                        null
+                    }
+                    if (probe == null || probe.valid) {
+                        val isBundle = fallbackBundle || probe?.isBundle == true
+                        val suffix = if (isBundle) ".xapk" else ".apk"
+                        logD(TAG, "APKPure fallback OK pkg=$packageName bundle=$isBundle url=${normalized.take(90)}")
+                        return ResolvedDownload.DirectApk(
+                            url = normalized,
+                            fileName = "$packageName$suffix",
+                            sourcePlatform = "APKPure",
+                            displayName = packageName
+                        )
+                    } else {
+                        failures += TierFailure("APKPure", "fallback archive probe failed")
+                    }
+                }
             }
         }
         return null
@@ -716,67 +761,119 @@ class ApkDownloadRepository private constructor() {
     /**
      * Resolves clean official APK/XAPK releases from Uptodown without accepting modified builds.
      */
-    private fun resolveUptodown(
+    private suspend fun resolveUptodown(
         app: AppInfo,
         failures: MutableList<TierFailure>,
         config: ResolverConfig
     ): ResolvedDownload.DirectApk? {
         val pkg = app.packageName.trim()
         if (pkg.isBlank()) return null
-        val encoded = URLEncoder.encode(pkg, "UTF-8")
-        val searchUrl = if (config.uptodownSearchBaseUrl.contains("?")) {
-            "${config.uptodownSearchBaseUrl}$encoded"
-        } else {
-            "${config.uptodownSearchBaseUrl.trimEnd('/')}/$encoded"
-        }
+        val cachedDetailUrl = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(pkg)
+            ?.detailPageUrl
+            ?.takeIf { it.contains("uptodown.com/android", ignoreCase = true) }
+            ?.trimEnd('/')
         try {
-            val searchHtml = fetchHtmlPage(searchUrl, config.httpClient, referer = "https://en.uptodown.com/")
-                ?: run {
-                    failures += TierFailure("Uptodown", "search unavailable")
+            val verifiedSlug = if (cachedDetailUrl == null) {
+                DeepArchiveWebEngine.resolveVerifiedUptodownSlug(config.httpClient, pkg, app.name)
+            } else {
+                null
+            }
+            val verifiedPageUrl = cachedDetailUrl ?: verifiedSlug?.let { "https://$it.en.uptodown.com/android" }
+            val appPageUrl = verifiedPageUrl ?: run {
+                val encoded = URLEncoder.encode(pkg, "UTF-8")
+                val searchUrl = if (config.uptodownSearchBaseUrl.contains("?")) {
+                    "${config.uptodownSearchBaseUrl}$encoded"
+                } else {
+                    "${config.uptodownSearchBaseUrl.trimEnd('/')}/$encoded"
+                }
+                val searchHtml = fetchHtmlPage(searchUrl, config.httpClient, referer = "https://en.uptodown.com/")
+                    ?: run {
+                        failures += TierFailure("Uptodown", "search unavailable")
+                        return null
+                    }
+                if (searchHtml.contains("data-list-name=\"empty-search\"", ignoreCase = true)) {
+                    failures += TierFailure("Uptodown", "not found")
                     return null
                 }
-            if (searchHtml.contains("data-list-name=\"empty-search\"", ignoreCase = true)) {
-                failures += TierFailure("Uptodown", "not found")
-                return null
+                val markerIdx = searchHtml.indexOf("data-origin=\"search\"", ignoreCase = true)
+                val searchSection = if (markerIdx >= 0) searchHtml.substring(markerIdx) else searchHtml
+                val excludedSlugs = setOf("uptodown-android", "uptodown-app-store", "www", "en", "dw", "img", "static")
+                val appPageRegex = Regex("""https://([a-z0-9-]+)\.en\.uptodown\.com/android(?=['"/?#;\s])""", RegexOption.IGNORE_CASE)
+                appPageRegex.findAll(searchSection)
+                    .firstOrNull { m ->
+                        val slug = m.groupValues[1].lowercase(Locale.ROOT)
+                        slug.length >= 2 && slug !in excludedSlugs
+                    }
+                    ?.value ?: run {
+                        failures += TierFailure("Uptodown", "not found")
+                        return null
+                    }
             }
-            val appPageRegex = Regex("""https://[a-z0-9-]+\.en\.uptodown\.com/android""", RegexOption.IGNORE_CASE)
-            val appPageUrl = appPageRegex.find(searchHtml)?.value ?: run {
-                failures += TierFailure("Uptodown", "not found")
-                return null
-            }
+            val downloadPageUrl = "$appPageUrl/download"
             val downloadPageHtml = fetchHtmlPage(
-                "$appPageUrl/download",
+                downloadPageUrl,
                 config.httpClient,
                 referer = appPageUrl
-            ) ?: run {
-                failures += TierFailure("Uptodown", "download page failed")
-                return null
-            }
-            if (!isHtmlCleanForPackage(downloadPageHtml, pkg, app.name)) {
-                failures += TierFailure("Uptodown", "listing mismatch")
-                return null
-            }
-            val directCdnRegex = Regex("""https://dw\.uptodown\.com/dwn/[^\s"'<>]+""", RegexOption.IGNORE_CASE)
-            val directUrl = directCdnRegex.find(downloadPageHtml)?.value?.let(::normalizeUrl)
-                ?: run {
-                    val dataUrlKeyRegex = Regex("""data-url=["'](https://dw\.uptodown\.com/[^"']+)["']""")
-                    dataUrlKeyRegex.find(downloadPageHtml)?.groupValues?.getOrNull(1)?.let(::normalizeUrl)
-                }
-                ?: run {
-                    failures += TierFailure("Uptodown", "no direct CDN link")
+            )
+            if (downloadPageHtml != null) {
+                if (ThreatSignatures.cheatTagMatch(downloadPageHtml.take(6_000)) != null) {
+                    failures += TierFailure("Uptodown", "rejected unsafe variant")
                     return null
                 }
+                if (verifiedPageUrl == null && !isHtmlCleanForPackage(downloadPageHtml, pkg, app.name)) {
+                    failures += TierFailure("Uptodown", "listing mismatch")
+                    return null
+                }
+            }
+            val directCdnRegex = Regex("""https://dw\.uptodown\.(?:com|net)/dwn/[^\s"'<>]+""", RegexOption.IGNORE_CASE)
+            val directUrl = downloadPageHtml?.let { html ->
+                val btnTag = Regex(
+                    """<[^>]*id=["']detail-download-button["'][^>]*>""",
+                    setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+                ).find(html)?.value.orEmpty()
+                directCdnRegex.find(btnTag)?.value?.let(::normalizeUrl)
+                    ?: Regex("""data-url=["'](https://dw\.uptodown\.(?:com|net)/[^"']+)["']""", RegexOption.IGNORE_CASE)
+                        .find(btnTag)?.groupValues?.getOrNull(1)?.let(::normalizeUrl)
+            }?.takeUnless { u ->
+                u.contains("uptodown-android", true) || u.contains("com.uptodown", true)
+            } ?: appContext?.let { ctx ->
+                DeepArchiveWebEngine.resolveUptodownDownloadPage(
+                    context = ctx,
+                    downloadPageUrl = downloadPageUrl,
+                    client = null
+                )?.let(::normalizeUrl)
+            } ?: run {
+                failures += TierFailure("Uptodown", "no direct CDN link")
+                return null
+            }
             if (ThreatSignatures.cheatTagMatch(directUrl) != null) {
                 failures += TierFailure("Uptodown", "rejected unsafe variant")
                 return null
             }
-            if (config.verifyArchiveBytes &&
-                !verifyArchiveMagicBytes(directUrl, config.httpClient, referer = "$appPageUrl/download")
-            ) {
-                failures += TierFailure("Uptodown", "invalid archive header")
-                return null
+            val pageIndicatesXapk = downloadPageHtml != null && Regex(
+                """<[^>]*class=["'][^"']*\btype\b[^"']*["'][^>]*>\s*xapk\s*<""",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(downloadPageHtml)
+            var isBundle = directUrl.contains("xapk", true) || pageIndicatesXapk
+            if (config.verifyArchiveBytes) {
+                val probe = probeArchiveDownload(
+                    url = directUrl,
+                    client = config.httpClient,
+                    referer = downloadPageUrl
+                )
+                if (!probe.valid) {
+                    failures += TierFailure("Uptodown", "invalid archive header")
+                    return null
+                }
+                if (probe.isUptodownStoreWrapper && !pkg.equals("com.uptodown", ignoreCase = true)) {
+                    failures += TierFailure("Uptodown", "returned Uptodown store wrapper instead of app")
+                    return null
+                }
+                if (probe.isBundle) {
+                    isBundle = true
+                }
             }
-            val suffix = if (directUrl.contains("xapk", true)) ".xapk" else ".apk"
+            val suffix = if (isBundle) ".xapk" else ".apk"
             return ResolvedDownload.DirectApk(
                 url = directUrl,
                 fileName = "$pkg$suffix",
@@ -793,15 +890,67 @@ class ApkDownloadRepository private constructor() {
     }
 
     /**
-     * Resolves clean official ABI-compatible APK/XAPK links from APKCombo's official downloader.
+     * Resolves clean official ABI-compatible APK/XAPK links from APKCombo via its JSON AJAX
+     * downloader API (with automatic offscreen Turnstile WebView fallback when required).
      */
-    private fun resolveApkCombo(
+    private suspend fun resolveApkCombo(
         app: AppInfo,
         failures: MutableList<TierFailure>,
         config: ResolverConfig
     ): ResolvedDownload.DirectApk? {
         val pkg = app.packageName.trim()
         if (pkg.isBlank()) return null
+
+        // Production runtime path: use APKCombo's live /wp-json/apkcombo/v1/ajax + WebView Turnstile engine.
+        if (config.apkComboBaseUrl == APKCOMBO_DOWNLOADER_BASE) {
+            try {
+                val resolved = DeepArchiveWebEngine.resolveApkComboDownload(
+                    context = appContext,
+                    packageName = pkg,
+                    client = config.httpClient
+                ) ?: run {
+                    failures += TierFailure("APKCombo", "not found")
+                    return null
+                }
+                val directUrl = normalizeUrl(resolved.url)
+                if (ThreatSignatures.cheatTagMatch(directUrl) != null) {
+                    failures += TierFailure("APKCombo", "rejected unsafe variant")
+                    return null
+                }
+                var isBundle = resolved.isBundle ||
+                    directUrl.contains(".xapk", true) ||
+                    directUrl.contains(".apks", true)
+                if (config.verifyArchiveBytes) {
+                    val probe = probeArchiveDownload(
+                        url = directUrl,
+                        client = config.httpClient,
+                        referer = "https://apkcombo.com/apk-downloader/"
+                    )
+                    if (!probe.valid) {
+                        failures += TierFailure("APKCombo", "invalid archive header")
+                        return null
+                    }
+                    if (probe.isBundle) {
+                        isBundle = true
+                    }
+                }
+                val suffix = if (isBundle) ".xapk" else ".apk"
+                return ResolvedDownload.DirectApk(
+                    url = directUrl,
+                    fileName = "$pkg$suffix",
+                    sourcePlatform = "APKCombo",
+                    displayName = app.name
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                logE(TAG, "APKCombo FAIL pkg=$pkg ${t.message}", t)
+                failures += TierFailure("APKCombo", t.message?.take(48) ?: t::class.java.simpleName)
+                return null
+            }
+        }
+
+        // Custom base-URL fallback preserved for local MockWebServer unit tests.
         val encoded = URLEncoder.encode(pkg, "UTF-8")
         val primaryAbi = Build.SUPPORTED_ABIS?.firstOrNull().orEmpty()
         val url = "${config.apkComboBaseUrl}$encoded" +
@@ -877,8 +1026,8 @@ class ApkDownloadRepository private constructor() {
                     failures += TierFailure("APKMirror", "unavailable")
                     return null
                 }
-            val releaseRegex = Regex("""href=["'](/apk/[^"']+-android-apk-download/)["']""", RegexOption.IGNORE_CASE)
-            val releasePath = releaseRegex.find(searchHtml)?.groupValues?.getOrNull(1)
+            val releasePath = com.ios27.appstore.data.settings.MirrorPingService
+                .extractApkMirrorSearchResultPath(searchHtml)
                 ?: run {
                     failures += TierFailure("APKMirror", "release not found")
                     return null
@@ -886,6 +1035,12 @@ class ApkDownloadRepository private constructor() {
             val releaseUrl = "https://www.apkmirror.com$releasePath"
             val releaseHtml = fetchHtmlPage(releaseUrl, config.httpClient, referer = searchUrl) ?: run {
                 failures += TierFailure("APKMirror", "release page unavailable")
+                return null
+            }
+            if (!releaseHtml.contains(pkg, ignoreCase = true) &&
+                !releaseHtml.contains("id=$pkg", ignoreCase = true)
+            ) {
+                failures += TierFailure("APKMirror", "package mismatch")
                 return null
             }
             val downloadBtnRegex = Regex("""href=["']([^"']+/download/[^"']*)["']""", RegexOption.IGNORE_CASE)
@@ -958,10 +1113,18 @@ class ApkDownloadRepository private constructor() {
     }
 
     private fun isHtmlCleanForPackage(html: String, pkg: String, appName: String): Boolean {
-        val head = html.take(4_000)
-        if (ThreatSignatures.cheatTagMatch(head) != null) return false
-        return head.contains(pkg, ignoreCase = true) ||
-            (appName.length >= 3 && head.contains(appName.take(12), ignoreCase = true))
+        val head = html.take(12_000)
+        if (ThreatSignatures.cheatTagMatch(head.take(4_000)) != null) return false
+        if (head.contains(pkg, ignoreCase = true)) return true
+        val baseTitle = appName
+            .substringBefore(":")
+            .substringBefore(" - ")
+            .substringBefore(" – ")
+            .substringBefore(" | ")
+            .substringBefore(" (")
+            .trim()
+        return (appName.length >= 3 && head.contains(appName.take(12), ignoreCase = true)) ||
+            (baseTitle.length >= 3 && head.contains(baseTitle, ignoreCase = true))
     }
 
     private fun JsonObject.optStringOrNull(key: String): String? {
@@ -1023,28 +1186,50 @@ class ApkDownloadRepository private constructor() {
         }
     }
 
-    /**
-     * Checks that a remote download URL returns a valid non-HTML 200/206 response whose
-     * first 4 bytes begin with the ZIP/APK signature `PK\x03\x04` (`0x50 0x4B 0x03 0x04`).
-     */
-    private fun verifyArchiveMagicBytes(
+    private data class ArchiveProbeResult(
+        val valid: Boolean,
+        val isBundle: Boolean = false,
+        val isUptodownStoreWrapper: Boolean = false
+    )
+
+    private fun probeArchiveDownload(
         url: String,
         client: OkHttpClient,
         referer: String? = null
-    ): Boolean {
+    ): ArchiveProbeResult {
         return runCatching {
+            val cachedHeaders = DeepArchiveWebEngine.getHeadersForUrl(url)
+            val effectiveUa = cachedHeaders?.get("User-Agent")?.takeIf { it.isNotBlank() } ?: CHROME_UA
+            val effectiveReferer = cachedHeaders?.get("Referer")?.takeIf { it.isNotBlank() } ?: referer
+            val effectiveCookie = cachedHeaders?.get("Cookie")?.takeIf { it.isNotBlank() }
             val reqBuilder = Request.Builder()
                 .url(url)
                 .get()
-                .header("User-Agent", CHROME_UA)
+                .header("User-Agent", effectiveUa)
                 .header("Range", "bytes=0-3")
-            if (!referer.isNullOrBlank()) {
-                reqBuilder.header("Referer", referer)
+            if (!effectiveReferer.isNullOrBlank()) {
+                reqBuilder.header("Referer", effectiveReferer)
+            }
+            if (!effectiveCookie.isNullOrBlank()) {
+                reqBuilder.header("Cookie", effectiveCookie)
             }
             client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code != 200 && resp.code != 206) return@use false
+                if (resp.code != 200 && resp.code != 206) return@use ArchiveProbeResult(false)
                 val contentType = resp.header("Content-Type").orEmpty()
-                if (contentType.contains("text/html", ignoreCase = true)) return@use false
+                if (contentType.contains("text/html", ignoreCase = true)) return@use ArchiveProbeResult(false)
+                val disposition = resp.header("Content-Disposition").orEmpty()
+                val finalUrl = resp.request.url.toString()
+                val decoded = runCatching {
+                    java.net.URLDecoder.decode(finalUrl, Charsets.UTF_8.name())
+                }.getOrDefault(finalUrl)
+                val isBundle = disposition.contains(".xapk", true) ||
+                    disposition.contains(".apks", true) ||
+                    decoded.contains(".xapk", true) ||
+                    decoded.contains(".apks", true) ||
+                    decoded.contains("/XAPK/", true)
+                val isStoreWrapper = disposition.contains("uptodown-android", true) ||
+                    disposition.contains("uptodown-app-store", true) ||
+                    decoded.contains("uptodown-android", true)
                 val stream = resp.body.byteStream()
                 val buf = ByteArray(4)
                 var totalRead = 0
@@ -1053,11 +1238,25 @@ class ApkDownloadRepository private constructor() {
                     if (read <= 0) break
                     totalRead += read
                 }
-                if (totalRead < 4) return@use false
-                hasZipApkMagic(buf)
+                if (totalRead < 4) return@use ArchiveProbeResult(false)
+                ArchiveProbeResult(
+                    valid = hasZipApkMagic(buf),
+                    isBundle = isBundle,
+                    isUptodownStoreWrapper = isStoreWrapper
+                )
             }
-        }.getOrDefault(false)
+        }.getOrDefault(ArchiveProbeResult(false))
     }
+
+    /**
+     * Checks that a remote download URL returns a valid non-HTML 200/206 response whose
+     * first 4 bytes begin with the ZIP/APK signature `PK\x03\x04` (`0x50 0x4B 0x03 0x04`).
+     */
+    private fun verifyArchiveMagicBytes(
+        url: String,
+        client: OkHttpClient,
+        referer: String? = null
+    ): Boolean = probeArchiveDownload(url, client, referer).valid
 
     /**
      * Normalise escaped JSON entities and whitespace. The scheme is preserved:

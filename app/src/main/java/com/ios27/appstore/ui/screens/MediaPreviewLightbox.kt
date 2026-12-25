@@ -93,6 +93,8 @@ import com.ios27.appstore.R
 import com.ios27.appstore.data.model.rawPlayImageUrl
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
+import com.ios27.appstore.ui.components.GlassSurfaceRole
+import com.ios27.appstore.ui.components.resolveRoleSurfaceTuning
 import com.ios27.appstore.ui.components.IosLiquidGlassVideoSeekBar
 import com.ios27.appstore.ui.components.LightboxTopControlsCluster
 import com.ios27.appstore.ui.components.PromoVideoPlaybackController
@@ -809,7 +811,15 @@ private fun LightboxGlassFramedCardBox(
     overlayContent: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
-    val buttonsStyle = LocalLiquidGlassConfig.current.buttonsAndPillsStyle
+    val glassConfig = LocalLiquidGlassConfig.current
+    val buttonsStyle = glassConfig.buttonsAndPillsStyle
+    val density = LocalDensity.current
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = buttonsStyle,
+        role = GlassSurfaceRole.BUTTON_OR_PILL,
+        isDark = true
+    )
     val bezelBackdropModifier = when (buttonsStyle) {
         GlassSurfaceStyle.SOLID -> Modifier
             .shadow(
@@ -827,25 +837,38 @@ private fun LightboxGlassFramedCardBox(
             backdrop = scrimBackdrop,
             shape = { LIGHTBOX_BEZEL_SHAPE },
             effects = {
-                vibrancy()
-                blur(10.dp.toPx())
+                if (synced == null || synced.vibrancy) {
+                    vibrancy()
+                }
+                val blurPx = if (synced != null) synced.blurRadiusDp.dp.toPx() else 10.dp.toPx()
+                if (blurPx > 0.5f) {
+                    blur(blurPx)
+                }
             },
             highlight = {
-                Highlight(
-                    width = 1.dp,
-                    alpha = 0.80f,
-                    style = HighlightStyle.Default
-                )
+                if (synced == null || synced.edgeHighlight) {
+                    Highlight(
+                        width = 1.dp,
+                        alpha = synced?.highlightAlpha ?: 0.80f,
+                        style = HighlightStyle.Default
+                    )
+                } else {
+                    null
+                }
             },
             shadow = {
-                Shadow(
-                    radius = 28.dp,
-                    offset = DpOffset(0.dp, 12.dp),
-                    color = Color.Black.copy(alpha = 0.48f)
-                )
+                if (synced == null || synced.dropShadow) {
+                    Shadow(
+                        radius = 28.dp,
+                        offset = DpOffset(0.dp, 12.dp),
+                        color = synced?.shadowColor ?: Color.Black.copy(alpha = 0.48f)
+                    )
+                } else {
+                    null
+                }
             },
             onDrawSurface = {
-                drawRect(Color.White.copy(alpha = 0.16f))
+                drawRect(synced?.surfaceColor ?: Color.White.copy(alpha = 0.16f))
             }
         )
 
@@ -853,14 +876,34 @@ private fun LightboxGlassFramedCardBox(
             backdrop = scrimBackdrop,
             shape = { LIGHTBOX_BEZEL_SHAPE },
             effects = {
-                vibrancy()
-                blur(4.dp.toPx())
-                lens(
-                    refractionHeight = 14.dp.toPx(),
-                    refractionAmount = 24.dp.toPx(),
-                    depthEffect = true,
-                    chromaticAberration = true
-                )
+                if (synced == null || synced.vibrancy) {
+                    vibrancy()
+                }
+                val blurPx = if (synced != null) synced.blurRadiusDp.dp.toPx() else 4.dp.toPx()
+                if (blurPx > 0.5f) {
+                    blur(blurPx)
+                }
+                if (synced != null) {
+                    val (lensH, lensA) = synced.clampLensForSize(
+                        minDimensionPx = size.minDimension,
+                        density = density.density
+                    )
+                    if (lensH >= 0.75f && lensA >= 0.75f) {
+                        lens(
+                            refractionHeight = lensH,
+                            refractionAmount = lensA,
+                            depthEffect = synced.depthEffect,
+                            chromaticAberration = synced.chromaticAberration
+                        )
+                    }
+                } else {
+                    lens(
+                        refractionHeight = 14.dp.toPx(),
+                        refractionAmount = 24.dp.toPx(),
+                        depthEffect = true,
+                        chromaticAberration = true
+                    )
+                }
             },
             highlight = {
                 Highlight(

@@ -110,6 +110,9 @@ private const val LIQUID_GLASS_SWITCH_BRUSH_AGSL = """
     uniform float4 glassVoidColor;
     uniform float lensProgress;
     uniform float isDark;
+    uniform float refractionScale;
+    uniform float caScale;
+    uniform float sheenScale;
 
     float sdCapsule(float2 p, float2 halfSize) {
         float r = min(halfSize.x, halfSize.y);
@@ -127,11 +130,16 @@ private const val LIQUID_GLASS_SWITCH_BRUSH_AGSL = """
         return len > 0.0001 ? (g / len) : float2(0.0, -1.0);
     }
 
-    float3 sampleTrackScene(float2 pos, float edgeSoftness) {
+    float4 sampleTrackScene(float2 pos, float edgeSoftness) {
         float s = max(edgeSoftness, 0.001);
         float dTrack = sdCapsule(pos - trackCenter, trackHalfSize);
+        if (glassVoidColor.a < 0.5) {
+            float inTrack = 1.0 - smoothstep(-s, s, dTrack);
+            return float4(trackColor.rgb * inTrack, inTrack);
+        }
         float outside = smoothstep(-s, s, dTrack);
-        return mix(trackColor.rgb, glassVoidColor.rgb, outside);
+        float3 rgb = mix(trackColor.rgb, glassVoidColor.rgb, outside);
+        return float4(rgb, 1.0);
     }
 
     half4 main(float2 fragCoord) {
@@ -169,37 +177,60 @@ private const val LIQUID_GLASS_SWITCH_BRUSH_AGSL = """
         float bodyPhase = clamp((t - 0.10) / 0.68, 0.0, 1.0);
         float bodyPush = sin(bodyPhase * 3.14159265) * 0.165;
 
-        float dispR = (bodyPush - rimCurve * 0.68) * R * lensProgress;
-        float dispG = (bodyPush - rimCurve * 0.55) * R * lensProgress;
-        float dispB = (bodyPush - rimCurve * 0.42) * R * lensProgress;
+        float dispG = (bodyPush - rimCurve * 0.55) * R * lensProgress * refractionScale;
+        float caSpread = 0.13 * rimCurve * R * lensProgress * refractionScale * caScale;
+        float dispR = dispG - caSpread;
+        float dispB = dispG + caSpread;
 
         // Slight optical softness on the curved wall & rim, razor sharp in the flat center
         float softness = R * mix(0.028, 0.085, 1.0 - smoothstep(0.0, 0.58, t));
 
-        float rCh = sampleTrackScene(fragCoord + n * dispR, softness).r;
-        float gCh = sampleTrackScene(fragCoord + n * dispG, softness).g;
-        float bCh = sampleTrackScene(fragCoord + n * dispB, softness).b;
-        float3 glassRgb = float3(rCh, gCh, bCh);
+        float4 sR = sampleTrackScene(fragCoord + n * dispR, softness);
+        float4 sG = sampleTrackScene(fragCoord + n * dispG, softness);
+        float4 sB = sampleTrackScene(fragCoord + n * dispB, softness);
+        float3 glassRgb = float3(sR.r, sG.g, sB.b);
+        float sceneAlpha = max(sR.a, max(sG.a, sB.a));
 
-        // Subtle natural prismatic boost only where real chromatic separation occurs at the grazing rim
+        float edgeSheen = (1.0 - smoothstep(0.0, 0.11, t)) * (0.06 + 0.10 * abs(n.y)) * lensProgress * sheenScale;
+        float3 sheenTint = isDark > 0.5 ? float3(0.75, 0.88, 1.0) : float3(1.0, 1.0, 1.0);
+        float whiteMix = 1.0 - smoothstep(0.04, 0.68, lensProgress);
+
+        if (glassVoidColor.a < 0.5) {
+            // Transparent-container crystal glass composite (MorphMenu popups)
+            float3 trackPremul = glassRgb;
+            if (sceneAlpha > 0.001) {
+                float3 unpremul = trackPremul / sceneAlpha;
+                float lumaT = dot(unpremul, float3(0.299, 0.587, 0.114));
+                float3 boostedT = clamp(mix(float3(lumaT), unpremul, 1.0 + 0.55 * rimCurve * lensProgress), 0.0, 1.0);
+                trackPremul = boostedT * sceneAlpha;
+            }
+            float crystalAlpha = (isDark > 0.5 ? 0.10 : 0.15) * lensProgress;
+            float3 crystalTint = isDark > 0.5 ? float3(0.86, 0.91, 1.0) : float3(1.0, 1.0, 1.0);
+            float3 bodyPremul = trackPremul + crystalTint * crystalAlpha * (1.0 - sceneAlpha);
+            float bodyAlpha = clamp(sceneAlpha + crystalAlpha * (1.0 - sceneAlpha), 0.0, 1.0);
+            float3 rimAdd = sheenTint * (edgeSheen * 1.45);
+            float rimAlpha = clamp(max(rimAdd.r, max(rimAdd.g, rimAdd.b)), 0.0, 1.0);
+            float3 glassPremul = clamp(bodyPremul + rimAdd, 0.0, 1.0);
+            float glassFillAlpha = clamp(max(bodyAlpha, rimAlpha), 0.0, 1.0);
+            float finalLensAlpha = mix(glassFillAlpha, 1.0, whiteMix);
+            float3 lensPremul = mix(glassPremul, float3(1.0, 1.0, 1.0), whiteMix);
+
+            float effectiveLensAlpha = lensAlpha * finalLensAlpha;
+            float outAlpha = effectiveLensAlpha + baseAlpha * (1.0 - effectiveLensAlpha);
+            float3 outPremul = lensPremul * lensAlpha + basePremul * (1.0 - effectiveLensAlpha);
+            return half4(outPremul, outAlpha);
+        }
+
+        // Opaque Settings card path (100% preserved)
         float luma = dot(glassRgb, float3(0.299, 0.587, 0.114));
         float3 boosted = mix(float3(luma), glassRgb, 1.0 + 0.55 * rimCurve * lensProgress);
         glassRgb = clamp(boosted, 0.0, 1.0);
-
-        // Very soft, whisper-thin glass meniscus edge sheen (strictly ascending smoothstep bounds)
-        float edgeSheen = (1.0 - smoothstep(0.0, 0.11, t)) * (0.06 + 0.10 * abs(n.y)) * lensProgress;
-        float3 sheenTint = isDark > 0.5 ? float3(0.75, 0.88, 1.0) : float3(1.0, 1.0, 1.0);
         glassRgb = clamp(glassRgb + sheenTint * edgeSheen, 0.0, 1.0);
 
-        // Subtle 3D glass contour on the side overlapping the track
         float meniscusDepth = (1.0 - smoothstep(0.0, 0.18, t)) * (1.0 - smoothstep(0.0, 0.05, t)) * 0.06 * lensProgress;
         glassRgb *= (1.0 - meniscusDepth);
 
-        // 3. Seamless crossfade from opaque white resting pill to crystal-clear glass
-        float whiteMix = 1.0 - smoothstep(0.04, 0.68, lensProgress);
         float3 lensRgb = mix(glassRgb, float3(1.0, 1.0, 1.0), whiteMix);
-
-        // 4. Premultiplied SrcOver composite of lens over track+shadow
         float outAlpha = lensAlpha + baseAlpha * (1.0 - lensAlpha);
         float3 outPremul = lensRgb * lensAlpha + basePremul * (1.0 - lensAlpha);
         return half4(outPremul, outAlpha);
@@ -274,16 +305,22 @@ private fun updateSwitchShaderUniforms(
     trackColor: Color,
     glassVoidColor: Color,
     lensProgress: Float,
-    isDark: Boolean
+    isDark: Boolean,
+    refractionScale: Float = 1f,
+    caScale: Float = 1f,
+    sheenScale: Float = 1f
 ) {
     shader.setFloatUniform("trackCenter", trackCenterX, trackCenterY)
     shader.setFloatUniform("trackHalfSize", trackHalfW.coerceAtLeast(1f), trackHalfH.coerceAtLeast(1f))
     shader.setFloatUniform("lensCenter", lensCenterX, lensCenterY)
     shader.setFloatUniform("lensHalfSize", lensHalfW.coerceAtLeast(1f), lensHalfH.coerceAtLeast(1f))
     shader.setFloatUniform("trackColor", trackColor.red, trackColor.green, trackColor.blue, 1f)
-    shader.setFloatUniform("glassVoidColor", glassVoidColor.red, glassVoidColor.green, glassVoidColor.blue, 1f)
+    shader.setFloatUniform("glassVoidColor", glassVoidColor.red, glassVoidColor.green, glassVoidColor.blue, glassVoidColor.alpha)
     shader.setFloatUniform("lensProgress", lensProgress.coerceIn(0f, 1f))
     shader.setFloatUniform("isDark", if (isDark) 1f else 0f)
+    shader.setFloatUniform("refractionScale", refractionScale)
+    shader.setFloatUniform("caScale", caScale)
+    shader.setFloatUniform("sheenScale", sheenScale)
 }
 
 /**
@@ -302,7 +339,8 @@ fun IosLiquidGlassSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     surfaceColor: Color? = null,
-    containerColor: Color? = null
+    containerColor: Color? = null,
+    transparentContainer: Boolean = LocalInsideMorphMenu.current
 ) {
     val glassConfig = LocalLiquidGlassConfig.current
     val isDark = LocalAppColors.current.isDark
@@ -340,8 +378,17 @@ fun IosLiquidGlassSwitch(
     val currentOnCheckedChange by rememberUpdatedState(onCheckedChange)
     val isDarkState = rememberUpdatedState(isDark)
     val enabledState = rememberUpdatedState(enabled)
-    val surfaceColorState = rememberUpdatedState(containerColor ?: surfaceColor)
+    val surfaceColorState = rememberUpdatedState(
+        containerColor ?: surfaceColor ?: if (transparentContainer) Color.Transparent else null
+    )
     val switchModeState = rememberUpdatedState(switchMode)
+    val synced = resolveRoleSurfaceTuning(
+        glassConfig = glassConfig,
+        sectionStyle = glassConfig.controlsStyle,
+        role = GlassSurfaceRole.CONTROL_SWITCH,
+        isDark = isDark
+    )
+    val syncedState = rememberUpdatedState(synced)
     val isRtlState = rememberUpdatedState(isRtl)
 
     val needsLiquidShader = switchMode == SwitchRenderMode.LIQUID_GLASS
@@ -606,6 +653,7 @@ fun IosLiquidGlassSwitch(
                 val lensW = lerpSwitchFloat(restWPx, liquidExpandedWPx, lp) * (1f + elasticStretch * 0.55f)
                 val lensH = lerpSwitchFloat(restHPx, liquidExpandedHPx, lp) * (1f - elasticStretch * 0.25f)
 
+                val activeSynced = syncedState.value
                 updateSwitchShaderUniforms(
                     shader = agslShader,
                     trackCenterX = trackCenterX,
@@ -619,7 +667,10 @@ fun IosLiquidGlassSwitch(
                     trackColor = trackColor,
                     glassVoidColor = backdropColor,
                     lensProgress = lp,
-                    isDark = dark
+                    isDark = dark,
+                    refractionScale = activeSynced?.agslRefractionScale ?: 1f,
+                    caScale = activeSynced?.agslCaScale ?: 1f,
+                    sheenScale = activeSynced?.agslSheenScale ?: 1f
                 )
                 drawRect(brush = agslBrush)
                 return@Canvas
@@ -844,12 +895,17 @@ private fun DrawScope.drawApi26LiquidGlassFallbackThumb(
     )
 
     // Glossy inner refraction bevel ring around clear center.
+    val bevelColor = if (backdropColor.alpha < 0.5f) {
+        Color.White.copy(alpha = 0.12f * lensProgress)
+    } else {
+        backdropColor.copy(alpha = (if (isDark) 0.72f else 0.28f) * lensProgress)
+    }
     drawRoundRect(
         brush = Brush.radialGradient(
             colorStops = arrayOf(
                 0.00f to Color.Transparent,
                 0.56f to Color.Transparent,
-                0.80f to backdropColor.copy(alpha = (if (isDark) 0.72f else 0.28f) * lensProgress),
+                0.80f to bevelColor,
                 0.95f to trackColor.copy(alpha = 0.52f * lensProgress),
                 1.00f to Color.White.copy(alpha = 0.42f * lensProgress)
             ),

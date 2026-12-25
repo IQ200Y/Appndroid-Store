@@ -58,9 +58,9 @@ object InstalledPackageMonitor {
             val pm = appContext.packageManager
             val packages = queryLaunchablePackages(pm)
             val versions = queryInstalledVersions(pm)
-            _launchablePackages.value = packages
             _installedVersions.value = versions
             loaded = true
+            _launchablePackages.value = packages
         }
     }
 
@@ -81,14 +81,34 @@ object InstalledPackageMonitor {
             pm.getLaunchIntentForPackage(packageName) != null
         }.getOrDefault(false)
         val versionCode = queryPackageVersionCode(pm, packageName)
-        _launchablePackages.update { current ->
-            if (launchable) current + packageName else current - packageName
-        }
+        applyPackageSnapshot(packageName = packageName, versionCode = versionCode, launchable = launchable)
+    }
+
+    /**
+     * Publishes a package's installed-version and launchable state in strict order:
+     * `_installedVersions` FIRST, `loaded = true` SECOND, `_launchablePackages` LAST,
+     * so observers reacting to `launchablePackages` always see updated `currentInstalledVersions()`.
+     */
+    internal fun applyPackageSnapshot(
+        packageName: String,
+        versionCode: Long?,
+        launchable: Boolean
+    ) {
+        if (packageName.isBlank()) return
         _installedVersions.update { current ->
             if (versionCode != null) current + (packageName to versionCode)
             else current - packageName
         }
         loaded = true
+        _launchablePackages.update { current ->
+            if (launchable) current + packageName else current - packageName
+        }
+    }
+
+    internal fun resetForTesting() {
+        loaded = false
+        _installedVersions.value = emptyMap()
+        _launchablePackages.value = emptySet()
     }
 
     private fun registerPackageReceiver(appContext: Context) {
@@ -102,6 +122,11 @@ object InstalledPackageMonitor {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val pkg = intent.data?.schemeSpecificPart?.takeIf { it.isNotBlank() } ?: return
+                if (intent.action == Intent.ACTION_PACKAGE_REMOVED &&
+                    !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+                ) {
+                    InstallManager.clearTransferStateOnUninstall(pkg)
+                }
                 refreshPackage(appContext, pkg)
             }
         }

@@ -1,14 +1,16 @@
 package com.ios27.appstore.ui.components
 
-import android.widget.Toast
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -26,17 +28,19 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -44,33 +48,44 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.core.graphics.drawable.toBitmap
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.ios27.appstore.R
 import com.ios27.appstore.data.repos.FdroidRepoEntity
 import com.ios27.appstore.data.repos.FdroidRepositoryManager
 import com.ios27.appstore.data.repos.GitHubApkAsset
 import com.ios27.appstore.data.repos.GitHubFetchError
 import com.ios27.appstore.data.repos.GitHubFetchResult
+import com.ios27.appstore.data.model.AppInfo
+import com.ios27.appstore.data.model.InstallState
 import com.ios27.appstore.data.repos.GitHubReleasesRepository
 import com.ios27.appstore.data.repos.TrackedGitHubApp
+import com.ios27.appstore.data.repository.InstalledAppItem
 import com.ios27.appstore.data.repository.InstalledAppsRepository
+import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.installer.root.InstallerEngine
 import com.ios27.appstore.ui.theme.LocalAppColors
+import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Reusable F-Droid Repositories and Tracked GitHub Releases sections rendered
@@ -86,15 +101,28 @@ internal fun RepositoriesSourcesSections() {
     val repos by reposFlow.collectAsState(initial = emptyList())
     val syncingIds by FdroidRepositoryManager.syncingRepoIds.collectAsState()
     val trackedGitHub by GitHubReleasesRepository.trackedApps.collectAsState()
+    val installedApps by InstalledAppsRepository.installedApps.collectAsState()
+    val availableUpdates by UpdatesRepository.availableUpdates.collectAsState()
+    val updatesByPkg = remember(availableUpdates) {
+        availableUpdates.associateBy { it.packageName }
+    }
     val hasPat by GitHubReleasesRepository.hasPersonalAccessToken.collectAsState()
     val settingsState by SettingsRepository.settings.collectAsState()
     val hasTrackedGitHubRepos = trackedGitHub.isNotEmpty()
+
+    LaunchedEffect(Unit) {
+        InstalledAppsRepository.ensureStarted(context)
+    }
 
     var showAddRepoDialog by remember { mutableStateOf(false) }
     var showAddGitHubDialog by remember { mutableStateOf(false) }
     var showPatDialog by remember { mutableStateOf(false) }
     var showPatInfoMorph by remember { mutableStateOf(false) }
     var assetPickerApp by remember { mutableStateOf<TrackedGitHubApp?>(null) }
+    var lastAssetPickerApp by remember { mutableStateOf<TrackedGitHubApp?>(null) }
+    if (assetPickerApp != null) {
+        lastAssetPickerApp = assetPickerApp
+    }
     var refreshingGitHubSlug by remember { mutableStateOf<String?>(null) }
     val patInfoAnchor = rememberIosMorphMenuAnchor()
 
@@ -157,8 +185,10 @@ internal fun RepositoriesSourcesSections() {
 
     Spacer(Modifier.height(18.dp))
 
-    // ---- Section 2: Tracked GitHub Releases ----
+    // ---- Section 2: Tracked GitHub Releases (Two-Card Hierarchy) ----
     IosSettingsSectionTitle(stringResource(R.string.repos_github_section))
+
+    // Card 1: Tracked repositories list + Add repository action
     IosSettingsCard {
         if (trackedGitHub.isEmpty()) {
             Text(
@@ -170,25 +200,52 @@ internal fun RepositoriesSourcesSections() {
             )
         } else {
             trackedGitHub.forEachIndexed { index, ghApp ->
+                val installedMatch = remember(ghApp, installedApps) {
+                    GitHubReleasesRepository.resolveInstalledPackageForTrackedRepo(context, ghApp, installedApps)
+                }
+                val resolvedPkg = installedMatch?.packageName?.takeIf { it.isNotBlank() }
+                    ?: ghApp.packageName.trim().ifBlank {
+                        "github.${ghApp.repoSlug.replace('/', '.').lowercase(Locale.ROOT)}"
+                    }
+                val normalizedGhApp = if (ghApp.packageName == resolvedPkg) {
+                    ghApp
+                } else {
+                    ghApp.copy(packageName = resolvedPkg)
+                }
+                val hasUpdate = updatesByPkg.containsKey(resolvedPkg)
+                val displayTitle = installedMatch?.appName?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: normalizedGhApp.displayName.trim().takeIf { it.isNotEmpty() }
+                    ?: normalizedGhApp.repoSlug.substringAfter('/')
+                val actionApp = remember(normalizedGhApp, installedMatch, hasUpdate, displayTitle) {
+                    val bestAsset = GitHubReleasesRepository.selectBestApkAsset(normalizedGhApp.assets)
+                    val base = bestAsset?.let {
+                        GitHubReleasesRepository.buildAppInfoForAsset(normalizedGhApp, it)
+                    } ?: AppInfo(
+                        packageName = resolvedPkg,
+                        name = displayTitle,
+                        source = "${GitHubReleasesRepository.SOURCE_PREFIX}${normalizedGhApp.repoSlug}",
+                        metadataSource = "GitHub Releases"
+                    )
+                    base.copy(
+                        packageName = resolvedPkg,
+                        name = displayTitle,
+                        isInstalled = installedMatch != null,
+                        installState = when {
+                            installedMatch != null && hasUpdate -> InstallState.UPDATE
+                            installedMatch != null -> InstallState.OPEN
+                            else -> InstallState.GET
+                        },
+                        isFree = true
+                    )
+                }
                 GitHubTrackedRow(
-                    app = ghApp,
+                    app = normalizedGhApp,
+                    actionApp = actionApp,
+                    installedMatch = installedMatch,
+                    hasUpdate = hasUpdate,
                     isRefreshing = refreshingGitHubSlug == ghApp.repoSlug,
                     mutedColor = mutedColor,
-                    onInstall = {
-                        if (ghApp.assets.size > 1) {
-                            assetPickerApp = ghApp
-                        } else {
-                            val best = GitHubReleasesRepository.selectBestApkAsset(ghApp.assets)
-                            if (best != null) {
-                                val info = GitHubReleasesRepository.buildAppInfoForAsset(ghApp, best)
-                                InstallerEngine.startDownload(info)
-                                LiquidGlassNotificationManager.show(
-                                    message = context.getString(R.string.repos_github_downloading_fmt, best.name),
-                                    type = LiquidGlassNotificationType.Info
-                                )
-                            }
-                        }
-                    },
+                    onChooseApk = { assetPickerApp = normalizedGhApp },
                     onRefresh = {
                         scope.launch {
                             refreshingGitHubSlug = ghApp.repoSlug
@@ -235,7 +292,12 @@ internal fun RepositoriesSourcesSections() {
                 fontWeight = FontWeight.Medium
             )
         }
-        IosSettingsDivider()
+    }
+
+    Spacer(Modifier.height(12.dp))
+
+    // Card 2: GitHub Configuration (PAT + Quick Button)
+    IosSettingsCard {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -243,13 +305,22 @@ internal fun RepositoriesSourcesSections() {
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Key,
-                contentDescription = null,
-                tint = mutedColor,
-                modifier = Modifier.size(18.dp)
-            )
-            Spacer(Modifier.width(10.dp))
+            val keyBadgeTint = if (hasPat) IosGreen else IosBlue
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(keyBadgeTint.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Key,
+                    contentDescription = null,
+                    tint = keyBadgeTint,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Spacer(Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = stringResource(R.string.repos_github_pat_title),
@@ -416,88 +487,84 @@ internal fun RepositoriesSourcesSections() {
         }
     }
 
-    if (showAddRepoDialog) {
-        AddCustomFdroidRepoDialog(
-            onDismiss = { showAddRepoDialog = false },
-            onAdd = { url, name, fp ->
-                scope.launch {
-                    val res = FdroidRepositoryManager.addCustomRepo(context, url, name, fp, enabled = true)
-                    if (res.isSuccess) {
-                        showAddRepoDialog = false
+    AddCustomFdroidRepoDialog(
+        expanded = showAddRepoDialog,
+        onDismiss = { showAddRepoDialog = false },
+        onAdd = { url, name, fp ->
+            scope.launch {
+                val res = FdroidRepositoryManager.addCustomRepo(context, url, name, fp, enabled = true)
+                if (res.isSuccess) {
+                    showAddRepoDialog = false
+                    LiquidGlassNotificationManager.show(
+                        message = context.getString(R.string.repos_custom_added),
+                        type = LiquidGlassNotificationType.Success
+                    )
+                } else {
+                    LiquidGlassNotificationManager.show(
+                        message = context.getString(R.string.repos_invalid_url),
+                        type = LiquidGlassNotificationType.Error
+                    )
+                }
+            }
+        }
+    )
+
+    AddGitHubRepoDialog(
+        expanded = showAddGitHubDialog,
+        onDismiss = { showAddGitHubDialog = false },
+        onAdd = { input, onDone ->
+            scope.launch {
+                val res = GitHubReleasesRepository.addAndRefreshRepo(context, input)
+                onDone()
+                when (res) {
+                    is GitHubFetchResult.Success -> {
+                        showAddGitHubDialog = false
                         LiquidGlassNotificationManager.show(
-                            message = context.getString(R.string.repos_custom_added),
+                            message = context.getString(R.string.repos_github_added_fmt, res.app.repoSlug),
                             type = LiquidGlassNotificationType.Success
                         )
-                    } else {
+                    }
+                    is GitHubFetchResult.Error -> {
                         LiquidGlassNotificationManager.show(
-                            message = context.getString(R.string.repos_invalid_url),
-                            type = LiquidGlassNotificationType.Error
+                            message = formatGitHubError(context, res.kind),
+                            type = LiquidGlassNotificationType.Error,
+                            durationMs = 3600L
                         )
                     }
                 }
             }
-        )
-    }
+        }
+    )
 
-    if (showAddGitHubDialog) {
-        AddGitHubRepoDialog(
-            onDismiss = { showAddGitHubDialog = false },
-            onAdd = { input, onDone ->
-                scope.launch {
-                    val res = GitHubReleasesRepository.addAndRefreshRepo(context, input)
-                    onDone()
-                    when (res) {
-                        is GitHubFetchResult.Success -> {
-                            showAddGitHubDialog = false
-                            LiquidGlassNotificationManager.show(
-                                message = context.getString(R.string.repos_github_added_fmt, res.app.repoSlug),
-                                type = LiquidGlassNotificationType.Success
-                            )
-                        }
-                        is GitHubFetchResult.Error -> {
-                            LiquidGlassNotificationManager.show(
-                                message = formatGitHubError(context, res.kind),
-                                type = LiquidGlassNotificationType.Error,
-                                durationMs = 3600L
-                            )
-                        }
-                    }
-                }
-            }
-        )
-    }
+    GitHubPatDialog(
+        expanded = showPatDialog,
+        hasExisting = hasPat,
+        onDismiss = { showPatDialog = false },
+        onSave = { token ->
+            GitHubReleasesRepository.setPersonalAccessToken(context, token)
+            showPatDialog = false
+            LiquidGlassNotificationManager.show(
+                message = if (token.isBlank()) context.getString(R.string.repos_github_pat_cleared)
+                else context.getString(R.string.repos_github_pat_saved),
+                type = LiquidGlassNotificationType.Success
+            )
+        }
+    )
 
-    if (showPatDialog) {
-        GitHubPatDialog(
-            hasExisting = hasPat,
-            onDismiss = { showPatDialog = false },
-            onSave = { token ->
-                GitHubReleasesRepository.setPersonalAccessToken(context, token)
-                showPatDialog = false
-                LiquidGlassNotificationManager.show(
-                    message = if (token.isBlank()) context.getString(R.string.repos_github_pat_cleared)
-                    else context.getString(R.string.repos_github_pat_saved),
-                    type = LiquidGlassNotificationType.Success
-                )
-            }
-        )
-    }
-
-    assetPickerApp?.let { targetApp ->
-        GitHubAssetPickerDialog(
-            app = targetApp,
-            onDismiss = { assetPickerApp = null },
-            onSelectAsset = { asset ->
-                assetPickerApp = null
-                val info = GitHubReleasesRepository.buildAppInfoForAsset(targetApp, asset)
-                InstallerEngine.startDownload(info)
-                LiquidGlassNotificationManager.show(
-                    message = context.getString(R.string.repos_github_downloading_fmt, asset.name),
-                    type = LiquidGlassNotificationType.Info
-                )
-            }
-        )
-    }
+    GitHubAssetPickerDialog(
+        expanded = assetPickerApp != null,
+        app = lastAssetPickerApp,
+        onDismiss = { assetPickerApp = null },
+        onSelectAsset = { targetApp, asset ->
+            assetPickerApp = null
+            val info = GitHubReleasesRepository.buildAppInfoForAsset(targetApp, asset)
+            InstallerEngine.startDownload(info)
+            LiquidGlassNotificationManager.show(
+                message = context.getString(R.string.repos_github_downloading_fmt, asset.name),
+                type = LiquidGlassNotificationType.Info
+            )
+        }
+    )
 }
 
 /**
@@ -628,107 +695,6 @@ private fun GitHubPatInfoMorphCardContent(
 }
 
 @Composable
-private fun IosHighContrastModalCard(
-    onDismiss: () -> Unit,
-    content: @Composable () -> Unit
-) {
-    val isDark = LocalAppColors.current.isDark
-    val surface = if (isDark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
-    val border = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth(0.90f)
-                .widthIn(max = 420.dp)
-                .clip(RoundedCornerShape(24.dp))
-                .background(surface)
-                .border(0.75.dp, border, RoundedCornerShape(24.dp))
-                .padding(horizontal = 18.dp, vertical = 18.dp)
-        ) {
-            content()
-        }
-    }
-}
-
-@Composable
-private fun IosModalActionButtons(
-    primaryLabel: String,
-    primaryEnabled: Boolean = true,
-    onPrimary: () -> Unit,
-    cancelLabel: String,
-    onCancel: () -> Unit,
-    destructiveLabel: String? = null,
-    onDestructive: (() -> Unit)? = null
-) {
-    val isDark = LocalAppColors.current.isDark
-    val secondaryBg = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
-    val secondaryFg = MaterialTheme.colorScheme.onSurface
-    Spacer(Modifier.height(14.dp))
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(40.dp)
-                .clip(CircleShape)
-                .background(secondaryBg)
-                .clickable(role = Role.Button, onClick = onCancel),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = cancelLabel,
-                color = secondaryFg,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .height(40.dp)
-                .clip(CircleShape)
-                .background(if (primaryEnabled) IosBlue else IosBlue.copy(alpha = 0.4f))
-                .clickable(enabled = primaryEnabled, role = Role.Button, onClick = onPrimary),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = primaryLabel,
-                color = Color.White,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-    if (destructiveLabel != null && onDestructive != null) {
-        Spacer(Modifier.height(8.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(38.dp)
-                .clip(CircleShape)
-                .background(IosRed.copy(alpha = 0.14f))
-                .clickable(role = Role.Button, onClick = onDestructive),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = destructiveLabel,
-                color = IosRed,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
 private fun FdroidRepoRow(
     repo: FdroidRepoEntity,
     isSyncing: Boolean,
@@ -834,63 +800,123 @@ private fun FdroidRepoRow(
 @Composable
 private fun GitHubTrackedRow(
     app: TrackedGitHubApp,
+    actionApp: AppInfo,
+    installedMatch: InstalledAppItem?,
+    hasUpdate: Boolean,
     isRefreshing: Boolean,
     mutedColor: Color,
-    onInstall: () -> Unit,
+    onChooseApk: () -> Unit,
     onRefresh: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
+    val isDark = LocalAppColors.current.isDark
+    val metaTextStyle = remember { TextStyle(fontFeatureSettings = "tnum") }
+    var showOverflowMenu by remember(app.repoSlug) { mutableStateOf(false) }
+    val overflowAnchor = rememberIosMorphMenuAnchor()
+
+    val resolvedPkg = installedMatch?.packageName ?: app.packageName.trim().takeIf { it.isNotEmpty() }
+    val localBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = resolvedPkg) {
+        value = if (resolvedPkg.isNullOrBlank()) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    val drawable = context.packageManager.getApplicationIcon(resolvedPkg)
+                    drawable.toBitmap(width = 120, height = 120).asImageBitmap()
+                }.getOrNull()
+            }
+        }
+    }
+    val remoteIconUrl = app.iconUrl.trim()
+    val remotePainter = if (localBitmap == null && remoteIconUrl.isNotBlank()) {
+        rememberAsyncImagePainter(
+            model = remember(remoteIconUrl, context) {
+                ImageRequest.Builder(context)
+                    .data(remoteIconUrl)
+                    .crossfade(true)
+                    .build()
+            }
+        )
+    } else {
+        null
+    }
+    val hasRemoteIcon = remotePainter != null && remotePainter.state !is AsyncImagePainter.State.Error
+    val hasRealIcon = localBitmap != null || hasRemoteIcon
+
+    val best = remember(app.assets) { GitHubReleasesRepository.selectBestApkAsset(app.assets) }
+    val knownAbi = best?.abiHint
+        ?.trim()
+        ?.takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+    val sizeText = best?.sizeBytes
+        ?.takeIf { it > 0L }
+        ?.let { InstalledAppsRepository.formatApkSize(it) }
+    val metadataLine = remember(app.repoSlug, app.latestTag, sizeText, knownAbi) {
+        listOfNotNull(
+            app.repoSlug,
+            app.latestTag.trim().takeIf { it.isNotBlank() },
+            sizeText,
+            knownAbi
+        ).joinToString(" · ")
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (hasRealIcon) {
+            val iconShape = RoundedCornerShape(10.dp)
+            val iconBorder = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(iconShape)
+                    .border(0.5.dp, iconBorder, iconShape),
+                contentAlignment = Alignment.Center
+            ) {
+                if (localBitmap != null) {
+                    Image(
+                        bitmap = localBitmap!!,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else if (remotePainter != null) {
+                    Image(
+                        painter = remotePainter,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            Spacer(Modifier.width(12.dp))
+        }
+
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = app.displayName.ifBlank { app.repoSlug.substringAfter('/') },
                 color = MaterialTheme.colorScheme.onSurface,
                 fontSize = 15.5.sp,
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            Spacer(Modifier.height(2.dp))
             Text(
-                text = "${app.repoSlug} · ${app.latestTag.ifBlank { "—" }}",
+                text = metadataLine,
                 color = mutedColor,
-                fontSize = 12.sp,
+                fontSize = 12.5.sp,
+                style = metaTextStyle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            val best = GitHubReleasesRepository.selectBestApkAsset(app.assets)
-            if (best != null) {
-                Text(
-                    text = "${best.name} (${best.abiHint})",
-                    color = IosBlue,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
         }
-        Spacer(Modifier.width(6.dp))
-        if (app.assets.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onInstall),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Download,
-                    contentDescription = stringResource(R.string.action_get),
-                    tint = IosBlue,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            Spacer(Modifier.width(4.dp))
-        }
+
+        Spacer(Modifier.width(10.dp))
+
         if (isRefreshing) {
             CircularProgressIndicator(
                 color = IosBlue,
@@ -898,117 +924,277 @@ private fun GitHubTrackedRow(
                 modifier = Modifier.size(18.dp)
             )
         } else {
+            IosAppActionButton(
+                app = actionApp,
+                variant = if (installedMatch != null && !hasUpdate) {
+                    IosActionButtonVariant.SECONDARY_PILL
+                } else {
+                    IosActionButtonVariant.PRIMARY_BLUE
+                },
+                compact = false,
+                enableMicroDrag = true,
+                onInterceptStartClick = when {
+                    app.assets.size > 1 -> onChooseApk
+                    app.assets.isEmpty() -> {
+                        {
+                            LiquidGlassNotificationManager.show(
+                                message = context.getString(R.string.repos_github_err_no_apk),
+                                type = LiquidGlassNotificationType.Warning
+                            )
+                        }
+                    }
+                    else -> null
+                }
+            )
+            Spacer(Modifier.width(6.dp))
+
             Box(
                 modifier = Modifier
                     .size(32.dp)
+                    .morphMenuAnchor(overflowAnchor)
                     .clip(CircleShape)
-                    .clickable(onClick = onRefresh),
+                    .clickable(role = Role.Button) { showOverflowMenu = true },
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = stringResource(R.string.repos_refresh_cd),
-                    tint = IosBlue,
-                    modifier = Modifier.size(18.dp)
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = stringResource(R.string.updates_more_actions_cd),
+                    tint = mutedColor,
+                    modifier = Modifier.size(19.dp)
                 )
+
+                IosLiquidGlassMorphMenu(
+                    expanded = showOverflowMenu,
+                    onDismissRequest = { showOverflowMenu = false },
+                    anchor = overflowAnchor,
+                    anchorCornerRadiusDp = 16.dp,
+                    targetCornerRadiusDp = 18.dp,
+                    horizontalAlignment = MorphMenuAlignment.End
+                ) {
+                    val menuDividerColor = if (isDark) {
+                        Color.White.copy(alpha = 0.10f)
+                    } else {
+                        Color.Black.copy(alpha = 0.08f)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .width(IntrinsicSize.Max)
+                            .widthIn(min = 180.dp, max = 236.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button) {
+                                    showOverflowMenu = false
+                                    onRefresh()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = IosBlue,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.repos_refresh_cd),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (app.assets.size > 1) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(0.5.dp)
+                                    .background(menuDividerColor)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(role = Role.Button) {
+                                        showOverflowMenu = false
+                                        onChooseApk()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    tint = IosBlue,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.repos_github_choose_apk),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.5.dp)
+                                .background(menuDividerColor)
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(role = Role.Button) {
+                                    showOverflowMenu = false
+                                    onDelete()
+                                }
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DeleteOutline,
+                                contentDescription = null,
+                                tint = IosRed,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.repos_delete_cd),
+                                color = IosRed,
+                                fontSize = 14.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
             }
-        }
-        Box(
-            modifier = Modifier
-                .size(32.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onDelete),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                contentDescription = stringResource(R.string.repos_delete_cd),
-                tint = IosRed,
-                modifier = Modifier.size(18.dp)
-            )
         }
     }
 }
 
 @Composable
 private fun AddCustomFdroidRepoDialog(
+    expanded: Boolean,
     onDismiss: () -> Unit,
     onAdd: (url: String, name: String, fingerprint: String) -> Unit
 ) {
     var url by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("") }
     var fingerprint by remember { mutableStateOf("") }
-    IosHighContrastModalCard(onDismiss = onDismiss) {
-        Text(
-            text = stringResource(R.string.repos_add_custom_fdroid),
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.5.sp,
-            fontWeight = FontWeight.Bold
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            url = ""
+            name = ""
+            fingerprint = ""
+        }
+    }
+    Ios26LiquidGlassModal(
+        expanded = expanded,
+        title = stringResource(R.string.repos_add_custom_fdroid),
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_cancel),
+                role = Ios26AlertActionRole.DEFAULT,
+                onClick = onDismiss
+            ),
+            Ios26AlertAction(
+                label = stringResource(R.string.common_add),
+                role = Ios26AlertActionRole.PRIMARY,
+                enabled = url.isNotBlank(),
+                onClick = { onAdd(url, name, fingerprint) }
+            )
         )
-        Spacer(Modifier.height(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Ios26LiquidGlassTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text(stringResource(R.string.repos_url_hint)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = stringResource(R.string.repos_url_hint)
             )
-            OutlinedTextField(
+            Ios26LiquidGlassTextField(
                 value = name,
                 onValueChange = { name = it },
-                label = { Text(stringResource(R.string.repos_name_optional_hint)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = stringResource(R.string.repos_name_optional_hint)
             )
-            OutlinedTextField(
+            Ios26LiquidGlassTextField(
                 value = fingerprint,
                 onValueChange = { fingerprint = it },
-                label = { Text(stringResource(R.string.repos_fingerprint_optional_hint)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth()
+                placeholder = stringResource(R.string.repos_fingerprint_optional_hint)
             )
         }
-        IosModalActionButtons(
-            primaryLabel = stringResource(R.string.common_add),
-            primaryEnabled = url.isNotBlank(),
-            onPrimary = { onAdd(url, name, fingerprint) },
-            cancelLabel = stringResource(R.string.common_cancel),
-            onCancel = onDismiss
-        )
     }
 }
 
 @Composable
 private fun AddGitHubRepoDialog(
+    expanded: Boolean,
     onDismiss: () -> Unit,
     onAdd: (input: String, onDone: () -> Unit) -> Unit
 ) {
     var input by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(false) }
-    IosHighContrastModalCard(onDismiss = { if (!isLoading) onDismiss() }) {
-        Text(
-            text = stringResource(R.string.repos_github_add),
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.5.sp,
-            fontWeight = FontWeight.Bold
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            input = ""
+            isLoading = false
+        }
+    }
+    Ios26LiquidGlassModal(
+        expanded = expanded,
+        title = stringResource(R.string.repos_github_add),
+        onDismissRequest = { if (!isLoading) onDismiss() },
+        dismissOnClickOutside = !isLoading,
+        dismissOnBackPress = !isLoading,
+        actions = listOf(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_cancel),
+                role = Ios26AlertActionRole.DEFAULT,
+                enabled = !isLoading,
+                onClick = { if (!isLoading) onDismiss() }
+            ),
+            Ios26AlertAction(
+                label = stringResource(R.string.common_add),
+                role = Ios26AlertActionRole.PRIMARY,
+                enabled = !isLoading && input.isNotBlank(),
+                onClick = {
+                    isLoading = true
+                    onAdd(input) { isLoading = false }
+                }
+            )
         )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
+    ) {
+        Ios26LiquidGlassTextField(
             value = input,
             onValueChange = { input = it },
-            label = { Text(stringResource(R.string.repos_github_slug_hint)) },
-            singleLine = true,
-            enabled = !isLoading,
-            modifier = Modifier.fillMaxWidth()
+            placeholder = stringResource(R.string.repos_github_slug_hint),
+            enabled = !isLoading
         )
         if (isLoading) {
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(horizontal = 4.dp)
             ) {
-                CircularProgressIndicator(color = IosBlue, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                CircularProgressIndicator(
+                    color = IosBlue,
+                    strokeWidth = 2.dp,
+                    modifier = Modifier.size(16.dp)
+                )
                 Text(
                     text = stringResource(R.string.repos_github_fetching),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1016,133 +1202,135 @@ private fun AddGitHubRepoDialog(
                 )
             }
         }
-        IosModalActionButtons(
-            primaryLabel = stringResource(R.string.common_add),
-            primaryEnabled = !isLoading && input.isNotBlank(),
-            onPrimary = {
-                isLoading = true
-                onAdd(input) { isLoading = false }
-            },
-            cancelLabel = stringResource(R.string.common_cancel),
-            onCancel = { if (!isLoading) onDismiss() }
-        )
     }
 }
 
 @Composable
 private fun GitHubPatDialog(
+    expanded: Boolean,
     hasExisting: Boolean,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit
 ) {
     var token by remember { mutableStateOf("") }
-    IosHighContrastModalCard(onDismiss = onDismiss) {
-        Text(
-            text = stringResource(R.string.repos_github_pat_title),
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.5.sp,
-            fontWeight = FontWeight.Bold
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            token = ""
+        }
+    }
+    val actions = buildList {
+        add(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_save),
+                role = Ios26AlertActionRole.PRIMARY,
+                enabled = token.isNotBlank(),
+                onClick = { onSave(token) }
+            )
         )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = stringResource(R.string.repos_github_pat_dialog_desc),
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+        if (hasExisting) {
+            add(
+                Ios26AlertAction(
+                    label = stringResource(R.string.common_clear),
+                    role = Ios26AlertActionRole.DESTRUCTIVE,
+                    onClick = { onSave("") }
+                )
+            )
+        }
+        add(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_cancel),
+                role = Ios26AlertActionRole.DEFAULT,
+                onClick = onDismiss
+            )
         )
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
+    }
+    Ios26LiquidGlassModal(
+        expanded = expanded,
+        title = stringResource(R.string.repos_github_pat_title),
+        subtitle = stringResource(R.string.repos_github_pat_dialog_desc),
+        onDismissRequest = onDismiss,
+        actions = actions
+    ) {
+        Ios26LiquidGlassTextField(
             value = token,
             onValueChange = { token = it },
-            label = { Text("ghp_... / github_pat_...") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.fillMaxWidth()
-        )
-        IosModalActionButtons(
-            primaryLabel = stringResource(R.string.common_save),
-            primaryEnabled = token.isNotBlank(),
-            onPrimary = { onSave(token) },
-            cancelLabel = stringResource(R.string.common_cancel),
-            onCancel = onDismiss,
-            destructiveLabel = if (hasExisting) stringResource(R.string.common_clear) else null,
-            onDestructive = if (hasExisting) { { onSave("") } } else null
+            placeholder = "ghp_... / github_pat_...",
+            isPassword = true
         )
     }
 }
 
 @Composable
 private fun GitHubAssetPickerDialog(
-    app: TrackedGitHubApp,
+    expanded: Boolean,
+    app: TrackedGitHubApp?,
     onDismiss: () -> Unit,
-    onSelectAsset: (GitHubApkAsset) -> Unit
+    onSelectAsset: (TrackedGitHubApp, GitHubApkAsset) -> Unit
 ) {
-    val recommended = remember(app.assets) { GitHubReleasesRepository.selectBestApkAsset(app.assets) }
     val isDark = LocalAppColors.current.isDark
-    val rowBg = if (isDark) Color(0xFF2C2C2E) else Color(0xFFF2F2F7)
-    IosHighContrastModalCard(onDismiss = onDismiss) {
-        Text(
-            text = stringResource(R.string.repos_github_choose_apk),
-            color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 17.5.sp,
-            fontWeight = FontWeight.Bold
+    val rowBg = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+    val recommended = remember(app?.assets) {
+        app?.assets?.let { GitHubReleasesRepository.selectBestApkAsset(it) }
+    }
+    Ios26LiquidGlassModal(
+        expanded = expanded && app != null,
+        title = stringResource(R.string.repos_github_choose_apk),
+        onDismissRequest = onDismiss,
+        actions = listOf(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_cancel),
+                role = Ios26AlertActionRole.DEFAULT,
+                onClick = onDismiss
+            )
         )
-        Spacer(Modifier.height(12.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            app.assets.forEach { asset ->
-                val isBest = asset == recommended
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(if (isBest) IosBlue.copy(alpha = 0.14f) else rowBg)
-                        .clickable { onSelectAsset(asset) }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = asset.name,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Normal,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        val sizeTxt = if (asset.sizeBytes > 0L) {
-                            InstalledAppsRepository.formatApkSize(asset.sizeBytes)
-                        } else {
-                            ""
+    ) {
+        if (app != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                app.assets.forEach { asset ->
+                    val isBest = asset == recommended
+                    val knownAbi = asset.abiHint
+                        .trim()
+                        .takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                    val sizeTxt = if (asset.sizeBytes > 0L) {
+                        InstalledAppsRepository.formatApkSize(asset.sizeBytes)
+                    } else {
+                        null
+                    }
+                    val subtitleParts = listOfNotNull(
+                        knownAbi,
+                        sizeTxt,
+                        if (isBest) stringResource(R.string.repos_github_recommended_abi) else null
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (isBest) IosBlue.copy(alpha = 0.16f) else rowBg)
+                            .clickable(role = Role.Button) { onSelectAsset(app, asset) }
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = asset.name,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (isBest) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (subtitleParts.isNotEmpty()) {
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = subtitleParts.joinToString(" · "),
+                                    fontSize = 11.5.sp,
+                                    color = if (isBest) IosBlue else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
-                        Text(
-                            text = listOfNotNull(
-                                asset.abiHint,
-                                sizeTxt.takeIf { it.isNotBlank() },
-                                if (isBest) stringResource(R.string.repos_github_recommended_abi) else null
-                            ).joinToString(" · "),
-                            fontSize = 11.5.sp,
-                            color = if (isBest) IosBlue else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
-        }
-        Spacer(Modifier.height(12.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(40.dp)
-                .clip(CircleShape)
-                .background(rowBg)
-                .clickable(role = Role.Button, onClick = onDismiss),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = stringResource(R.string.common_cancel),
-                color = MaterialTheme.colorScheme.onSurface,
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold
-            )
         }
     }
 }

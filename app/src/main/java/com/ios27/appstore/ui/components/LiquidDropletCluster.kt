@@ -41,11 +41,69 @@ private val DROPLET_SPACING = 9.dp
 private val DROPLET_MAX_DRAG = 20.dp
 private val DROPLET_BADGE_RED = Color(0xFFFF3B30)
 
+internal data class TopBarDropletRouting(
+    val showUpdatesDroplet: Boolean,
+    val showInstalledDroplet: Boolean,
+    val updatesBadgeCount: Int,
+    val installedBadgeCount: Int,
+    val accountBadgeCount: Int
+)
+
+internal fun computeTopBarDropletRouting(
+    updatesCount: Int,
+    mergeUpdatesWithInstalled: Boolean,
+    moveInstalledAppsToSettings: Boolean
+): TopBarDropletRouting {
+    val safeCount = updatesCount.coerceAtLeast(0)
+    val showUpdatesDroplet = safeCount > 0 && !mergeUpdatesWithInstalled
+    val showInstalledDroplet = !moveInstalledAppsToSettings
+    val updatesBadgeCount = if (showUpdatesDroplet) safeCount else 0
+    val installedBadgeCount = if (mergeUpdatesWithInstalled && !moveInstalledAppsToSettings) safeCount else 0
+    val accountBadgeCount = if (mergeUpdatesWithInstalled && moveInstalledAppsToSettings) safeCount else 0
+    return TopBarDropletRouting(
+        showUpdatesDroplet = showUpdatesDroplet,
+        showInstalledDroplet = showInstalledDroplet,
+        updatesBadgeCount = updatesBadgeCount,
+        installedBadgeCount = installedBadgeCount,
+        accountBadgeCount = accountBadgeCount
+    )
+}
+
+@Composable
+internal fun androidx.compose.foundation.layout.BoxScope.DropletCountBadge(
+    count: Int,
+    canvasBackground: Color
+) {
+    if (count <= 0) return
+    val badgeText = if (count > 99) "99+" else count.toString()
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopEnd)
+            .offset(x = 4.dp, y = (-3).dp)
+            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
+            .clip(CircleShape)
+            .background(DROPLET_BADGE_RED)
+            .border(1.5.dp, canvasBackground, CircleShape)
+            .padding(horizontal = 5.dp, vertical = 1.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = badgeText,
+            color = Color.White,
+            fontSize = 11.sp,
+            lineHeight = 12.sp,
+            fontWeight = FontWeight.Bold,
+            style = TextStyle(fontFamily = IosFontFamily, fontFeatureSettings = "tnum"),
+            maxLines = 1
+        )
+    }
+}
+
 /**
- * Interactive Today top-right Liquid Glass droplet cluster (`Updates` when
- * `updatesCount > 0`, `Installed`, and `Account`), powered by [LiquidGlassMetaballGroup]
- * so dragging adjacent droplets within `6.dp` fuses them through one unified
- * AGSL SDF backdrop lens with 0% idle GPU overhead.
+ * Interactive Today top-right Liquid Glass droplet cluster (`Updates`, `GitHub`,
+ * `Installed`, and `Account`), powered by [LiquidGlassMetaballGroup] so dragging
+ * adjacent droplets within `6.dp` fuses them through one unified AGSL SDF
+ * backdrop lens with 0% idle GPU overhead.
  */
 @Composable
 fun LiquidDropletCluster(
@@ -58,11 +116,21 @@ fun LiquidDropletCluster(
     onOpenAccount: () -> Unit,
     modifier: Modifier = Modifier,
     showGitHubQuickButton: Boolean = false,
-    onOpenGitHubApps: () -> Unit = {}
+    onOpenGitHubApps: () -> Unit = {},
+    mergeUpdatesWithInstalled: Boolean = false,
+    moveInstalledAppsToSettings: Boolean = false
 ) {
     val colors = LocalAppColors.current
-    val showUpdates = updatesCount > 0
-    val effectiveSpacing = if (showUpdates && showGitHubQuickButton) 7.dp else DROPLET_SPACING
+    val routing = computeTopBarDropletRouting(
+        updatesCount = updatesCount,
+        mergeUpdatesWithInstalled = mergeUpdatesWithInstalled,
+        moveInstalledAppsToSettings = moveInstalledAppsToSettings
+    )
+    val visibleCount = 1 +
+        (if (routing.showUpdatesDroplet) 1 else 0) +
+        (if (showGitHubQuickButton) 1 else 0) +
+        (if (routing.showInstalledDroplet) 1 else 0)
+    val effectiveSpacing = if (visibleCount >= 4) 7.dp else DROPLET_SPACING
 
     LiquidGlassMetaballGroup(
         backdrop = backdrop,
@@ -73,38 +141,20 @@ fun LiquidDropletCluster(
         modifier = modifier
     ) {
         AnimatedVisibility(
-            visible = showUpdates,
+            visible = routing.showUpdatesDroplet,
             enter = fadeIn() + expandHorizontally(clip = false),
             exit = fadeOut() + shrinkHorizontally(clip = false)
         ) {
-            val badgeText = if (updatesCount > 99) "99+" else updatesCount.toString()
             CircleMember(
                 key = "droplet_updates",
                 size = DROPLET_SIZE,
                 contentDescription = stringResource(R.string.settings_available_updates),
                 onClick = onOpenAvailableUpdates,
                 overlayBadge = {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .offset(x = 4.dp, y = (-3).dp)
-                            .defaultMinSize(minWidth = 18.dp, minHeight = 18.dp)
-                            .clip(CircleShape)
-                            .background(DROPLET_BADGE_RED)
-                            .border(1.5.dp, canvasBackground, CircleShape)
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = badgeText,
-                            color = Color.White,
-                            fontSize = 11.sp,
-                            lineHeight = 12.sp,
-                            fontWeight = FontWeight.Bold,
-                            style = TextStyle(fontFamily = IosFontFamily, fontFeatureSettings = "tnum"),
-                            maxLines = 1
-                        )
-                    }
+                    DropletCountBadge(
+                        count = routing.updatesBadgeCount,
+                        canvasBackground = canvasBackground
+                    )
                 }
             ) {
                 Icon(
@@ -140,27 +190,56 @@ fun LiquidDropletCluster(
             }
         }
 
-        CircleMember(
-            key = "droplet_installed",
-            size = DROPLET_SIZE,
-            contentDescription = stringResource(R.string.settings_installed),
-            onClick = onOpenInstalledApps
+        AnimatedVisibility(
+            visible = routing.showInstalledDroplet,
+            enter = fadeIn() + expandHorizontally(clip = false),
+            exit = fadeOut() + shrinkHorizontally(clip = false)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Apps,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(20.dp)
-            )
+            CircleMember(
+                key = "droplet_installed",
+                size = DROPLET_SIZE,
+                contentDescription = stringResource(
+                    if (mergeUpdatesWithInstalled) R.string.settings_installed_and_updates
+                    else R.string.settings_installed
+                ),
+                onClick = onOpenInstalledApps,
+                overlayBadge = if (routing.installedBadgeCount > 0) {
+                    {
+                        DropletCountBadge(
+                            count = routing.installedBadgeCount,
+                            canvasBackground = canvasBackground
+                        )
+                    }
+                } else {
+                    null
+                }
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Apps,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(20.dp)
+                )
+            }
         }
 
         CircleMember(
             key = "droplet_account",
             size = DROPLET_SIZE,
             contentDescription = stringResource(R.string.settings_account),
-            onClick = onOpenAccount
+            onClick = onOpenAccount,
+            overlayBadge = if (routing.accountBadgeCount > 0) {
+                {
+                    DropletCountBadge(
+                        count = routing.accountBadgeCount,
+                        canvasBackground = canvasBackground
+                    )
+                }
+            } else {
+                null
+            }
         ) {
             ProfileAvatarContent(
                 avatarModel = LocalUserAvatarModel.current,

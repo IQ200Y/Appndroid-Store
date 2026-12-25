@@ -182,6 +182,74 @@ object AppVersionHistoryRepository {
     fun isDeepArchiveLoaded(packageName: String): Boolean =
         sessionCache[packageName.trim()]?.deepArchiveLoaded == true
 
+    /** Read-only check for whether the in-memory Versions cache already holds an APKPure entry. */
+    fun hasCachedApkPureVersion(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg.isBlank()) return false
+        return sessionCache[pkg]?.cleanedItems?.any {
+            it.mirrorSource == DownloadSourceId.APKPURE &&
+                (it.downloadUrl.isNotBlank() || it.pageUrl.isNotBlank())
+        } == true
+    }
+
+    /** Lightweight read-only APKPure API availability check (never mutates Versions session cache). */
+    suspend fun probeApkPureApiAvailable(packageName: String): Boolean = withContext(Dispatchers.IO) {
+        val pkg = packageName.trim()
+        if (pkg.isBlank()) return@withContext false
+        if (hasCachedApkPureVersion(pkg)) return@withContext true
+        withTimeoutOrNull(5_000L) {
+            runCatching {
+                fetchApkPureApiVersions(pkg)?.any { it.downloadUrl.isNotBlank() } == true
+            }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false)
+        } == true
+    }
+
+    /**
+     * Isolated read-only fallback for `ApkDownloadRepository.resolveApkPure` when the fast
+     * `d.apkpure.net/b/{APK|XAPK}/<pkg>?version=latest` endpoint fails. Returns `(directUrl, isBundle)`
+     * for the newest compatible APKPure release without mutating the Versions session cache.
+     */
+    suspend fun resolveLatestApkPureMirrorFallback(
+        context: Context,
+        packageName: String
+    ): Pair<String, Boolean>? = withContext(Dispatchers.IO) {
+        val pkg = packageName.trim()
+        if (pkg.isBlank()) return@withContext null
+        DeepArchiveWebEngine.ensureContext(context)
+        val cachedCandidates = sessionCache[pkg]?.cleanedItems
+            ?.filter {
+                it.mirrorSource == DownloadSourceId.APKPURE &&
+                    (it.downloadUrl.isNotBlank() || it.pageUrl.isNotBlank())
+            }
+            .orEmpty()
+        val candidates = if (cachedCandidates.isNotEmpty()) {
+            cachedCandidates
+        } else {
+            withTimeoutOrNull(MIRROR_TIMEOUT_MS) {
+                runCatching { fetchApkPureApiVersions(pkg) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+            }.orEmpty()
+        }
+        if (candidates.isEmpty()) return@withContext null
+
+        val chosen = candidates.firstOrNull { item ->
+            val status = evaluateDeviceCompatibility(item)
+            status != VersionCompatibilityStatus.INCOMPATIBLE_ANDROID_VERSION &&
+                status != VersionCompatibilityStatus.INCOMPATIBLE_ABI
+        } ?: candidates.first()
+
+        val directUrl = chosen.downloadUrl.trim().ifBlank {
+            resolveDownloadUrl(chosen)?.trim().orEmpty()
+        }
+        if (directUrl.isBlank()) return@withContext null
+        val isBundle = chosen.fileExtension.equals("xapk", ignoreCase = true) ||
+            directUrl.contains("/XAPK/", ignoreCase = true) ||
+            directUrl.contains(".xapk", ignoreCase = true) ||
+            directUrl.contains(".apks", ignoreCase = true)
+        directUrl to isBundle
+    }
+
     suspend fun fetchHistoryWithStatus(
         context: Context,
         app: AppInfo,

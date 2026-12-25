@@ -16,6 +16,10 @@ import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.BrowsePage
 import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.repository.AppRepository
+import com.ios27.appstore.data.repository.PlayAppRepository
+import com.ios27.appstore.data.repository.ShelfPaginationCoordinator
+import com.ios27.appstore.data.repository.ShelfPaginationState
+import com.ios27.appstore.data.repository.ShelfRelevanceFilter
 import com.ios27.appstore.data.settings.SettingsRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -28,23 +32,27 @@ data class PagedFeedState(
     val apps: List<AppInfo> = emptyList(),
     val nextPageToken: String? = null,
     val loading: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val loadMoreError: Boolean = false,
+    val hasMore: Boolean = false,
     val loadMore: () -> Unit = {},
-    val retry: () -> Unit = {}
+    val retry: () -> Unit = {},
+    val retryLoadMore: () -> Unit = {}
 )
 
 private const val FEED_PAGE_TIMEOUT_MS = 12_000L
 
 /**
- * Remembers a paged Play feed. The first page is loaded once per [feed]; later
- * pages are appended when [PagedFeedState.loadMore] is called (typically from
- * a LazyColumn trigger item). Pages are also cached inside the repository, so
- * revisiting a tab is instant.
+ * Remembers a multi-page feed backed by [ShelfPaginationCoordinator]:
+ * - Priority 1: Google Play `nextPageToken` cursors
+ * - Priority 3: Seed-Anchored Play `"Similar"` clusters strictly gated by [ShelfRelevanceFilter]
+ *   when a single-page or short shelf exhausts Play cursors.
  */
 @Composable
 fun rememberPagedFeed(repository: AppRepository, feed: String): PagedFeedState {
-    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
-    var token by remember { mutableStateOf<String?>(null) }
-    var loading by remember { mutableStateOf(false) }
+    var paginationState by remember { mutableStateOf(ShelfPaginationState()) }
+    var coordinator by remember { mutableStateOf<ShelfPaginationCoordinator?>(null) }
+    var loadingInitial by remember { mutableStateOf(false) }
     var loadedFeed by remember { mutableStateOf<String?>(null) }
     var loadedRegion by remember { mutableIntStateOf(-1) }
     var retryNonce by remember { mutableIntStateOf(0) }
@@ -57,83 +65,119 @@ fun rememberPagedFeed(repository: AppRepository, feed: String): PagedFeedState {
     LaunchedEffect(repository, feed, regionChangeCounter, isOnline, retryNonce) {
         if (loadedFeed != feed || loadedRegion != regionChangeCounter) {
             loadMoreJob?.cancel()
-            apps = emptyList()
-            token = null
+            paginationState = ShelfPaginationState()
+            coordinator = null
             loadedFeed = null
         }
         if (!isOnline) {
             loadMoreJob?.cancel()
-            loading = false
+            loadingInitial = false
             return@LaunchedEffect
         }
         if (loadedFeed == feed &&
             loadedRegion == regionChangeCounter &&
-            apps.isNotEmpty() &&
+            paginationState.apps.isNotEmpty() &&
             retryNonce == lastCompletedRetryNonce
         ) {
-            loading = false
+            loadingInitial = false
             return@LaunchedEffect
         }
         loadMoreJob?.cancel()
-        apps = emptyList()
-        token = null
+        paginationState = ShelfPaginationState()
+        coordinator = null
         loadedFeed = null
-        loading = true
+        loadingInitial = true
         try {
             val page = withTimeoutOrNull(FEED_PAGE_TIMEOUT_MS) {
                 repository.browseFeed(feed, null)
             } ?: BrowsePage()
-            apps = page.apps
-            token = page.nextPageToken
+            val spec = ShelfRelevanceFilter.buildSpec(
+                feedKey = feed,
+                shelfTitle = ShelfSpecs.titleFor(feed),
+                isGamesOrArcade = false,
+                seedApps = page.apps
+            )
+            val coord = ShelfPaginationCoordinator(spec)
+            coordinator = coord
+            paginationState = coord.seedInitial(
+                initialApps = page.apps,
+                initialNextPlayToken = page.nextPageToken,
+                hasPendingAppleItems = false
+            )
             loadedFeed = feed
             loadedRegion = regionChangeCounter
             lastCompletedRetryNonce = retryNonce
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
-            apps = emptyList()
-            token = null
+            paginationState = ShelfPaginationState()
+            coordinator = null
             loadedFeed = feed
             loadedRegion = regionChangeCounter
             lastCompletedRetryNonce = retryNonce
         } finally {
-            loading = false
+            loadingInitial = false
         }
     }
 
     fun loadMore() {
-        if (!NetworkMonitor.isOnline.value || loading || token == null || loadedFeed != feed) return
-        val currentToken = token ?: return
+        val activeCoord = coordinator ?: return
+        val current = paginationState
+        if (loadingInitial || current.isLoadingMore || !current.hasMore || loadedFeed != feed) return
+        if (!NetworkMonitor.isOnline.value) {
+            paginationState = current.copy(loadMoreError = true, isLoadingMore = false)
+            return
+        }
         val targetFeed = feed
-        loading = true
+        paginationState = current.copy(isLoadingMore = true, loadMoreError = false)
+        loadMoreJob?.cancel()
         loadMoreJob = scope.launch {
-            try {
-                val page = withTimeoutOrNull(FEED_PAGE_TIMEOUT_MS) {
-                    repository.browseFeed(targetFeed, currentToken)
-                } ?: BrowsePage()
-                if (loadedFeed != targetFeed) return@launch
-                val existing = apps.map { it.packageName }.toHashSet()
-                val newApps = page.apps.filterNot { it.packageName in existing }
-                apps = apps + newApps
-                token = if (newApps.isEmpty()) null else page.nextPageToken
+            val playRepo = repository as? PlayAppRepository
+            val next = try {
+                activeCoord.loadNextPage(
+                    current = paginationState,
+                    fetchPlayPage = { token ->
+                        withTimeoutOrNull(FEED_PAGE_TIMEOUT_MS) {
+                            repository.browseFeed(targetFeed, token)
+                        } ?: throw IllegalStateException("Feed page timed out")
+                    },
+                    fetchSimilarForSeed = { seedPkg ->
+                        withTimeoutOrNull(FEED_PAGE_TIMEOUT_MS) {
+                            playRepo?.fetchSimilarAppsForPackage(seedPkg).orEmpty()
+                        } ?: throw IllegalStateException("Similar cluster timed out")
+                    }
+                )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Throwable) {
-                token = null
-            } finally {
-                loading = false
+                paginationState.copy(isLoadingMore = false, loadMoreError = true)
+            }
+            if (loadedFeed == targetFeed) {
+                paginationState = next
             }
         }
     }
 
+    val isReadyForFeed = loadedFeed == feed
+    val activeState = if (isReadyForFeed) paginationState else ShelfPaginationState()
+
     return PagedFeedState(
-        apps = if (loadedFeed == feed) apps else emptyList(),
-        nextPageToken = if (loadedFeed == feed) token else null,
-        loading = loading || (isOnline && loadedFeed != feed),
+        apps = activeState.apps,
+        nextPageToken = activeState.nextPlayToken,
+        loading = loadingInitial || (isOnline && !isReadyForFeed),
+        isLoadingMore = isReadyForFeed && activeState.isLoadingMore,
+        loadMoreError = isReadyForFeed && activeState.loadMoreError,
+        hasMore = isReadyForFeed && activeState.hasMore,
         loadMore = ::loadMore,
         retry = {
             if (NetworkMonitor.refreshNow()) {
                 retryNonce += 1
+            }
+        },
+        retryLoadMore = {
+            if (NetworkMonitor.refreshNow()) {
+                paginationState = paginationState.copy(loadMoreError = false)
+                loadMore()
             }
         }
     )

@@ -25,7 +25,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,7 +62,9 @@ import com.ios27.appstore.ui.components.AppsQuickCategoryPillsRow
 import com.ios27.appstore.ui.components.AppsSectionDivider
 import com.ios27.appstore.ui.components.AppsSectionHeader
 import com.ios27.appstore.ui.components.AppsShelfPagerGrid
+import androidx.compose.ui.graphics.graphicsLayer
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.IosPullToRefreshBox
 import com.ios27.appstore.ui.components.IosShimmerGroup
 import com.ios27.appstore.ui.components.OfflineStateView
@@ -126,10 +135,62 @@ internal fun AppsScreenContent(
     LaunchedEffect(dockState, isHeaderScrolledOut) {
         dockState?.updateTabScrolled(2, isHeaderScrolledOut)
     }
-    val showStatusBlur by remember(listState, statusBlurThresholdPx) {
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> isLifecycleResumed = true
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> isLifecycleResumed = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val liquidGlassCapabilities = LocalLiquidGlassConfig.current
+    val canAutoPlayVideo = isTabActive &&
+        isLifecycleResumed &&
+        liquidGlassCapabilities.allowFeedAutoplayVideos &&
+        !liquidGlassCapabilities.isBatterySaverOverrideActive
+    val videoPositionsMs = remember { HashMap<String, Long>() }
+    val candidateVideoSectionKey by remember(listState, canAutoPlayVideo) {
         derivedStateOf {
-            listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > statusBlurThresholdPx
+            if (!canAutoPlayVideo) return@derivedStateOf null
+            val layoutInfo = listState.layoutInfo
+            val viewportStart = layoutInfo.viewportStartOffset
+            val viewportEnd = layoutInfo.viewportEndOffset
+            val viewportCenter = (viewportStart + viewportEnd) / 2f
+            var bestKey: String? = null
+            var bestDist = Float.MAX_VALUE
+            for (item in layoutInfo.visibleItemsInfo) {
+                val key = item.key as? String ?: continue
+                if (key != "sec2-hero-carousel" && key != "sec6-events-now" && key != "sec12-events-like") continue
+                if (item.size <= 0) continue
+                val visTop = maxOf(item.offset, viewportStart)
+                val visBottom = minOf(item.offset + item.size, viewportEnd)
+                val visibleFraction = (visBottom - visTop).coerceAtLeast(0).toFloat() / item.size.toFloat()
+                if (visibleFraction <= 0.25f) continue
+                val itemCenter = item.offset + item.size / 2f
+                val dist = abs(itemCenter - viewportCenter)
+                if (dist < bestDist) {
+                    bestDist = dist
+                    bestKey = key
+                }
+            }
+            bestKey
+        }
+    }
+    var settledVideoSectionKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(candidateVideoSectionKey, canAutoPlayVideo) {
+        if (!canAutoPlayVideo || candidateVideoSectionKey == null) {
+            settledVideoSectionKey = null
+        } else {
+            delay(180L)
+            settledVideoSectionKey = candidateVideoSectionKey
         }
     }
 
@@ -277,7 +338,10 @@ internal fun AppsScreenContent(
                             AppsEditorialHeroCarousel(
                                 heroes = visibleHeroes,
                                 isHeroLoading = uiState.isHeroLoading,
-                                onAppClick = onOpenApp
+                                onAppClick = onOpenApp,
+                                isSectionVideoEligible = canAutoPlayVideo && settledVideoSectionKey == "sec2-hero-carousel",
+                                savedPositionFor = { key -> videoPositionsMs[key] ?: 0L },
+                                onSaveVideoPosition = { key, pos -> videoPositionsMs[key] = pos }
                             )
                         }
                         Spacer(Modifier.height(4.dp))
@@ -369,7 +433,10 @@ internal fun AppsScreenContent(
                                 Spacer(Modifier.height(0.dp))
                                 AppsEventCarousel(
                                     events = visibleWhatsHappening,
-                                    onAppClick = onOpenApp
+                                    onAppClick = onOpenApp,
+                                    isSectionVideoEligible = canAutoPlayVideo && settledVideoSectionKey == "sec6-events-now",
+                                    savedPositionFor = { key -> videoPositionsMs[key] ?: 0L },
+                                    onSaveVideoPosition = { key, pos -> videoPositionsMs[key] = pos }
                                 )
                             }
                         }
@@ -507,7 +574,10 @@ internal fun AppsScreenContent(
                                 Spacer(Modifier.height(0.dp))
                                 AppsEventCarousel(
                                     events = visibleEventsLike,
-                                    onAppClick = onOpenApp
+                                    onAppClick = onOpenApp,
+                                    isSectionVideoEligible = canAutoPlayVideo && settledVideoSectionKey == "sec12-events-like",
+                                    savedPositionFor = { key -> videoPositionsMs[key] ?: 0L },
+                                    onSaveVideoPosition = { key, pos -> videoPositionsMs[key] = pos }
                                 )
                             }
                         }
@@ -617,10 +687,12 @@ internal fun AppsScreenContent(
         }
 
         // Genuine iOS progressive Gaussian blur fade pinned over status-bar edge
-        if (isTabActive && showStatusBlur) {
+        if (isTabActive && statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = screenHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (layout.useTopFloatingNavBar) {
                     layout.activeTopNavBarClearance + 10.dp
                 } else {

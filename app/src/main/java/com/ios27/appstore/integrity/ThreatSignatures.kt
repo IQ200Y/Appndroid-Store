@@ -39,13 +39,15 @@ object ThreatSignatures {
         "gameguardian", "libgg.so", "libfrida-gadget"
     )
 
-    /** DEX markers for Google Play Licensing / billing bypass patches. */
+    /** DEX markers for known license/billing patchers (never present in clean Google Play LVL builds). */
     val LICENSE_BYPASS_DEX: List<String> = listOf(
-        "Lcom/android/vending/licensing/LicenseValidator;",
-        "Lcom/android/vending/licensing/LicenseChecker;",
+        "Lcom/chelpus/",
+        "Lcom/dimonvideo/luckypatcher/",
+        "Lcom/forpda/lp/",
+        "Lcom/android/vending/billing/InAppBillingService/LACK/",
+        "Lcom/android/vending/billing/InAppBillingService/LOCK/",
         "Lbilling/ac/",
-        "Lorg/sufficientlysecure/", "Lkotlin/jvm/internal/Intrinsics;LICENCE",
-        "licensechecker", "licensecheckresult", "LICENSE_STATUS_LICENSED"
+        "Lkotlin/jvm/internal/Intrinsics;LICENCE"
     )
 
     /** Android permissions whose presence is a strong injection/tamper signal. */

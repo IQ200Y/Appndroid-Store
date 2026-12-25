@@ -48,6 +48,8 @@ import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.ArrayDeque
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Immutable
 data class GamesRibbonPillUiModel(
@@ -163,6 +165,7 @@ internal class GamesViewModel(
 
     private var activeFeedKey: Pair<String, String>? = null
     private var lastFetchedAtMillis: Long = 0L
+    private var isActiveSnapshotComplete: Boolean = false
     private var loadJob: Job? = null
     private var heroTailJob: Job? = null
     private var prefetchCoordinatorJob: Job? = null
@@ -170,8 +173,15 @@ internal class GamesViewModel(
     private val queueLock = Any()
     private val pendingPriorityQueue = ArrayDeque<String>()
     private val claimedShelfIds = HashSet<String>()
+    private val tailEnrichmentQueue = ArrayDeque<String>()
+    private val claimedTailShelfIds = HashSet<String>()
+    private val fastResolvedById = ConcurrentHashMap<String, List<AppInfo>>()
+    private val hadTransientFailure = AtomicBoolean(false)
 
     private var rawShelvesById: Map<String, GamesRawShelf> = emptyMap()
+    private var shelfOrderById: Map<String, Int> = emptyMap()
+    private var priorResolvedById: Map<String, GamesShelfUiModel> = emptyMap()
+    private var currentBypassNegativeCache: Boolean = false
     private var knownPlayPool: List<AppInfo> = emptyList()
 
     private val _uiState = MutableStateFlow(initInitialState())
@@ -248,7 +258,7 @@ internal class GamesViewModel(
             if (loadJob?.isActive == true) return
             val isFreshInMemory = lastFetchedAtMillis > 0L &&
                 (System.currentTimeMillis() - lastFetchedAtMillis) < GamesFeedRepository.STALE_REFRESH_INTERVAL_MS
-            if (_uiState.value.hasContent && isFreshInMemory) {
+            if (_uiState.value.hasContent && isActiveSnapshotComplete && isFreshInMemory) {
                 return
             }
         }
@@ -262,11 +272,18 @@ internal class GamesViewModel(
         synchronized(queueLock) {
             pendingPriorityQueue.clear()
             claimedShelfIds.clear()
+            tailEnrichmentQueue.clear()
+            claimedTailShelfIds.clear()
         }
+        fastResolvedById.clear()
+        hadTransientFailure.set(false)
 
         if (localeChanged) {
             rawShelvesById = emptyMap()
+            shelfOrderById = emptyMap()
+            priorResolvedById = emptyMap()
             lastFetchedAtMillis = 0L
+            isActiveSnapshotComplete = false
             GamesResolvedShelfCache.clear()
             _uiState.value = GamesUiState(isLoading = true)
         } else if (forceRefresh) {
@@ -283,20 +300,34 @@ internal class GamesViewModel(
                     if (diskSnapshot != null && (diskSnapshot.heroes.isNotEmpty() || diskSnapshot.shelves.isNotEmpty())) {
                         applyDiskSnapshot(diskSnapshot)
                         lastFetchedAtMillis = diskSnapshot.fetchedAtMillis
+                        isActiveSnapshotComplete = diskSnapshot.isComplete
                     }
                 }
 
-                // If disk snapshot is still fresh (< 4h) and not force-refreshing, keep instant cached feed without redundant refetch
+                // ONLY stop early when disk snapshot is BOTH fresh (< 4h) AND complete (isComplete == true).
                 if (!forceRefresh &&
                     diskSnapshot != null &&
                     _uiState.value.hasContent &&
-                    !gamesFeedRepository.isSnapshotStale(diskSnapshot)
+                    gamesFeedRepository.isSnapshotFreshAndComplete(diskSnapshot)
                 ) {
                     return@launch
                 }
 
-                // Stale disk cache already displayed (> 4h): freeze visible UI and persist fresh snapshot to disk ONLY.
-                val isSilentDiskOnlyRefresh = !forceRefresh && !localeChanged && _uiState.value.hasContent
+                // Stale complete disk cache already displayed (> 4h): freeze visible UI and resolve ALL shelves offscreen.
+                val isSilentDiskOnlyRefresh = !forceRefresh &&
+                    !localeChanged &&
+                    _uiState.value.hasContent &&
+                    (diskSnapshot?.isComplete != false)
+
+                val bypassNeg = forceRefresh
+                currentBypassNegativeCache = bypassNeg
+                priorResolvedById = if (!localeChanged && (forceRefresh || diskSnapshot?.isComplete == false)) {
+                    _uiState.value.shelves
+                        .filter { it.loadState == GamesShelfLoadState.RESOLVED && hasShelfContent(it) }
+                        .associateBy { it.id }
+                } else {
+                    emptyMap()
+                }
 
                 if (!NetworkMonitor.isOnline.value) {
                     _uiState.update {
@@ -321,6 +352,7 @@ internal class GamesViewModel(
                 val combinedPool = (topFreeGames + topPaidGames).distinctBy { it.packageName }
                 knownPlayPool = combinedPool
                 rawShelvesById = applePage.shelves.associateBy { it.id }
+                shelfOrderById = applePage.shelves.withIndex().associate { (i, s) -> s.id to i }
 
                 if (applePage.heroItems.isEmpty() && applePage.shelves.isEmpty() && combinedPool.isEmpty()) {
                     _uiState.update {
@@ -343,7 +375,12 @@ internal class GamesViewModel(
 
                 val (firstHeroes, firstEditorialApps) = coroutineScope {
                     val heroD = async {
-                        gamesFeedRepository.resolveHeroBatch(firstHeroBatchRaw, combinedPool, langCode)
+                        gamesFeedRepository.resolveHeroBatch(
+                            firstHeroBatchRaw,
+                            combinedPool,
+                            langCode,
+                            bypassNegativeCache = bypassNeg
+                        )
                     }
                     val firstShelfD = async {
                         if (firstEditorialShelf != null) {
@@ -351,7 +388,8 @@ internal class GamesViewModel(
                                 lockups = firstEditorialShelf.lockups.take(12),
                                 existingPool = combinedPool,
                                 langCode = langCode,
-                                maxItems = 12
+                                maxItems = 12,
+                                bypassNegativeCache = bypassNeg
                             )
                         } else {
                             emptyList()
@@ -415,6 +453,8 @@ internal class GamesViewModel(
                                     loadState = GamesShelfLoadState.RESOLVED,
                                     apps = topFreeGames.toImmutableList()
                                 )
+                            } else {
+                                priorResolvedById[raw.id]?.let { initialShelves += it }
                             }
                         }
                         raw.chartType == GamesChartType.TOP_PAID -> {
@@ -429,6 +469,8 @@ internal class GamesViewModel(
                                     loadState = GamesShelfLoadState.RESOLVED,
                                     apps = topPaidGames.toImmutableList()
                                 )
+                            } else {
+                                priorResolvedById[raw.id]?.let { initialShelves += it }
                             }
                         }
                         firstEditorialShelf != null && raw.id == firstEditorialShelf.id -> {
@@ -443,18 +485,26 @@ internal class GamesViewModel(
                                     loadState = GamesShelfLoadState.RESOLVED,
                                     apps = firstEditorialApps.toImmutableList()
                                 )
+                            } else {
+                                priorResolvedById[raw.id]?.let { initialShelves += it }
                             }
                         }
                         else -> {
-                            initialShelves += GamesShelfUiModel(
-                                id = raw.id,
-                                title = raw.title,
-                                subtitle = raw.subtitle,
-                                contentType = raw.contentType,
-                                kind = raw.kind,
-                                chartType = raw.chartType,
-                                loadState = GamesShelfLoadState.PENDING
-                            )
+                            val prior = priorResolvedById[raw.id]
+                            if (prior != null) {
+                                // Keep already-resolved shelf visible while refreshing in-place (zero skeleton flash!)
+                                initialShelves += prior
+                            } else {
+                                initialShelves += GamesShelfUiModel(
+                                    id = raw.id,
+                                    title = raw.title,
+                                    subtitle = raw.subtitle,
+                                    contentType = raw.contentType,
+                                    kind = raw.kind,
+                                    chartType = raw.chartType,
+                                    loadState = GamesShelfLoadState.PENDING
+                                )
+                            }
                             pendingToQueue += raw.id
                         }
                     }
@@ -463,7 +513,7 @@ internal class GamesViewModel(
                 val finalPills = if (ribbonUi.isNotEmpty()) ribbonUi else _uiState.value.ribbonPills
                 val finalHeroes = if (heroUi.isNotEmpty()) heroUi else _uiState.value.heroEditorialCards
 
-                if (finalHeroes.isEmpty() && initialShelves.isEmpty()) {
+                if (finalHeroes.isEmpty() && initialShelves.isEmpty() && pendingToQueue.isEmpty()) {
                     // Preserve existing cached content silently without overwriting or flashing error
                     _uiState.update {
                         it.copy(
@@ -476,7 +526,6 @@ internal class GamesViewModel(
                     return@launch
                 }
 
-                lastFetchedAtMillis = System.currentTimeMillis()
                 val nextState = GamesUiState(
                     ribbonPills = finalPills,
                     heroEditorialCards = finalHeroes,
@@ -490,21 +539,81 @@ internal class GamesViewModel(
                 ).withCurrentInstallSnapshot()
 
                 if (isSilentDiskOnlyRefresh) {
-                    // Disk-only silent refresh: never replace already-visible cards mid-session
-                    persistCurrentState(storefront, langCode, nextState)
+                    // Stale >4h complete cache already displayed: keep _uiState frozen and quietly
+                    // resolve ALL remaining shelves + remaining heroes offscreen, then atomically save COMPLETE snapshot.
+                    val offscreenGate = kotlinx.coroutines.sync.Semaphore(MAX_CONCURRENT_SHELVES)
+                    val (resolvedOffscreen, tailHeroes) = coroutineScope {
+                        val shelvesD = async {
+                            pendingToQueue.map { shelfId ->
+                                async {
+                                    offscreenGate.acquire()
+                                    try {
+                                        if (activeFeedKey != newKey) null
+                                        else resolveShelfOffscreen(shelfId, langCode, bypassNeg)
+                                    } finally {
+                                        offscreenGate.release()
+                                    }
+                                }
+                            }.mapNotNull { it.await() }
+                        }
+                        val tailHeroesD = async {
+                            if (remainingHeroesRaw.isNotEmpty()) {
+                                runCatching {
+                                    gamesFeedRepository.resolveHeroBatch(
+                                        remainingHeroesRaw,
+                                        knownPlayPool,
+                                        langCode,
+                                        bypassNegativeCache = bypassNeg
+                                    )
+                                }.getOrDefault(emptyList())
+                            } else {
+                                emptyList()
+                            }
+                        }
+                        shelvesD.await() to tailHeroesD.await()
+                    }
+                    if (activeFeedKey != newKey) return@launch
+                    val mergedById = LinkedHashMap<String, GamesShelfUiModel>()
+                    initialShelves.filter { it.loadState == GamesShelfLoadState.RESOLVED }
+                        .forEach { mergedById[it.id] = it }
+                    resolvedOffscreen.forEach { mergedById[it.id] = it }
+                    val orderedComplete = mergedById.values.sortedBy { shelfOrderById[it.id] ?: Int.MAX_VALUE }
+                    val mergedHeroes = (finalHeroes + tailHeroes.map { it.toHeroUi() })
+                        .distinctBy { it.app.packageName }
+                        .toImmutableList()
+                    val completeState = nextState.copy(
+                        heroEditorialCards = mergedHeroes,
+                        shelves = orderedComplete.toImmutableList(),
+                        eventsYouMightLike = extractAllEvents(orderedComplete),
+                        allShelvesSettled = true
+                    )
+                    lastFetchedAtMillis = System.currentTimeMillis()
+                    isActiveSnapshotComplete = true
+                    persistCurrentState(storefront, langCode, completeState, isComplete = true)
                     return@launch
                 }
 
                 _uiState.value = nextState
                 cacheInPlayRepo(nextState)
-                persistCurrentState(storefront, langCode, nextState)
-
-                synchronized(queueLock) {
-                    pendingPriorityQueue.clear()
-                    claimedShelfIds.clear()
-                    pendingToQueue.forEach { pendingPriorityQueue.addLast(it) }
+                val allDoneAlready = pendingToQueue.isEmpty() && remainingHeroesRaw.isEmpty()
+                if (allDoneAlready) {
+                    lastFetchedAtMillis = System.currentTimeMillis()
+                    isActiveSnapshotComplete = true
                 }
-                ensurePrefetchWorkersRunning()
+                persistCurrentState(storefront, langCode, nextState, isComplete = allDoneAlready)
+
+                if (pendingToQueue.isNotEmpty()) {
+                    synchronized(queueLock) {
+                        pendingPriorityQueue.clear()
+                        claimedShelfIds.clear()
+                        tailEnrichmentQueue.clear()
+                        claimedTailShelfIds.clear()
+                        pendingToQueue.forEach { pendingPriorityQueue.addLast(it) }
+                    }
+                    fastResolvedById.clear()
+                    hadTransientFailure.set(false)
+                    ensurePrefetchWorkersRunning()
+                }
 
                 if (remainingHeroesRaw.isNotEmpty()) {
                     heroTailJob = viewModelScope.launch {
@@ -512,7 +621,8 @@ internal class GamesViewModel(
                             val tailMatched = gamesFeedRepository.resolveHeroBatch(
                                 remainingHeroesRaw,
                                 knownPlayPool,
-                                langCode
+                                langCode,
+                                bypassNegativeCache = bypassNeg
                             )
                             if (tailMatched.isNotEmpty() && activeFeedKey == newKey) {
                                 val mergedHeroes = (_uiState.value.heroEditorialCards + tailMatched.map { it.toHeroUi() })
@@ -522,7 +632,9 @@ internal class GamesViewModel(
                                     cur.copy(heroEditorialCards = mergedHeroes).withCurrentInstallSnapshot()
                                 }
                                 cacheInPlayRepo(_uiState.value)
-                                persistCurrentState(storefront, langCode, _uiState.value)
+                                if (prefetchCoordinatorJob?.isActive != true && isActiveSnapshotComplete) {
+                                    persistCurrentState(storefront, langCode, _uiState.value, isComplete = true)
+                                }
                             }
                         } catch (ce: CancellationException) {
                             throw ce
@@ -554,123 +666,267 @@ internal class GamesViewModel(
             val workers = List(MAX_CONCURRENT_SHELVES) {
                 launch {
                     while (true) {
-                        val nextShelfId = synchronized(queueLock) {
-                            var picked: String? = null
+                        var pass1Id: String? = null
+                        var pass2Id: String? = null
+                        synchronized(queueLock) {
                             while (pendingPriorityQueue.isNotEmpty()) {
                                 val candidate = pendingPriorityQueue.removeFirst()
                                 if (claimedShelfIds.add(candidate)) {
-                                    picked = candidate
+                                    pass1Id = candidate
                                     break
                                 }
                             }
-                            picked
-                        } ?: break
+                            if (pass1Id == null) {
+                                while (tailEnrichmentQueue.isNotEmpty()) {
+                                    val candidate = tailEnrichmentQueue.removeFirst()
+                                    if (claimedTailShelfIds.add(candidate)) {
+                                        pass2Id = candidate
+                                        break
+                                    }
+                                }
+                            }
+                        }
 
                         if (activeFeedKey != keySnapshot) break
-                        resolveShelfTwoStage(nextShelfId, keySnapshot)
+                        val p1 = pass1Id
+                        val p2 = pass2Id
+                        when {
+                            p1 != null -> resolveShelfPass1(p1, keySnapshot)
+                            p2 != null -> resolveShelfPass2(p2, keySnapshot)
+                            else -> break
+                        }
                     }
                 }
             }
             workers.joinAll()
 
             if (activeFeedKey == keySnapshot) {
+                val complete = !hadTransientFailure.get()
+                lastFetchedAtMillis = System.currentTimeMillis()
+                isActiveSnapshotComplete = complete
                 _uiState.update { cur ->
                     cur.copy(
                         allShelvesSettled = cur.shelves.none { it.loadState != GamesShelfLoadState.RESOLVED }
                     )
                 }
-                persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value)
+                persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value, isComplete = complete)
             }
         }
     }
 
-    private suspend fun resolveShelfTwoStage(
+    private suspend fun resolveShelfOffscreen(
+        shelfId: String,
+        langCode: String,
+        bypassNegativeCache: Boolean
+    ): GamesShelfUiModel? {
+        val rawShelf = rawShelvesById[shelfId] ?: return null
+        return try {
+            if (rawShelf.kind == GamesShelfKind.APP_EVENTS) {
+                val events = gamesFeedRepository.resolveEventShelf(
+                    rawShelf.events,
+                    knownPlayPool,
+                    langCode,
+                    bypassNegativeCache = bypassNegativeCache
+                )
+                if (events.isEmpty()) return null
+                return GamesShelfUiModel(
+                    id = rawShelf.id,
+                    title = rawShelf.title,
+                    subtitle = rawShelf.subtitle,
+                    contentType = rawShelf.contentType,
+                    kind = rawShelf.kind,
+                    chartType = rawShelf.chartType,
+                    loadState = GamesShelfLoadState.RESOLVED,
+                    events = events.map { it.toEventUi() }.toImmutableList()
+                )
+            }
+            val apps = gamesFeedRepository.resolveLockupBatch(
+                lockups = rawShelf.lockups,
+                existingPool = knownPlayPool,
+                langCode = langCode,
+                maxItems = MAX_SHELF_GAMES,
+                bypassNegativeCache = bypassNegativeCache
+            )
+            if (apps.size < MIN_SHELF_GAMES) return null
+            GamesShelfUiModel(
+                id = rawShelf.id,
+                title = rawShelf.title,
+                subtitle = rawShelf.subtitle,
+                contentType = rawShelf.contentType,
+                kind = rawShelf.kind,
+                chartType = rawShelf.chartType,
+                loadState = GamesShelfLoadState.RESOLVED,
+                apps = apps.toImmutableList()
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun hasShelfContent(s: GamesShelfUiModel): Boolean =
+        s.apps.isNotEmpty() || s.events.isNotEmpty() ||
+            s.bricks.isNotEmpty() || s.breakout != null || s.categoryTiles.isNotEmpty()
+
+    private suspend fun resolveShelfPass1(
         shelfId: String,
         keySnapshot: Pair<String, String>
     ) {
         val rawShelf = rawShelvesById[shelfId] ?: return
         val langCode = keySnapshot.second
+        val bypassNeg = currentBypassNegativeCache
+        val hasPrior = priorResolvedById[shelfId] != null
         try {
-            _uiState.update { cur ->
-                val updated = cur.shelves.map { s ->
-                    if (s.id == shelfId && s.loadState == GamesShelfLoadState.PENDING) {
-                        s.copy(loadState = GamesShelfLoadState.LOADING)
-                    } else {
-                        s
+            if (!hasPrior) {
+                _uiState.update { cur ->
+                    val updated = cur.shelves.map { s ->
+                        if (s.id == shelfId && s.loadState == GamesShelfLoadState.PENDING) {
+                            s.copy(loadState = GamesShelfLoadState.LOADING)
+                        } else {
+                            s
+                        }
                     }
+                    cur.copy(shelves = updated.toImmutableList())
                 }
-                cur.copy(shelves = updated.toImmutableList())
             }
 
             if (rawShelf.kind == GamesShelfKind.APP_EVENTS) {
-                val events = gamesFeedRepository.resolveEventShelf(rawShelf.events, knownPlayPool, langCode)
+                val events = gamesFeedRepository.resolveEventShelf(
+                    rawShelf.events,
+                    knownPlayPool,
+                    langCode,
+                    bypassNegativeCache = bypassNeg
+                )
                 if (activeFeedKey != keySnapshot) return
                 applyResolvedEventShelf(shelfId, events)
                 cacheInPlayRepo(_uiState.value)
-                persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value)
                 return
             }
 
             val firstBatch = rawShelf.lockups.take(FAST_BATCH_SIZE)
-            val tailBatch = rawShelf.lockups.drop(FAST_BATCH_SIZE)
-
             val firstResolved = gamesFeedRepository.resolveLockupBatch(
                 lockups = firstBatch,
                 existingPool = knownPlayPool,
                 langCode = langCode,
-                maxItems = FAST_BATCH_SIZE
+                maxItems = FAST_BATCH_SIZE,
+                bypassNegativeCache = bypassNeg
             )
             if (activeFeedKey != keySnapshot) return
 
+            val needsTail = rawShelf.lockups.size > FAST_BATCH_SIZE || firstResolved.size in 1 until 9
             if (firstResolved.size >= MIN_SHELF_GAMES) {
                 applyResolvedLockupShelf(
                     shelfId = shelfId,
                     title = rawShelf.title,
                     apps = firstResolved,
-                    finalStage = tailBatch.isEmpty()
+                    finalStage = !needsTail,
+                    seeAllUrl = rawShelf.seeAllUrl,
+                    remainingLockups = if (!needsTail) rawShelf.lockups.drop(MAX_SHELF_GAMES) else emptyList(),
+                    langCode = langCode
                 )
                 cacheInPlayRepo(_uiState.value)
-            }
-
-            if (tailBatch.isNotEmpty()) {
-                val tailResolved = gamesFeedRepository.resolveLockupBatch(
-                    lockups = tailBatch,
-                    existingPool = knownPlayPool,
-                    langCode = langCode,
-                    maxItems = MAX_SHELF_GAMES
-                )
-                if (activeFeedKey != keySnapshot) return
-
-                val merged = (firstResolved + tailResolved)
-                    .distinctBy { it.packageName }
-                    .take(MAX_SHELF_GAMES)
-                applyResolvedLockupShelf(
-                    shelfId = shelfId,
-                    title = rawShelf.title,
-                    apps = merged,
-                    finalStage = true
-                )
-                cacheInPlayRepo(_uiState.value)
-            } else if (firstResolved.size < MIN_SHELF_GAMES) {
+            } else if (!needsTail) {
                 applyResolvedLockupShelf(
                     shelfId = shelfId,
                     title = rawShelf.title,
                     apps = firstResolved,
-                    finalStage = true
+                    finalStage = true,
+                    seeAllUrl = rawShelf.seeAllUrl,
+                    langCode = langCode
                 )
+                cacheInPlayRepo(_uiState.value)
             }
 
-            persistCurrentState(keySnapshot.first, keySnapshot.second, _uiState.value)
+            if (needsTail) {
+                fastResolvedById[shelfId] = firstResolved
+                synchronized(queueLock) {
+                    if (shelfId !in claimedTailShelfIds) {
+                        tailEnrichmentQueue.addLast(shelfId)
+                    }
+                }
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            Log.w(TAG, "Two-stage resolve failed for shelf=$shelfId: ${t.message}")
-            _uiState.update { cur ->
-                val filtered = cur.shelves.filterNot { it.id == shelfId }
-                cur.copy(
-                    shelves = filtered.toImmutableList(),
-                    allShelvesSettled = filtered.none { it.loadState != GamesShelfLoadState.RESOLVED }
+            hadTransientFailure.set(true)
+            Log.w(TAG, "Pass-1 resolve failed for shelf=$shelfId: ${t.message}")
+            if (priorResolvedById[shelfId] == null) {
+                _uiState.update { cur ->
+                    val filtered = cur.shelves.filterNot { it.id == shelfId }
+                    cur.copy(
+                        shelves = filtered.toImmutableList(),
+                        allShelvesSettled = filtered.none { it.loadState != GamesShelfLoadState.RESOLVED }
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun resolveShelfPass2(
+        shelfId: String,
+        keySnapshot: Pair<String, String>
+    ) {
+        val rawShelf = rawShelvesById[shelfId] ?: return
+        val langCode = keySnapshot.second
+        val bypassNeg = currentBypassNegativeCache
+        val firstResolved = fastResolvedById.remove(shelfId).orEmpty()
+        try {
+            val tailBatch = rawShelf.lockups.drop(FAST_BATCH_SIZE)
+            val resolvedCombined = if (tailBatch.isNotEmpty() && firstResolved.size < MAX_SHELF_GAMES) {
+                val tailResolved = gamesFeedRepository.resolveLockupBatch(
+                    lockups = tailBatch,
+                    existingPool = knownPlayPool,
+                    langCode = langCode,
+                    maxItems = MAX_SHELF_GAMES,
+                    bypassNegativeCache = bypassNeg
                 )
+                if (activeFeedKey != keySnapshot) return
+                (firstResolved + tailResolved)
+                    .distinctBy { it.packageName }
+                    .take(MAX_SHELF_GAMES)
+            } else {
+                firstResolved
+            }
+
+            val expanded = if (resolvedCombined.size in 1 until 9) {
+                gamesFeedRepository.expandSparseShelfIfNeeded(
+                    shelfId = shelfId,
+                    title = rawShelf.title,
+                    currentApps = resolvedCombined,
+                    seeAllUrl = rawShelf.seeAllUrl,
+                    existingPool = knownPlayPool,
+                    langCode = langCode,
+                    targetCount = 12
+                )
+            } else {
+                resolvedCombined
+            }
+            if (activeFeedKey != keySnapshot) return
+
+            applyResolvedLockupShelf(
+                shelfId = shelfId,
+                title = rawShelf.title,
+                apps = expanded,
+                finalStage = true,
+                seeAllUrl = rawShelf.seeAllUrl,
+                remainingLockups = rawShelf.lockups.drop(MAX_SHELF_GAMES),
+                langCode = langCode
+            )
+            cacheInPlayRepo(_uiState.value)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            hadTransientFailure.set(true)
+            Log.w(TAG, "Pass-2 tail resolve failed for shelf=$shelfId: ${t.message}")
+            if (firstResolved.size < MIN_SHELF_GAMES && priorResolvedById[shelfId] == null) {
+                _uiState.update { cur ->
+                    val filtered = cur.shelves.filterNot { it.id == shelfId }
+                    cur.copy(
+                        shelves = filtered.toImmutableList(),
+                        allShelvesSettled = filtered.none { it.loadState != GamesShelfLoadState.RESOLVED }
+                    )
+                }
             }
         }
     }
@@ -679,9 +935,13 @@ internal class GamesViewModel(
         shelfId: String,
         title: String,
         apps: List<AppInfo>,
-        finalStage: Boolean
+        finalStage: Boolean,
+        seeAllUrl: String? = null,
+        remainingLockups: List<com.ios27.appstore.data.remote.apple.GamesAppleLockup> = emptyList(),
+        langCode: String = "en"
     ) {
         val installedVersions = InstalledPackageMonitor.currentInstalledVersions()
+        val prior = priorResolvedById[shelfId]
         _uiState.update { cur ->
             val updated = ArrayList<GamesShelfUiModel>(cur.shelves.size)
             for (s in cur.shelves) {
@@ -690,13 +950,22 @@ internal class GamesViewModel(
                     continue
                 }
                 if (apps.size >= MIN_SHELF_GAMES) {
-                    GamesResolvedShelfCache.put(s.id, title.ifBlank { s.title }, apps)
+                    GamesResolvedShelfCache.put(
+                        shelfId = s.id,
+                        title = title.ifBlank { s.title },
+                        apps = apps,
+                        seeAllUrl = seeAllUrl,
+                        remainingLockups = remainingLockups,
+                        langCode = langCode
+                    )
                     updated += s.copy(
                         loadState = GamesShelfLoadState.RESOLVED,
                         apps = apps.toImmutableList()
                     )
                 } else if (!finalStage) {
                     updated += s
+                } else if (prior != null) {
+                    updated += prior
                 }
             }
             val next = cur.copy(
@@ -712,6 +981,7 @@ internal class GamesViewModel(
         events: List<GamesMatchedEventRecord>
     ) {
         val installedVersions = InstalledPackageMonitor.currentInstalledVersions()
+        val prior = priorResolvedById[shelfId]
         _uiState.update { cur ->
             val updated = ArrayList<GamesShelfUiModel>(cur.shelves.size)
             for (s in cur.shelves) {
@@ -724,6 +994,8 @@ internal class GamesViewModel(
                         loadState = GamesShelfLoadState.RESOLVED,
                         events = events.map { it.toEventUi() }.toImmutableList()
                     )
+                } else if (prior != null) {
+                    updated += prior
                 }
             }
             val next = cur.copy(
@@ -769,7 +1041,12 @@ internal class GamesViewModel(
         cacheInPlayRepo(state)
     }
 
-    private fun persistCurrentState(storefront: String, langCode: String, state: GamesUiState) {
+    private fun persistCurrentState(
+        storefront: String,
+        langCode: String,
+        state: GamesUiState,
+        isComplete: Boolean
+    ) {
         if (!state.hasContent) return
         val snapshot = GamesTabDiskSnapshot(
             storefront = storefront,
@@ -857,7 +1134,8 @@ internal class GamesViewModel(
                     )
                 },
             savedAtMs = System.currentTimeMillis(),
-            fetchedAtMillis = lastFetchedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            fetchedAtMillis = lastFetchedAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
+            isComplete = isComplete
         )
         viewModelScope.launch(Dispatchers.IO) {
             gamesFeedRepository.saveDiskSnapshot(snapshot)
@@ -900,8 +1178,11 @@ internal class GamesViewModel(
             GooglePlayAuthManager.accountChangeVersion
                 .drop(1)
                 .collect {
+                    (repository as? PlayAppRepository)?.invalidateLiveCache(clearArcadeSnapshot = false)
+                    gamesFeedRepository.invalidateSnapshotsKeepPackageMappings()
                     activeFeedKey = null
-                    gamesFeedRepository.invalidateAllCaches()
+                    lastFetchedAtMillis = 0L
+                    isActiveSnapshotComplete = false
                     startLoading(forceRefresh = true)
                 }
         }
@@ -1017,10 +1298,10 @@ internal class GamesViewModel(
     companion object {
         private const val TAG = "GamesViewModel"
         private const val WAVE0_HERO_COUNT = 8
-        private const val FAST_BATCH_SIZE = 9
-        private const val MIN_SHELF_GAMES = 3
+        private const val FAST_BATCH_SIZE = 6
+        private const val MIN_SHELF_GAMES = 2
         private const val MAX_SHELF_GAMES = 15
-        private const val MAX_CONCURRENT_SHELVES = 2
+        private const val MAX_CONCURRENT_SHELVES = 3
         private const val LOOKAHEAD_SHELVES = 4
 
         // Stable Apple genre / grouping IDs mapped directly to Google Play game categories

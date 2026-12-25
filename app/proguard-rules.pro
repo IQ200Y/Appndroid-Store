@@ -5,20 +5,6 @@
 -keepattributes RuntimeVisibleAnnotations,RuntimeVisibleParameterAnnotations,RuntimeVisibleTypeAnnotations
 
 # -----------------------------------------------------------------------------
-# Xposed hook entry points (W7) and Xposed API surface.
-# The hook class is loaded reflectively by the Xposed framework.
-# -----------------------------------------------------------------------------
--keep class com.ios27.appstore.xposed.** { *; }
--keep class de.robv.android.xposed.** { *; }
--keepclasseswithmembers class * {
-    public static void handleLoadPackage(de.robv.android.xposed.callbacks.XC_LoadPackage$LoadPackageParam);
-}
--keepclassmembers class * {
-    @de.robv.android.xposed.* *;
-}
--dontwarn de.robv.android.xposed.**
-
-# -----------------------------------------------------------------------------
 # WorkManager background workers & App components
 # -----------------------------------------------------------------------------
 -keep class com.ios27.appstore.data.sync.** { *; }
@@ -118,6 +104,10 @@
 -keep class moe.shizuku.** { *; }
 -keep interface moe.shizuku.** { *; }
 -keep class com.ios27.appstore.installer.root.ShizukuInstallUserService { *; }
+-keep class com.ios27.appstore.installer.root.DhizukuInstallUserService { *; }
+-keep class com.rosan.dhizuku.** { *; }
+-keep interface com.rosan.dhizuku.** { *; }
+-dontwarn com.rosan.dhizuku.**
 -keep class com.ios27.appstore.installer.root.IShellInstallService** { *; }
 -keep class com.ios27.appstore.installer.root.IShellProgressCallback** { *; }
 -keep class com.ios27.appstore.ui.components.EmailCaptureBridge { *; }

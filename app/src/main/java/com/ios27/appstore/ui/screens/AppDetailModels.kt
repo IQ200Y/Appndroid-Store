@@ -6,6 +6,12 @@ import com.ios27.appstore.data.repos.PaidOwnershipState
 
 enum class ScreenshotOrientation { PORTRAIT, LANDSCAPE, SQUARE, UNKNOWN }
 
+enum class AppCompatibilityState {
+    COMPATIBLE,
+    INCOMPATIBLE,
+    UNKNOWN
+}
+
 @Immutable
 data class ScreenshotMedia(
     val url: String,
@@ -110,12 +116,14 @@ data class AppDetailUiState(
     val developerName: String = "",
     val developerId: String = "",
     val iconUrl: String? = null,
+    val heroBannerUrl: String? = null,
     val hasInAppPurchases: Boolean = false,
+    val offersIap: Boolean? = null,
     val iapRangeText: String? = null,
     val rating: Float = 0f,
     val ratingCount: Long = 0L,
     val ratingCountFormatted: String = "",
-    val ageRating: String = "4+",
+    val ageRating: String = "",
     val ageRatingDetail: String = "",
     val downloadsFormatted: String = "",
     val chartRank: Int = 0,
@@ -125,15 +133,19 @@ data class AppDetailUiState(
     val chartRankFeedKey: String? = null,
     val languageFeedKey: String? = null,
     val sizeBytes: Long = 0L,
-    val sizeFormatted: String = "Varies with device",
+    val sizeFormatted: String = "",
     val sizeNumberOnly: String = "",
     val sizeUnitOnly: String = "",
-    val primaryLanguageCode: String = "EN",
+    val primaryLanguageCode: String = "",
     val additionalLanguagesCount: Int = 0,
-    val languagesSummary: String = "English",
-    val languagesExpanded: String = "English",
-    val minAndroidVersion: String = "Android 8.0 or later",
-    val compatibilityExpanded: String = "Works on this Android device · Requires Android 8.0 or later",
+    val languagesSummary: String = "",
+    val languagesExpanded: String = "",
+    val minAndroidVersion: String = "",
+    val minSdkVersion: Int? = null,
+    val supportedAbis: List<String> = emptyList(),
+    val compatibilityState: AppCompatibilityState = AppCompatibilityState.UNKNOWN,
+    val compatibilityReason: String? = null,
+    val compatibilityExpanded: String = "",
     val versionName: String = "",
     val updatedDate: String = "",
     val updatedRelative: String = "",
@@ -161,6 +173,7 @@ data class AppDetailUiState(
     val youMightAlsoLike: List<AppInfo> = emptyList(),
     val youMightAlsoLikeFeedKey: String? = null,
     val paidOwnershipState: PaidOwnershipState = PaidOwnershipState.FREE,
+    val isGooglePlaySource: Boolean = true,
     val isArchivedSource: Boolean = false,
     val isArchivedDelisted: Boolean = false
 )

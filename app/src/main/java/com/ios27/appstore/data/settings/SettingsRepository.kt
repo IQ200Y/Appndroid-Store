@@ -58,7 +58,15 @@ object SettingsRepository {
     private const val KEY_NAV_LIQUID_SELECTION = "nav_liquid_selection"
     private const val KEY_NAV_DEFAULT_ICON_COLOR = "nav_default_icon_color"
     private const val KEY_NAV_BAR_POSITION = "nav_bar_position"
+    private const val KEY_NAV_BAR_WIDTH_LEVEL = "nav_bar_width_level"
     private const val KEY_NAV_DISPLAY_MODE = "nav_display_mode"
+    private const val KEY_SIDE_NAV_BAR_EDGE = "side_nav_bar_edge"
+    private const val KEY_SIDE_NAV_BAR_VERTICAL_BIAS = "side_nav_bar_vertical_bias"
+    private const val KEY_FOLDABLE_DETECTED = "foldable_device_detected"
+    private const val KEY_FOLD_AUTO_SIDE_APPLIED = "fold_auto_side_applied"
+    private const val KEY_FOLD_INNER_LAYOUT_MODE = "fold_inner_layout_mode"
+    private const val KEY_FOLD_DUAL_TAB_DETAIL_MODE = "fold_dual_tab_detail_mode"
+    const val DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS = 0.80f
     private const val KEY_GLASS_BUTTONS_STYLE = "glass_buttons_style"
     private const val KEY_GLASS_POPUPS_STYLE = "glass_popups_style"
     private const val KEY_GLASS_CONTROLS_STYLE = "glass_controls_style"
@@ -66,6 +74,12 @@ object SettingsRepository {
     private const val KEY_GLASS_INTERACTIVE_DRAG = "glass_interactive_drag"
     private const val KEY_GLASS_METABALL_CONTACT = "glass_metaball_contact"
     private const val KEY_GLASS_AUTO_FALLBACK = "glass_auto_fallback"
+    private const val KEY_GLASS_APPLY_BAR_TUNING_TO_ALL = "lg_apply_bar_tuning_to_all"
+    private const val KEY_ADVANCED_GLASS_CUSTOMIZATION = "advanced_glass_customization"
+    private const val KEY_GLASS_CUSTOM_BUTTONS_TUNING = "lg_custom_buttons_tuning"
+    private const val KEY_GLASS_CUSTOM_POPUPS_TUNING = "lg_custom_popups_tuning"
+    private const val KEY_GLASS_CUSTOM_CONTROLS_TUNING = "lg_custom_controls_tuning"
+    private const val KEY_GLASS_CUSTOM_CARDS_TUNING = "lg_custom_cards_tuning"
     private const val KEY_TAB_ORDER = "tab_order"
     private const val KEY_AVATAR_GOOGLE_URL = "avatar_google_url"
     private const val KEY_AVATAR_CUSTOM_PATH = "avatar_custom_path"
@@ -87,14 +101,23 @@ object SettingsRepository {
     private const val KEY_PREFERRED_TRANSLATE_LANG_CODE = "preferred_translate_lang_code"
     private const val KEY_FAVORITE_TRANSLATE_LANG_CODES = "favorite_translate_lang_codes"
     private const val KEY_SHOW_GO_TO_PLAY_BUTTON = "show_go_to_play_button"
+    private const val KEY_EXTERNAL_STORE_TARGET = "external_store_target"
     private const val KEY_SHOW_APP_MIRROR_SELECTOR = "show_app_mirror_selector"
     private const val KEY_SHOW_VERSIONS_BUTTON = "show_versions_button"
     private const val KEY_SHOW_GITHUB_QUICK_BUTTON = "show_github_quick_button"
+    private const val KEY_MERGE_UPDATES_WITH_INSTALLED = "merge_updates_with_installed"
+    private const val KEY_MOVE_INSTALLED_APPS_TO_SETTINGS = "move_installed_apps_to_settings"
+    private const val KEY_AUTO_FOCUS_SEARCH_ON_TAB_TAP = "auto_focus_search_on_tab_tap"
+    private const val KEY_SHOW_APP_PAGE_BANNERS = "show_app_page_banners"
+    private const val KEY_SHOW_DOWNLOAD_TIME_REMAINING = "show_download_time_remaining"
     private const val KEY_ENABLE_ARCHIVED_APPS = "enable_archived_apps"
+    private const val KEY_PERFORMANCE_MODE = "performance_mode"
     private const val KEY_DOWNLOAD_NOTIFICATIONS_ENABLED = "download_notifications_enabled"
     private const val KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED = "recommendation_notifications_enabled"
     private const val KEY_UPDATE_NOTIFICATIONS_ENABLED = "update_notifications_enabled"
     private const val KEY_AUTO_UPDATE_APPS_ENABLED = "auto_update_apps_enabled"
+    private const val KEY_AUTO_UPDATE_SCOPE = "auto_update_scope"
+    private const val KEY_AUTO_UPDATE_SELECTED_PACKAGES = "auto_update_selected_packages"
     private const val KEY_INCLUDE_SIDELOADED_UPDATES = "include_sideloaded_updates"
     private const val KEY_AUTO_DELETE_APKS_AFTER_INSTALL = "auto_delete_apks_after_install"
     private const val KEY_MAX_CONCURRENT_DOWNLOADS = "max_concurrent_downloads"
@@ -283,6 +306,14 @@ object SettingsRepository {
         val displayModeName = prefs.getString(KEY_NAV_DISPLAY_MODE, defaults.displayMode.name)
         val displayMode = NavBarDisplayMode.entries.firstOrNull { it.name == displayModeName }
             ?: defaults.displayMode
+        val sideEdgeName = prefs.getString(KEY_SIDE_NAV_BAR_EDGE, SideNavBarEdge.RIGHT.name)
+        val sideNavBarEdge = SideNavBarEdge.entries.firstOrNull { it.name == sideEdgeName }
+            ?: SideNavBarEdge.RIGHT
+        val rawSideBias = prefs.getFloat(
+            KEY_SIDE_NAV_BAR_VERTICAL_BIAS,
+            DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS
+        )
+        val sideNavBarVerticalBias = clampSideNavBarVerticalBias(rawSideBias)
 
         val navConfig = clampNavBarConfig(
             LiquidGlassNavBarConfig(
@@ -315,7 +346,8 @@ object SettingsRepository {
                     defaults.defaultIconColor
                 ),
                 barPosition = barPosition,
-                displayMode = displayMode
+                displayMode = displayMode,
+                barWidthLevel = prefs.getInt(KEY_NAV_BAR_WIDTH_LEVEL, defaults.barWidthLevel)
             )
         )
 
@@ -344,6 +376,26 @@ object SettingsRepository {
             autoPerformanceFallback = prefs.getBoolean(
                 KEY_GLASS_AUTO_FALLBACK,
                 glassDefaults.autoPerformanceFallback
+            ),
+            advancedCustomizationEnabled = prefs.getBoolean(
+                KEY_ADVANCED_GLASS_CUSTOMIZATION,
+                false
+            ),
+            applyBarTuningToAll = prefs.getBoolean(
+                KEY_GLASS_APPLY_BAR_TUNING_TO_ALL,
+                glassDefaults.applyBarTuningToAll
+            ),
+            customButtonsTuning = parseOpticalTuningJson(
+                prefs.getString(KEY_GLASS_CUSTOM_BUTTONS_TUNING, null)
+            ),
+            customPopupsTuning = parseOpticalTuningJson(
+                prefs.getString(KEY_GLASS_CUSTOM_POPUPS_TUNING, null)
+            ),
+            customControlsTuning = parseOpticalTuningJson(
+                prefs.getString(KEY_GLASS_CUSTOM_CONTROLS_TUNING, null)
+            ),
+            customCardsTuning = parseOpticalTuningJson(
+                prefs.getString(KEY_GLASS_CUSTOM_CARDS_TUNING, null)
             )
         )
 
@@ -412,18 +464,53 @@ object SettingsRepository {
             DEFAULT_FAVORITE_TRANSLATE_LANGS
         }
         val showGoToPlayButton = prefs.getBoolean(KEY_SHOW_GO_TO_PLAY_BUTTON, true)
+        val externalStoreTarget = ExternalStoreTarget.fromStorageKey(
+            prefs.getString(KEY_EXTERNAL_STORE_TARGET, null)
+        )
         val showAppMirrorSelector = prefs.getBoolean(KEY_SHOW_APP_MIRROR_SELECTOR, true)
         val showVersionsButton = prefs.getBoolean(KEY_SHOW_VERSIONS_BUTTON, true)
         val showGitHubQuickButton = prefs.getBoolean(KEY_SHOW_GITHUB_QUICK_BUTTON, false)
+        val mergeUpdatesWithInstalled = prefs.getBoolean(KEY_MERGE_UPDATES_WITH_INSTALLED, false)
+        val moveInstalledAppsToSettings = prefs.getBoolean(KEY_MOVE_INSTALLED_APPS_TO_SETTINGS, false)
+        val autoFocusSearchOnTabTap = prefs.getBoolean(KEY_AUTO_FOCUS_SEARCH_ON_TAB_TAP, true)
+        val showAppPageBanners = prefs.getBoolean(KEY_SHOW_APP_PAGE_BANNERS, true)
+        val showDownloadTimeRemaining = prefs.getBoolean(KEY_SHOW_DOWNLOAD_TIME_REMAINING, false)
+        val advancedGlassCustomization = prefs.getBoolean(KEY_ADVANCED_GLASS_CUSTOMIZATION, false)
         val enableArchivedApps = prefs.getBoolean(KEY_ENABLE_ARCHIVED_APPS, true)
+        val performanceMode = runCatching {
+            val raw = prefs.getString(KEY_PERFORMANCE_MODE, PerformanceMode.QUALITY.name)
+            if (raw.isNullOrBlank()) PerformanceMode.QUALITY else PerformanceMode.valueOf(raw)
+        }.getOrDefault(PerformanceMode.QUALITY)
         val downloadNotificationsEnabled = prefs.getBoolean(KEY_DOWNLOAD_NOTIFICATIONS_ENABLED, true)
         val recommendationNotificationsEnabled =
             prefs.getBoolean(KEY_RECOMMENDATION_NOTIFICATIONS_ENABLED, true)
         val updateNotificationsEnabled = prefs.getBoolean(KEY_UPDATE_NOTIFICATIONS_ENABLED, true)
         val autoUpdateAppsEnabled = prefs.getBoolean(KEY_AUTO_UPDATE_APPS_ENABLED, false)
+        val autoUpdateScope = runCatching {
+            val raw = prefs.getString(KEY_AUTO_UPDATE_SCOPE, AutoUpdateScope.ALL_APPS.name)
+            if (raw.isNullOrBlank()) AutoUpdateScope.ALL_APPS else AutoUpdateScope.valueOf(raw)
+        }.getOrDefault(AutoUpdateScope.ALL_APPS)
+        val autoUpdateSelectedPackages = prefs.getStringSet(KEY_AUTO_UPDATE_SELECTED_PACKAGES, emptySet())
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.toSet()
+            ?: emptySet()
         val includeSideloadedUpdates = prefs.getBoolean(KEY_INCLUDE_SIDELOADED_UPDATES, false)
         val autoDeleteApksAfterInstall = prefs.getBoolean(KEY_AUTO_DELETE_APKS_AFTER_INSTALL, true)
         val maxConcurrentDownloads = prefs.getInt(KEY_MAX_CONCURRENT_DOWNLOADS, 3).coerceIn(1, 5)
+        val isFoldableDeviceDetected = prefs.getBoolean(KEY_FOLDABLE_DETECTED, false)
+        val foldInnerLayoutName = prefs.getString(
+            KEY_FOLD_INNER_LAYOUT_MODE,
+            FoldInnerLayoutMode.DUAL_TAB.name
+        )
+        val foldInnerLayoutMode = FoldInnerLayoutMode.entries.firstOrNull { it.name == foldInnerLayoutName }
+            ?: FoldInnerLayoutMode.DUAL_TAB
+        val foldDualTabDetailName = prefs.getString(
+            KEY_FOLD_DUAL_TAB_DETAIL_MODE,
+            FoldDualTabDetailMode.SAME_HALF.name
+        )
+        val foldDualTabDetailMode = FoldDualTabDetailMode.entries.firstOrNull { it.name == foldDualTabDetailName }
+            ?: FoldDualTabDetailMode.SAME_HALF
 
         RegionManager.setMode(regionMode)
         synchronized(stateLock) {
@@ -453,14 +540,29 @@ object SettingsRepository {
                     preferredTranslateLangCode = preferredTranslateLangCode,
                     favoriteTranslateLangCodes = favoriteTranslateLangCodes,
                     showGoToPlayButton = showGoToPlayButton,
+                    externalStoreTarget = externalStoreTarget,
                     showAppMirrorSelector = showAppMirrorSelector,
                     showVersionsButton = showVersionsButton,
                     showGitHubQuickButton = showGitHubQuickButton,
+                    mergeUpdatesWithInstalled = mergeUpdatesWithInstalled,
+                    moveInstalledAppsToSettings = moveInstalledAppsToSettings,
+                    autoFocusSearchOnTabTap = autoFocusSearchOnTabTap,
+                    showAppPageBanners = showAppPageBanners,
+                    showDownloadTimeRemaining = showDownloadTimeRemaining,
+                    advancedGlassCustomization = advancedGlassCustomization,
+                    sideNavBarEdge = sideNavBarEdge,
+                    sideNavBarVerticalBias = sideNavBarVerticalBias,
+                    isFoldableDeviceDetected = isFoldableDeviceDetected,
+                    foldInnerLayoutMode = foldInnerLayoutMode,
+                    foldDualTabDetailMode = foldDualTabDetailMode,
                     enableArchivedApps = enableArchivedApps,
+                    performanceMode = performanceMode,
                     downloadNotificationsEnabled = downloadNotificationsEnabled,
                     recommendationNotificationsEnabled = recommendationNotificationsEnabled,
                     updateNotificationsEnabled = updateNotificationsEnabled,
                     autoUpdateAppsEnabled = autoUpdateAppsEnabled,
+                    autoUpdateScope = autoUpdateScope,
+                    autoUpdateSelectedPackages = autoUpdateSelectedPackages,
                     includeSideloadedUpdates = includeSideloadedUpdates,
                     autoDeleteApksAfterInstall = autoDeleteApksAfterInstall,
                     maxConcurrentDownloads = maxConcurrentDownloads
@@ -523,6 +625,108 @@ object SettingsRepository {
         }
     }
 
+    fun setSideNavBarEdge(context: Context, edge: SideNavBarEdge) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setSideNavBarEdgeInPrefs(prefs(appContext), edge)
+    }
+
+    internal fun setSideNavBarEdgeInPrefs(
+        prefs: SharedPreferences,
+        edge: SideNavBarEdge
+    ): Boolean {
+        synchronized(stateLock) {
+            if (_settings.value.sideNavBarEdge == edge) return false
+            updateSettings { it.copy(sideNavBarEdge = edge) }
+        }
+        prefs.edit().putString(KEY_SIDE_NAV_BAR_EDGE, edge.name).apply()
+        return true
+    }
+
+    fun setSideNavBarVerticalBias(context: Context, bias: Float) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setSideNavBarVerticalBiasInPrefs(prefs(appContext), bias)
+    }
+
+    fun onBookFoldableDetected(context: Context) {
+        val appContext = context.applicationContext
+        init(appContext)
+        onBookFoldableDetectedInPrefs(prefs(appContext))
+    }
+
+    internal fun onBookFoldableDetectedInPrefs(sharedPrefs: SharedPreferences) {
+        synchronized(stateLock) {
+            val alreadyAppliedAutoSide = sharedPrefs.getBoolean(KEY_FOLD_AUTO_SIDE_APPLIED, false)
+            val alreadyDetected = _settings.value.isFoldableDeviceDetected
+            val shouldAutoSwitchSide = !alreadyAppliedAutoSide && !sharedPrefs.contains(KEY_NAV_BAR_POSITION)
+            if (alreadyDetected && alreadyAppliedAutoSide) return
+
+            val nextNav = if (shouldAutoSwitchSide) {
+                _settings.value.navBarConfig.copy(barPosition = NavBarPosition.SIDE)
+            } else {
+                _settings.value.navBarConfig
+            }
+            updateSettings {
+                it.copy(
+                    isFoldableDeviceDetected = true,
+                    navBarConfig = nextNav
+                )
+            }
+            sharedPrefs.edit().apply {
+                putBoolean(KEY_FOLDABLE_DETECTED, true)
+                putBoolean(KEY_FOLD_AUTO_SIDE_APPLIED, true)
+                if (shouldAutoSwitchSide) {
+                    putString(KEY_NAV_BAR_POSITION, NavBarPosition.SIDE.name)
+                }
+            }.apply()
+        }
+    }
+
+    fun setFoldInnerLayoutMode(context: Context, mode: FoldInnerLayoutMode) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setFoldInnerLayoutModeInPrefs(prefs(appContext), mode)
+    }
+
+    internal fun setFoldInnerLayoutModeInPrefs(sharedPrefs: SharedPreferences, mode: FoldInnerLayoutMode) {
+        synchronized(stateLock) {
+            if (_settings.value.foldInnerLayoutMode == mode) return
+            updateSettings { it.copy(foldInnerLayoutMode = mode) }
+            sharedPrefs.edit().putString(KEY_FOLD_INNER_LAYOUT_MODE, mode.name).apply()
+        }
+    }
+
+    fun setFoldDualTabDetailMode(context: Context, mode: FoldDualTabDetailMode) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setFoldDualTabDetailModeInPrefs(prefs(appContext), mode)
+    }
+
+    internal fun setFoldDualTabDetailModeInPrefs(sharedPrefs: SharedPreferences, mode: FoldDualTabDetailMode) {
+        synchronized(stateLock) {
+            if (_settings.value.foldDualTabDetailMode == mode) return
+            updateSettings { it.copy(foldDualTabDetailMode = mode) }
+            sharedPrefs.edit().putString(KEY_FOLD_DUAL_TAB_DETAIL_MODE, mode.name).apply()
+        }
+    }
+
+    internal fun setSideNavBarVerticalBiasInPrefs(
+        prefs: SharedPreferences,
+        bias: Float
+    ): Boolean {
+        val clamped = clampSideNavBarVerticalBias(bias)
+        synchronized(stateLock) {
+            if (_settings.value.sideNavBarVerticalBias == clamped) return false
+            updateSettings { it.copy(sideNavBarVerticalBias = clamped) }
+        }
+        prefs.edit().putFloat(KEY_SIDE_NAV_BAR_VERTICAL_BIAS, clamped).apply()
+        return true
+    }
+
+    internal fun clampSideNavBarVerticalBias(raw: Float): Float =
+        if (raw.isFinite()) raw.coerceIn(0f, 1f) else DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS
+
     fun resetNavBarDefaults(context: Context) {
         updateNavBarConfig(context) { LiquidGlassNavBarConfig.Default }
     }
@@ -548,6 +752,59 @@ object SettingsRepository {
                 putLiquidGlassConfig(updated)
             }.apply()
         }
+    }
+
+    fun setApplyBarTuningToAll(context: Context, enabled: Boolean) {
+        updateLiquidGlassConfig(context) { it.copy(applyBarTuningToAll = enabled) }
+    }
+
+    internal fun setApplyBarTuningToAllInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        updateLiquidGlassConfigInPrefs(prefs) { it.copy(applyBarTuningToAll = enabled) }
+    }
+
+    fun setAdvancedGlassCustomization(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setAdvancedGlassCustomizationInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setAdvancedGlassCustomizationInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            val current = _settings.value
+            if (current.advancedGlassCustomization == enabled &&
+                current.liquidGlassConfig.advancedCustomizationEnabled == enabled
+            ) {
+                return
+            }
+            updateSettings {
+                it.copy(
+                    advancedGlassCustomization = enabled,
+                    liquidGlassConfig = it.liquidGlassConfig.copy(
+                        advancedCustomizationEnabled = enabled
+                    )
+                )
+            }
+            prefs.edit().putBoolean(KEY_ADVANCED_GLASS_CUSTOMIZATION, enabled).apply()
+        }
+    }
+
+    fun setCustomSurfaceTuning(
+        context: Context,
+        section: GlassSurfaceSection,
+        tuning: GlassSurfaceOpticalTuning?
+    ) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setCustomSurfaceTuningInPrefs(prefs(appContext), section, tuning)
+    }
+
+    internal fun setCustomSurfaceTuningInPrefs(
+        prefs: SharedPreferences,
+        section: GlassSurfaceSection,
+        tuning: GlassSurfaceOpticalTuning?
+    ) {
+        val clamped = tuning?.let { clampOpticalTuning(it) }
+        updateLiquidGlassConfigInPrefs(prefs) { it.withCustomTuning(section, clamped) }
     }
 
     fun applyGlassPreset(context: Context, style: GlassSurfaceStyle) {
@@ -595,21 +852,33 @@ object SettingsRepository {
 
     internal fun resetAllGlassDefaultsInPrefs(prefs: SharedPreferences) {
         synchronized(stateLock) {
-            val defaultGlass = LiquidGlassConfig.Default
-            val defaultNav = LiquidGlassNavBarConfig.Default
             val current = _settings.value
-            if (current.liquidGlassConfig == defaultGlass && current.navBarConfig == defaultNav) {
+            val defaultGlass = LiquidGlassConfig.Default.copy(
+                advancedCustomizationEnabled = current.advancedGlassCustomization
+            )
+            val defaultNav = LiquidGlassNavBarConfig.Default
+            val defaultEdge = SideNavBarEdge.RIGHT
+            val defaultBias = DEFAULT_SIDE_NAV_BAR_VERTICAL_BIAS
+            if (current.liquidGlassConfig == defaultGlass &&
+                current.navBarConfig == defaultNav &&
+                current.sideNavBarEdge == defaultEdge &&
+                current.sideNavBarVerticalBias == defaultBias
+            ) {
                 return
             }
             updateSettings {
                 it.copy(
                     liquidGlassConfig = defaultGlass,
-                    navBarConfig = defaultNav
+                    navBarConfig = defaultNav,
+                    sideNavBarEdge = defaultEdge,
+                    sideNavBarVerticalBias = defaultBias
                 )
             }
             prefs.edit().apply {
                 putLiquidGlassConfig(defaultGlass)
                 putNavBarConfig(defaultNav)
+                putString(KEY_SIDE_NAV_BAR_EDGE, defaultEdge.name)
+                putFloat(KEY_SIDE_NAV_BAR_VERTICAL_BIAS, defaultBias)
             }.apply()
         }
     }
@@ -921,6 +1190,23 @@ object SettingsRepository {
         }
     }
 
+    fun setExternalStoreTarget(context: Context, target: ExternalStoreTarget) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setExternalStoreTargetInPrefs(prefs(appContext), target)
+    }
+
+    internal fun setExternalStoreTargetInPrefs(
+        prefs: SharedPreferences,
+        target: ExternalStoreTarget
+    ) {
+        synchronized(stateLock) {
+            if (_settings.value.externalStoreTarget == target) return
+            updateSettings { it.copy(externalStoreTarget = target) }
+            prefs.edit().putString(KEY_EXTERNAL_STORE_TARGET, target.storageKey).apply()
+        }
+    }
+
     fun setShowAppMirrorSelector(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
         init(appContext)
@@ -963,6 +1249,76 @@ object SettingsRepository {
         }
     }
 
+    fun setMergeUpdatesWithInstalled(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setMergeUpdatesWithInstalledInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setMergeUpdatesWithInstalledInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.mergeUpdatesWithInstalled == enabled) return
+            updateSettings { it.copy(mergeUpdatesWithInstalled = enabled) }
+            prefs.edit().putBoolean(KEY_MERGE_UPDATES_WITH_INSTALLED, enabled).apply()
+        }
+    }
+
+    fun setMoveInstalledAppsToSettings(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setMoveInstalledAppsToSettingsInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setMoveInstalledAppsToSettingsInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.moveInstalledAppsToSettings == enabled) return
+            updateSettings { it.copy(moveInstalledAppsToSettings = enabled) }
+            prefs.edit().putBoolean(KEY_MOVE_INSTALLED_APPS_TO_SETTINGS, enabled).apply()
+        }
+    }
+
+    fun setAutoFocusSearchOnTabTap(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setAutoFocusSearchOnTabTapInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setAutoFocusSearchOnTabTapInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.autoFocusSearchOnTabTap == enabled) return
+            updateSettings { it.copy(autoFocusSearchOnTabTap = enabled) }
+            prefs.edit().putBoolean(KEY_AUTO_FOCUS_SEARCH_ON_TAB_TAP, enabled).apply()
+        }
+    }
+
+    fun setShowAppPageBanners(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setShowAppPageBannersInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setShowAppPageBannersInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.showAppPageBanners == enabled) return
+            updateSettings { it.copy(showAppPageBanners = enabled) }
+            prefs.edit().putBoolean(KEY_SHOW_APP_PAGE_BANNERS, enabled).apply()
+        }
+    }
+
+    fun setShowDownloadTimeRemaining(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setShowDownloadTimeRemainingInPrefs(prefs(appContext), enabled)
+    }
+
+    internal fun setShowDownloadTimeRemainingInPrefs(prefs: SharedPreferences, enabled: Boolean) {
+        synchronized(stateLock) {
+            if (_settings.value.showDownloadTimeRemaining == enabled) return
+            updateSettings { it.copy(showDownloadTimeRemaining = enabled) }
+            prefs.edit().putBoolean(KEY_SHOW_DOWNLOAD_TIME_REMAINING, enabled).apply()
+        }
+    }
+
     fun setEnableArchivedApps(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
         init(appContext)
@@ -974,6 +1330,20 @@ object SettingsRepository {
             if (_settings.value.enableArchivedApps == enabled) return
             updateSettings { it.copy(enableArchivedApps = enabled) }
             prefs.edit().putBoolean(KEY_ENABLE_ARCHIVED_APPS, enabled).apply()
+        }
+    }
+
+    fun setPerformanceMode(context: Context, mode: PerformanceMode) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setPerformanceModeInPrefs(prefs(appContext), mode)
+    }
+
+    internal fun setPerformanceModeInPrefs(prefs: SharedPreferences, mode: PerformanceMode) {
+        synchronized(stateLock) {
+            if (_settings.value.performanceMode == mode) return
+            updateSettings { it.copy(performanceMode = mode) }
+            prefs.edit().putString(KEY_PERFORMANCE_MODE, mode.name).apply()
         }
     }
 
@@ -1075,6 +1445,65 @@ object SettingsRepository {
             runCatching { autoUpdateSettingChangeHookForTest?.invoke(enabled) }
         }
         return changed
+    }
+
+    fun setAutoUpdateScope(context: Context, scope: AutoUpdateScope) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setAutoUpdateScopeInPrefs(prefs(appContext), scope)
+    }
+
+    internal fun setAutoUpdateScopeInPrefs(
+        prefs: SharedPreferences,
+        scope: AutoUpdateScope
+    ): Boolean {
+        synchronized(stateLock) {
+            if (_settings.value.autoUpdateScope == scope) return false
+            updateSettings { it.copy(autoUpdateScope = scope) }
+        }
+        prefs.edit().putString(KEY_AUTO_UPDATE_SCOPE, scope.name).apply()
+        return true
+    }
+
+    fun toggleAutoUpdatePackage(context: Context, packageName: String) {
+        val appContext = context.applicationContext
+        init(appContext)
+        toggleAutoUpdatePackageInPrefs(prefs(appContext), packageName)
+    }
+
+    internal fun toggleAutoUpdatePackageInPrefs(
+        prefs: SharedPreferences,
+        packageName: String
+    ): Boolean {
+        val clean = packageName.trim()
+        if (clean.isEmpty()) return false
+        val updated = synchronized(stateLock) {
+            val current = _settings.value.autoUpdateSelectedPackages
+            val next = if (clean in current) current - clean else current + clean
+            updateSettings { it.copy(autoUpdateSelectedPackages = next) }
+            next
+        }
+        prefs.edit().putStringSet(KEY_AUTO_UPDATE_SELECTED_PACKAGES, HashSet(updated)).apply()
+        return true
+    }
+
+    fun setAutoUpdateSelectedPackages(context: Context, packages: Set<String>) {
+        val appContext = context.applicationContext
+        init(appContext)
+        setAutoUpdateSelectedPackagesInPrefs(prefs(appContext), packages)
+    }
+
+    internal fun setAutoUpdateSelectedPackagesInPrefs(
+        prefs: SharedPreferences,
+        packages: Set<String>
+    ): Boolean {
+        val clean = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        synchronized(stateLock) {
+            if (_settings.value.autoUpdateSelectedPackages == clean) return false
+            updateSettings { it.copy(autoUpdateSelectedPackages = clean) }
+        }
+        prefs.edit().putStringSet(KEY_AUTO_UPDATE_SELECTED_PACKAGES, HashSet(clean)).apply()
+        return true
     }
 
     fun setAutoDeleteApksAfterInstall(context: Context, enabled: Boolean) {
@@ -1522,8 +1951,77 @@ object SettingsRepository {
                 defaults.refractionAmountDp,
                 0f..64f
             ),
-            tintOpacity = safeFloat(config.tintOpacity, defaults.tintOpacity, 0f..1f)
+            tintOpacity = safeFloat(config.tintOpacity, defaults.tintOpacity, 0f..1f),
+            barWidthLevel = config.barWidthLevel.coerceIn(
+                LiquidGlassNavBarConfig.MIN_BAR_WIDTH_LEVEL,
+                LiquidGlassNavBarConfig.MAX_BAR_WIDTH_LEVEL
+            )
         )
+    }
+
+    internal fun clampOpticalTuning(tuning: GlassSurfaceOpticalTuning): GlassSurfaceOpticalTuning {
+        val defaults = GlassSurfaceOpticalTuning.Default
+        fun safeFloat(value: Float, fallback: Float, range: ClosedFloatingPointRange<Float>): Float =
+            (if (value.isFinite()) value else fallback).coerceIn(range.start, range.endInclusive)
+
+        return tuning.copy(
+            blurRadiusDp = safeFloat(tuning.blurRadiusDp, defaults.blurRadiusDp, 0f..32f),
+            refractionHeightDp = safeFloat(tuning.refractionHeightDp, defaults.refractionHeightDp, 0f..48f),
+            refractionAmountDp = safeFloat(tuning.refractionAmountDp, defaults.refractionAmountDp, 0f..64f),
+            tintOpacity = safeFloat(tuning.tintOpacity, defaults.tintOpacity, 0f..1f)
+        )
+    }
+
+    internal fun serializeOpticalTuningJson(tuning: GlassSurfaceOpticalTuning): String {
+        val c = clampOpticalTuning(tuning)
+        return buildString(192) {
+            append('{')
+            append("\"blurRadiusDp\":").append(c.blurRadiusDp).append(',')
+            append("\"refractionHeightDp\":").append(c.refractionHeightDp).append(',')
+            append("\"refractionAmountDp\":").append(c.refractionAmountDp).append(',')
+            append("\"tintOpacity\":").append(c.tintOpacity).append(',')
+            append("\"glassGlow\":").append(c.glassGlow).append(',')
+            append("\"edgeHighlight\":").append(c.edgeHighlight).append(',')
+            append("\"chromaticAberration\":").append(c.chromaticAberration).append(',')
+            append("\"depthEffect\":").append(c.depthEffect).append(',')
+            append("\"vibrancy\":").append(c.vibrancy).append(',')
+            append("\"shadowEnabled\":").append(c.shadowEnabled)
+            append('}')
+        }
+    }
+
+    internal fun parseOpticalTuningJson(raw: String?): GlassSurfaceOpticalTuning? {
+        if (raw.isNullOrBlank()) return null
+        return runCatching {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return null
+            val body = trimmed.substring(1, trimmed.length - 1).trim()
+            if (body.isEmpty()) return null
+            val fields = HashMap<String, String>(12)
+            for (entry in body.split(',')) {
+                val sep = entry.indexOf(':')
+                if (sep <= 0) continue
+                val key = entry.substring(0, sep).trim().trim('"')
+                val value = entry.substring(sep + 1).trim().trim('"')
+                if (key.isNotEmpty()) fields[key] = value
+            }
+            if (fields.isEmpty()) return null
+            val d = GlassSurfaceOpticalTuning.Default
+            clampOpticalTuning(
+                GlassSurfaceOpticalTuning(
+                    blurRadiusDp = fields["blurRadiusDp"]?.toFloatOrNull() ?: d.blurRadiusDp,
+                    refractionHeightDp = fields["refractionHeightDp"]?.toFloatOrNull() ?: d.refractionHeightDp,
+                    refractionAmountDp = fields["refractionAmountDp"]?.toFloatOrNull() ?: d.refractionAmountDp,
+                    tintOpacity = fields["tintOpacity"]?.toFloatOrNull() ?: d.tintOpacity,
+                    glassGlow = fields["glassGlow"]?.toBooleanStrictOrNull() ?: d.glassGlow,
+                    edgeHighlight = fields["edgeHighlight"]?.toBooleanStrictOrNull() ?: d.edgeHighlight,
+                    chromaticAberration = fields["chromaticAberration"]?.toBooleanStrictOrNull() ?: d.chromaticAberration,
+                    depthEffect = fields["depthEffect"]?.toBooleanStrictOrNull() ?: d.depthEffect,
+                    vibrancy = fields["vibrancy"]?.toBooleanStrictOrNull() ?: d.vibrancy,
+                    shadowEnabled = fields["shadowEnabled"]?.toBooleanStrictOrNull() ?: d.shadowEnabled
+                )
+            )
+        }.getOrNull()
     }
 
     private fun parseTabOrder(raw: String?): List<AppTab> {
@@ -1563,6 +2061,7 @@ object SettingsRepository {
         putBoolean(KEY_NAV_DEFAULT_ICON_COLOR, config.defaultIconColor)
         putString(KEY_NAV_BAR_POSITION, config.barPosition.name)
         putString(KEY_NAV_DISPLAY_MODE, config.displayMode.name)
+        putInt(KEY_NAV_BAR_WIDTH_LEVEL, config.clampedBarWidthLevel)
     }
 
     private fun SharedPreferences.Editor.putLiquidGlassConfig(config: LiquidGlassConfig) {
@@ -1573,6 +2072,14 @@ object SettingsRepository {
         putBoolean(KEY_GLASS_INTERACTIVE_DRAG, config.interactiveDragEnabled)
         putBoolean(KEY_GLASS_METABALL_CONTACT, config.metaballContactEnabled)
         putBoolean(KEY_GLASS_AUTO_FALLBACK, config.autoPerformanceFallback)
+        putBoolean(KEY_GLASS_APPLY_BAR_TUNING_TO_ALL, config.applyBarTuningToAll)
+        fun putOptionalTuning(key: String, tuning: GlassSurfaceOpticalTuning?) {
+            if (tuning == null) remove(key) else putString(key, serializeOpticalTuningJson(tuning))
+        }
+        putOptionalTuning(KEY_GLASS_CUSTOM_BUTTONS_TUNING, config.customButtonsTuning)
+        putOptionalTuning(KEY_GLASS_CUSTOM_POPUPS_TUNING, config.customPopupsTuning)
+        putOptionalTuning(KEY_GLASS_CUSTOM_CONTROLS_TUNING, config.customControlsTuning)
+        putOptionalTuning(KEY_GLASS_CUSTOM_CARDS_TUNING, config.customCardsTuning)
     }
 
     internal fun parseGlassSurfaceStyle(raw: String?): GlassSurfaceStyle {

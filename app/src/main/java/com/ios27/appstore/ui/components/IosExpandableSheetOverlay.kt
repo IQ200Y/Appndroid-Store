@@ -100,6 +100,7 @@ fun IosExpandableSheetOverlay(
     onExitAnimationFinished: () -> Unit,
     modifier: Modifier = Modifier,
     isScrolled: Boolean = false,
+    scrollReveal: ProgressiveBlurRevealState? = null,
     onBackPress: (() -> Unit)? = null,
     leadingAction: (@Composable (backdrop: Backdrop) -> Unit)? = null,
     trailingAction: (@Composable (backdrop: Backdrop) -> Unit)? = null,
@@ -334,7 +335,7 @@ fun IosExpandableSheetOverlay(
         val popupBackdrop = rememberLayerBackdrop()
         val sheetBackdrop = rememberLayerBackdrop()
         val sheetHaze = rememberHazeState()
-        val showTopBarBlur = visible && isScrolled
+        val showTopBarBlur = visible && (scrollReveal?.isVisible ?: isScrolled)
         val captureSheetBackdrop = !sheetMorphController.isActive &&
             ((visible && (glassConfig.needsButtonsLiveBackdrop || glassConfig.needsPopupsLiveBackdrop)) ||
                 (modalActive && glassConfig.needsPopupsLiveBackdrop))
@@ -434,7 +435,9 @@ fun IosExpandableSheetOverlay(
                                 hazeState = sheetHaze,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .alpha(topBarFadeAlpha),
+                                    .graphicsLayer {
+                                        alpha = ((scrollReveal?.alpha ?: 1f) * topBarFadeAlpha).coerceIn(0f, 1f)
+                                    },
                                 extraHeightBelowStatusBar = if (!layout.isTablet && expandFraction > 0.35f) 76.dp else 56.dp,
                                 blurRadius = 24.dp
                             )
@@ -443,7 +446,9 @@ fun IosExpandableSheetOverlay(
                                     .align(Alignment.TopCenter)
                                     .fillMaxWidth()
                                     .height(dynamicStatusPad + 72.dp)
-                                    .alpha(topBarFadeAlpha)
+                                    .graphicsLayer {
+                                        alpha = ((scrollReveal?.alpha ?: 1f) * topBarFadeAlpha).coerceIn(0f, 1f)
+                                    }
                                     .background(
                                         Brush.verticalGradient(
                                             colorStops = arrayOf(

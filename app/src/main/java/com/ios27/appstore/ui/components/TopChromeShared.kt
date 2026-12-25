@@ -188,7 +188,7 @@ fun IosProgressiveStatusBarBlur(
             .hazeBlur(
                 input = HazeInput.Sources(hazeState),
                 style = style,
-                performanceMode = HazePerformanceMode.Quality
+                performanceMode = LocalLiquidGlassConfig.current.effectiveHazePerformanceMode
             )
     )
 }

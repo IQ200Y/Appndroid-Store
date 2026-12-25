@@ -34,7 +34,8 @@ data class AppleEditorialHeroItem(
     val developerName: String,
     val iosBundleId: String = "",
     val artworkUrl: String,
-    val artworkBgColorArgb: Long? = null
+    val artworkBgColorArgb: Long? = null,
+    val videoUrl: String? = null
 )
 
 /**
@@ -50,7 +51,8 @@ data class AppleEditorialEventItem(
     val developerName: String,
     val iosBundleId: String = "",
     val artworkUrl: String,
-    val artworkBgColorArgb: Long? = null
+    val artworkBgColorArgb: Long? = null,
+    val videoUrl: String? = null
 )
 
 /**
@@ -231,7 +233,7 @@ class AppleEditorialSource internal constructor(
 
     companion object {
         private const val TAG = "AppleEditorial"
-        private const val CACHE_FILE_NAME = "apple_editorial_apps_v2.json"
+        private const val CACHE_FILE_NAME = "apple_editorial_apps_v3.json"
 
         const val APPS_PAGE_URL = "https://apps.apple.com/us/iphone/apps"
         const val TODAY_PAGE_URL = "https://apps.apple.com/us/iphone/today"
@@ -548,7 +550,7 @@ class AppleEditorialSource internal constructor(
         ): AppleEditorialFeed {
             if (feeds.isEmpty()) return AppleEditorialFeed(fetchedAtMs = fetchedAtMs)
             val mergedHeroes = ArrayList<AppleEditorialHeroItem>()
-            val seenHeroKeys = HashSet<String>()
+            val heroIndexByKey = HashMap<String, Int>()
             val mergedEvents = ArrayList<AppleEditorialEventItem>()
             val eventIndexByAppKey = HashMap<String, Int>()
             val seenEventKeys = HashSet<String>()
@@ -557,15 +559,30 @@ class AppleEditorialSource internal constructor(
                 for (hero in feed.heroes) {
                     if (hero.artworkUrl.isBlank()) continue
                     val key = normalizeDedupName(cleanDisplayName(hero.appName))
-                    if (key.isEmpty() || !seenHeroKeys.add(key)) continue
-                    mergedHeroes += hero
+                    if (key.isEmpty()) continue
+                    val existingIdx = heroIndexByKey[key]
+                    if (existingIdx == null) {
+                        heroIndexByKey[key] = mergedHeroes.size
+                        mergedHeroes += hero
+                    } else if (mergedHeroes[existingIdx].videoUrl.isNullOrBlank() && !hero.videoUrl.isNullOrBlank()) {
+                        mergedHeroes[existingIdx] = mergedHeroes[existingIdx].copy(videoUrl = hero.videoUrl)
+                    }
                 }
                 for (event in feed.events) {
                     if (event.artworkUrl.isBlank()) continue
                     val appKey = normalizeDedupName(cleanDisplayName(event.appName))
                     if (appKey.isEmpty()) continue
                     val eventKey = "$appKey|${normalizeDedupName(event.title)}"
-                    if (!seenEventKeys.add(eventKey)) continue
+                    if (!seenEventKeys.add(eventKey)) {
+                        val existingIdx = eventIndexByAppKey[appKey]
+                        if (existingIdx != null &&
+                            mergedEvents[existingIdx].videoUrl.isNullOrBlank() &&
+                            !event.videoUrl.isNullOrBlank()
+                        ) {
+                            mergedEvents[existingIdx] = mergedEvents[existingIdx].copy(videoUrl = event.videoUrl)
+                        }
+                        continue
+                    }
 
                     val existingIdx = eventIndexByAppKey[appKey]
                     if (existingIdx == null) {
@@ -575,7 +592,11 @@ class AppleEditorialSource internal constructor(
                         event.statusEyebrow.contains("HAPPENING NOW", ignoreCase = true) &&
                         !mergedEvents[existingIdx].statusEyebrow.contains("HAPPENING NOW", ignoreCase = true)
                     ) {
-                        mergedEvents[existingIdx] = event
+                        val preservedVideo = event.videoUrl?.takeIf { it.isNotBlank() }
+                            ?: mergedEvents[existingIdx].videoUrl
+                        mergedEvents[existingIdx] = event.copy(videoUrl = preservedVideo)
+                    } else if (mergedEvents[existingIdx].videoUrl.isNullOrBlank() && !event.videoUrl.isNullOrBlank()) {
+                        mergedEvents[existingIdx] = mergedEvents[existingIdx].copy(videoUrl = event.videoUrl)
                     }
                 }
             }
@@ -633,7 +654,9 @@ class AppleEditorialSource internal constructor(
                     continue
                 }
 
-                val artworkNode = item.obj("artwork") ?: item.obj("video")?.obj("preview")
+                val videoNode = item.obj("video") ?: item.obj("moduleVideo")
+                val videoUrl = extractAppleVideoUrl(videoNode)
+                val artworkNode = item.obj("artwork") ?: videoNode?.obj("preview")
                 val artworkUrl = resolveMzStaticUrl(artworkNode?.str("template")) ?: continue
                 val artworkBgColorArgb = parseRgbColorArgb(artworkNode?.obj("backgroundColor"))
 
@@ -647,7 +670,8 @@ class AppleEditorialSource internal constructor(
                         developerName = developerName,
                         iosBundleId = iosBundleId,
                         artworkUrl = artworkUrl,
-                        artworkBgColorArgb = artworkBgColorArgb
+                        artworkBgColorArgb = artworkBgColorArgb,
+                        videoUrl = videoUrl
                     )
                 }
 
@@ -667,7 +691,8 @@ class AppleEditorialSource internal constructor(
                             developerName = developerName,
                             iosBundleId = iosBundleId,
                             artworkUrl = artworkUrl,
-                            artworkBgColorArgb = artworkBgColorArgb
+                            artworkBgColorArgb = artworkBgColorArgb,
+                            videoUrl = videoUrl
                         )
                     }
                 }
@@ -720,8 +745,10 @@ class AppleEditorialSource internal constructor(
 
                 val media = item.obj("media")
                 val mediaKind = cleanAppleText(media?.str("kind"))
+                val firstMediaVideo = media?.array("videos")?.firstOrNull()?.asObjOrNull()
+                val videoUrl = extractAppleVideoUrl(firstMediaVideo ?: item.obj("video"))
                 val artworkNode = media?.array("artworks")?.firstOrNull()?.asObjOrNull()
-                    ?: media?.array("videos")?.firstOrNull()?.asObjOrNull()?.obj("preview")
+                    ?: firstMediaVideo?.obj("preview")
                     ?: item.obj("artwork")
                     ?: item.obj("video")?.obj("preview")
                 val artworkUrl = resolveMzStaticUrl(artworkNode?.str("template")) ?: continue
@@ -747,7 +774,8 @@ class AppleEditorialSource internal constructor(
                         developerName = developerName,
                         iosBundleId = iosBundleId,
                         artworkUrl = artworkUrl,
-                        artworkBgColorArgb = artworkBgColorArgb
+                        artworkBgColorArgb = artworkBgColorArgb,
+                        videoUrl = videoUrl
                     )
                 }
 
@@ -763,7 +791,8 @@ class AppleEditorialSource internal constructor(
                             developerName = developerName,
                             iosBundleId = iosBundleId,
                             artworkUrl = artworkUrl,
-                            artworkBgColorArgb = artworkBgColorArgb
+                            artworkBgColorArgb = artworkBgColorArgb,
+                            videoUrl = videoUrl
                         )
                     }
                 }
@@ -801,7 +830,9 @@ class AppleEditorialSource internal constructor(
                 }
 
                 val moduleArtwork = item.obj("moduleArtwork")
-                val videoPreview = item.obj("moduleVideo")?.obj("preview")
+                val promoVideoNode = item.obj("moduleVideo") ?: item.obj("video")
+                val videoUrl = extractAppleVideoUrl(promoVideoNode)
+                val videoPreview = promoVideoNode?.obj("preview")
                 val primaryUrl = resolveMzStaticUrl(moduleArtwork?.str("template"))
                 val (artworkUrl, chosenArtworkNode) = if (primaryUrl != null) {
                     primaryUrl to moduleArtwork
@@ -830,8 +861,75 @@ class AppleEditorialSource internal constructor(
                     developerName = developerName,
                     iosBundleId = iosBundleId,
                     artworkUrl = artworkUrl,
-                    artworkBgColorArgb = artworkBgColorArgb
+                    artworkBgColorArgb = artworkBgColorArgb,
+                    videoUrl = videoUrl
                 )
+            }
+        }
+
+        /**
+         * Extracts a validated `https://` HLS/MP4 video stream URL from an Apple
+         * `serialized-server-data` video object (`video`, `moduleVideo`, `media.videos[0]`),
+         * matching the proven extractor in `AppleTodayEditorialSource` and `AppleGamesTabSource`.
+         */
+        private fun extractAppleVideoUrl(videoObj: JsonObject?): String? {
+            if (videoObj == null) return null
+            val directKeys = listOf("videoUrl", "hlsUrl", "template")
+            for (key in directKeys) {
+                val validated = validateAppleVideoUrl(videoObj.str(key))
+                if (validated != null) return validated
+            }
+            val candidates = ArrayList<Pair<String, Int>>(4)
+            collectFallbackVideoUrls(videoObj, keyHint = "", depth = 0, maxDepth = 4, out = candidates)
+            return candidates.maxByOrNull { it.second }?.first
+        }
+
+        private fun validateAppleVideoUrl(raw: String?): String? {
+            val trimmed = raw?.trim() ?: return null
+            if (trimmed.isEmpty() ||
+                !trimmed.startsWith("https://", ignoreCase = true) ||
+                trimmed.contains('{') ||
+                trimmed.contains('}')
+            ) {
+                return null
+            }
+            val pathLower = trimmed.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+            val isImage = pathLower.endsWith(".jpg") || pathLower.endsWith(".jpeg") ||
+                pathLower.endsWith(".png") || pathLower.endsWith(".webp") || pathLower.endsWith(".gif")
+            return if (isImage) null else trimmed
+        }
+
+        private fun collectFallbackVideoUrls(
+            el: JsonElement?,
+            keyHint: String,
+            depth: Int,
+            maxDepth: Int,
+            out: MutableList<Pair<String, Int>>
+        ) {
+            if (el == null || el.isJsonNull || depth > maxDepth) return
+            when {
+                el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+                    val valid = validateAppleVideoUrl(el.asString) ?: return
+                    val pathLower = valid.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+                    if (pathLower.endsWith(".m3u8") || pathLower.endsWith(".mp4")) {
+                        val hintLower = "$keyHint $valid".lowercase(Locale.US)
+                        var score = if (pathLower.endsWith(".m3u8")) 10 else 5
+                        if (hintLower.contains("landscape") || hintLower.contains("16x9")) score += 8
+                        out += valid to score
+                    }
+                }
+                el.isJsonObject -> {
+                    for ((k, v) in el.asJsonObject.entrySet()) {
+                        if (k.equals("preview", ignoreCase = true)) continue
+                        collectFallbackVideoUrls(v, keyHint = k, depth = depth + 1, maxDepth = maxDepth, out = out)
+                    }
+                }
+                el.isJsonArray -> {
+                    val arr = el.asJsonArray
+                    for (i in 0 until arr.size()) {
+                        collectFallbackVideoUrls(arr[i], keyHint = keyHint, depth = depth + 1, maxDepth = maxDepth, out = out)
+                    }
+                }
             }
         }
 
@@ -1001,6 +1099,9 @@ class AppleEditorialSource internal constructor(
                             if (hero.artworkBgColorArgb != null) {
                                 addProperty("artworkBgColorArgb", hero.artworkBgColorArgb)
                             }
+                            if (!hero.videoUrl.isNullOrBlank()) {
+                                addProperty("videoUrl", hero.videoUrl)
+                            }
                         })
                     }
                 })
@@ -1017,6 +1118,9 @@ class AppleEditorialSource internal constructor(
                             addProperty("artworkUrl", event.artworkUrl)
                             if (event.artworkBgColorArgb != null) {
                                 addProperty("artworkBgColorArgb", event.artworkBgColorArgb)
+                            }
+                            if (!event.videoUrl.isNullOrBlank()) {
+                                addProperty("videoUrl", event.videoUrl)
                             }
                         })
                     }
@@ -1046,7 +1150,8 @@ class AppleEditorialSource internal constructor(
                     developerName = StoreTextSanitizer.sanitizeSingleLine(obj.str("developerName").orEmpty()),
                     iosBundleId = obj.str("iosBundleId").orEmpty(),
                     artworkUrl = artworkUrl,
-                    artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb")
+                    artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb"),
+                    videoUrl = validateAppleVideoUrl(obj.str("videoUrl"))
                 )
             }.orEmpty()
             val events = root.array("events")?.mapNotNull { elem ->
@@ -1067,7 +1172,8 @@ class AppleEditorialSource internal constructor(
                     developerName = StoreTextSanitizer.sanitizeSingleLine(obj.str("developerName").orEmpty()),
                     iosBundleId = obj.str("iosBundleId").orEmpty(),
                     artworkUrl = artworkUrl,
-                    artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb")
+                    artworkBgColorArgb = obj.longOrNull("artworkBgColorArgb"),
+                    videoUrl = validateAppleVideoUrl(obj.str("videoUrl"))
                 )
             }.orEmpty()
             return AppleEditorialFeed(heroes = heroes, events = events, fetchedAtMs = fetchedAtMs)

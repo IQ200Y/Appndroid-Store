@@ -82,6 +82,7 @@ import com.ios27.appstore.data.remote.play.PlayDownloader
 import com.ios27.appstore.data.remote.play.PlayHistoricalVersionUnavailableException
 import com.ios27.appstore.data.repos.AppVersionHistoryItem
 import com.ios27.appstore.data.repos.AppVersionHistoryRepository
+import com.ios27.appstore.data.repos.DeepArchiveWebEngine
 import com.ios27.appstore.data.repos.GitHubReleasesRepository
 import com.ios27.appstore.data.repos.PaidOwnershipState
 import com.ios27.appstore.data.repos.VersionCompatibilityStatus
@@ -223,6 +224,7 @@ fun VersionHistoryPopup(
             lastAddedCount = 0
             return@LaunchedEffect
         }
+        DeepArchiveWebEngine.ensureContext(context)
         if (resolvedOwnership == PaidOwnershipState.PAID_UNPURCHASED) {
             isLoading = false
             isLoadingDeepArchive = false
@@ -437,6 +439,7 @@ fun VersionHistoryPopup(
             }
 
             resolvingKey = key
+            DeepArchiveWebEngine.ensureContext(context)
             val url = try {
                 AppVersionHistoryRepository.resolveDownloadUrl(item)
             } catch (ce: CancellationException) {

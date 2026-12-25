@@ -277,11 +277,12 @@ class DefaultAppRepository(private val context: Context) : AppRepository {
 
             val catalogApp = catalog[pkg]
             if (catalogApp != null) {
-                val state = if (catalogApp.apkUrl != null && catalogApp.versionCode > installedCode) {
-                    InstallState.UPDATE
-                } else {
-                    InstallState.OPEN
-                }
+                val hasUpdate = isCatalogUpdateEligible(
+                    app = catalogApp,
+                    installedCode = installedCode,
+                    installedVersionName = info.versionName
+                )
+                val state = if (hasUpdate) InstallState.UPDATE else InstallState.OPEN
                 catalogApp.copy(
                     name = label ?: catalogApp.name,
                     versionName = info.versionName ?: catalogApp.versionName,
@@ -621,11 +622,56 @@ class DefaultAppRepository(private val context: Context) : AppRepository {
                 installState = if (canReDownload) InstallState.CLOUD else InstallState.GET
             )
         }
-        val hasUpdate = app.apkUrl != null && app.versionCode > installedCode
+        val installedVersionName = InstalledAppsRepository.installedApps.value
+            .firstOrNull { it.packageName == app.packageName }
+            ?.versionName
+        val hasUpdate = isCatalogUpdateEligible(
+            app = app,
+            installedCode = installedCode,
+            installedVersionName = installedVersionName
+        )
         return app.copy(
             isInstalled = true,
             installState = if (hasUpdate) InstallState.UPDATE else InstallState.OPEN
         )
+    }
+
+    private fun isCatalogUpdateEligible(
+        app: AppInfo,
+        installedCode: Long,
+        installedVersionName: String?
+    ): Boolean {
+        val pkg = app.packageName
+        val isSuppressed = pkg in com.ios27.appstore.data.settings.IgnoredUpdatesManager.ignoredPackages.value ||
+            pkg in com.ios27.appstore.installer.root.InstallSourceTracker.archivedDelistedPackages.value ||
+            app.metadataSource.equals("archive-delisted", ignoreCase = true)
+        if (isSuppressed) return false
+        if (pkg in UpdatesRepository.availableUpdatePackages.value) return true
+        val isPlaySource = app.source.equals("play", ignoreCase = true)
+        val isSignedInPlay = UpdatesRepository.isSignedInPlaySource(app.source)
+        return when {
+            isPlaySource -> (isSignedInPlay ||
+                (app.versionName.isNotBlank() && !installedVersionName.isNullOrBlank())) &&
+                UpdatesRepository.isEligibleVersionUpdate(
+                    installedVersionCode = installedCode,
+                    installedVersionName = installedVersionName,
+                    remoteVersionCode = app.versionCode,
+                    remoteVersionName = app.versionName,
+                    allowLowerSemVerOnHigherVersionCode = true,
+                    allowSameVersionNameOnHigherVersionCode = isSignedInPlay,
+                    packageName = pkg
+                )
+            app.apkUrl != null -> UpdatesRepository.isEligibleVersionUpdate(
+                installedVersionCode = installedCode,
+                installedVersionName = installedVersionName,
+                remoteVersionCode = app.versionCode,
+                remoteVersionName = app.versionName,
+                allowLowerSemVerOnHigherVersionCode = false,
+                allowSameVersionNameOnHigherVersionCode = false,
+                packageName = pkg
+            )
+            else -> false
+        }
     }
 
     private fun querySingleInstalledVersion(packageName: String): Long? = try {

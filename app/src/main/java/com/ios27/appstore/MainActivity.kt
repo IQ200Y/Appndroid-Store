@@ -22,10 +22,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import androidx.window.layout.FoldingFeature
+import androidx.window.layout.WindowInfoTracker
 import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.repository.RepositoryProvider
 import com.ios27.appstore.data.settings.AppLanguageManager
@@ -42,8 +46,15 @@ import com.ios27.appstore.notifications.DownloadNotificationHelper
 import com.ios27.appstore.notifications.NotificationPermissionHelper
 import com.ios27.appstore.notifications.UpdateNotificationScheduler
 import com.ios27.appstore.ui.theme.AppTheme
+import com.ios27.appstore.ui.theme.FoldableWindowState
+import com.ios27.appstore.ui.theme.HingeGeometryDp
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.ios27.appstore.ui.theme.ProvideAppWindowLayout
+import com.ios27.appstore.ui.theme.buildDeviceFingerprint
+import com.ios27.appstore.ui.theme.evaluateFoldableWindowState
+import com.ios27.appstore.ui.theme.hasHingeFeatureFlag
+import com.ios27.appstore.ui.theme.hasHingeSensorHardware
+import com.ios27.appstore.ui.theme.hasLargeBuiltInSecondaryDisplay
 import java.util.Locale
 
 /**
@@ -94,7 +105,7 @@ class MainActivity : ComponentActivity() {
         // True edge-to-edge: transparent system bars, content flows behind them.
         // Screens/overlays opt back in with statusBarsPadding()/navigationBarsPadding().
         enableEdgeToEdge()
-        if (resources.configuration.smallestScreenWidthDp >= 600) {
+        if (resources.configuration.smallestScreenWidthDp >= 580) {
             runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER }
         }
         requestHighestRefreshRate()
@@ -103,8 +114,6 @@ class MainActivity : ComponentActivity() {
         AppVisibilityManager.init(applicationContext)
         IgnoredUpdatesManager.init(applicationContext)
         BatterySaverManager.init(applicationContext)
-        com.ios27.appstore.data.repos.FdroidRepositoryManager.ensureSeeded(applicationContext)
-        com.ios27.appstore.data.repos.GitHubReleasesRepository.init(applicationContext)
         initialDetailPackage = extractPackage(intent)
         if (initialDetailPackage == null) {
             val q = extractSearchQuery(intent)
@@ -119,6 +128,7 @@ class MainActivity : ComponentActivity() {
         val repository = RepositoryProvider.repository(applicationContext)
 
         setContent {
+            val appSettings by SettingsRepository.settings.collectAsState()
             val themeMode by SettingsRepository.themeModeFlow.collectAsState()
             val storedGlassConfig by SettingsRepository.liquidGlassFlow.collectAsState()
             val navBarConfig by SettingsRepository.glassNavBarFlow.collectAsState()
@@ -127,12 +137,19 @@ class MainActivity : ComponentActivity() {
             val capabilities = remember(applicationContext) {
                 DeviceGlassCapabilities.detect(applicationContext)
             }
-            val effectiveGlassConfig = remember(storedGlassConfig, navBarConfig, capabilities, batterySaverState) {
+            val effectiveGlassConfig = remember(
+                storedGlassConfig,
+                navBarConfig,
+                capabilities,
+                batterySaverState,
+                appSettings.performanceMode
+            ) {
                 resolveEffectiveLiquidGlassConfig(
                     stored = storedGlassConfig,
                     navBar = navBarConfig,
                     capabilities = capabilities,
-                    batterySaverState = batterySaverState
+                    batterySaverState = batterySaverState,
+                    performanceMode = appSettings.performanceMode
                 )
             }
             val localizedContext = remember(this@MainActivity, languageTag, systemConfigVersion) {
@@ -146,13 +163,66 @@ class MainActivity : ComponentActivity() {
             }
             val layoutDirection = if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
             val isDarkMode = themeMode == ThemeMode.DARK
+            val density = LocalDensity.current
+            val hasHingeFeature = remember(applicationContext) { hasHingeFeatureFlag(applicationContext) }
+            val hasHingeSensorHw = remember(applicationContext) { hasHingeSensorHardware(applicationContext) }
+            val hasHingeSensor = hasHingeFeature || hasHingeSensorHw
+            val deviceFingerprint = remember { buildDeviceFingerprint() }
+            val hasLargeSecondaryDisplay = remember(applicationContext) {
+                hasLargeBuiltInSecondaryDisplay(applicationContext)
+            }
+            var liveFoldingFeature by remember { mutableStateOf<FoldingFeature?>(null) }
+            LaunchedEffect(this@MainActivity) {
+                runCatching {
+                    WindowInfoTracker.getOrCreate(this@MainActivity)
+                        .windowLayoutInfo(this@MainActivity)
+                        .collect { layoutInfo ->
+                            liveFoldingFeature = layoutInfo.displayFeatures
+                                .filterIsInstance<FoldingFeature>()
+                                .firstOrNull()
+                        }
+                }
+            }
+            val liveHingeDp = remember(liveFoldingFeature, density) {
+                liveFoldingFeature?.let { feature ->
+                    val b = feature.bounds
+                    with(density) {
+                        HingeGeometryDp(
+                            leftDp = b.left.toDp(),
+                            rightDp = b.right.toDp(),
+                            widthDp = b.width().toDp(),
+                            isVertical = feature.orientation == FoldingFeature.Orientation.VERTICAL,
+                            isSeparating = feature.isSeparating
+                        )
+                    }
+                }
+            }
+            val foldableStateResolver = remember(
+                appSettings.isFoldableDeviceDetected,
+                hasHingeSensor,
+                deviceFingerprint,
+                hasLargeSecondaryDisplay,
+                liveHingeDp
+            ) {
+                { liveWidthDp: androidx.compose.ui.unit.Dp, liveHeightDp: androidx.compose.ui.unit.Dp ->
+                    evaluateFoldableWindowState(
+                        persistedFoldableDetected = appSettings.isFoldableDeviceDetected,
+                        hasHingeSensor = hasHingeSensor,
+                        deviceFingerprint = deviceFingerprint,
+                        windowWidthDp = liveWidthDp,
+                        windowHeightDp = liveHeightDp,
+                        hasLargeSecondaryDisplay = hasLargeSecondaryDisplay,
+                        liveHinge = liveHingeDp
+                    )
+                }
+            }
             LaunchedEffect(Unit) {
                 NotificationPermissionHelper.permissionRequests.collect {
                     requestPostNotificationsPermission()
                 }
             }
             LaunchedEffect(isDarkMode) {
-                WindowCompat.getInsetsController(window, window.decorView)?.apply {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !isDarkMode
                     isAppearanceLightNavigationBars = !isDarkMode
                 }
@@ -165,7 +235,26 @@ class MainActivity : ComponentActivity() {
                 LocalLayoutDirection provides layoutDirection
             ) {
                 AppTheme(darkTheme = isDarkMode) {
-                    ProvideAppWindowLayout(navBarConfig = effectiveGlassConfig.navBarConfig) {
+                    ProvideAppWindowLayout(
+                        navBarConfig = effectiveGlassConfig.navBarConfig,
+                        sideNavBarEdge = appSettings.sideNavBarEdge,
+                        sideNavBarVerticalBias = appSettings.sideNavBarVerticalBias,
+                        foldableStateResolver = foldableStateResolver,
+                        onFoldableStateChanged = { state, liveW, liveH ->
+                            android.util.Log.d(
+                                "FoldableDetect",
+                                "hingeFeature=$hasHingeFeature hingeSensor=$hasHingeSensorHw " +
+                                    "wideDisp=$hasLargeSecondaryDisplay feature=${liveHingeDp != null} " +
+                                    "w=$liveW h=$liveH bookFold=${state.isBookFoldableDevice} " +
+                                    "unfolded=${state.isUnfoldedInnerDisplay}"
+                            )
+                            if (state.isBookFoldableDevice && !appSettings.isFoldableDeviceDetected) {
+                                SettingsRepository.onBookFoldableDetected(applicationContext)
+                            }
+                        },
+                        foldInnerLayoutMode = appSettings.foldInnerLayoutMode,
+                        foldDualTabDetailMode = appSettings.foldDualTabDetailMode
+                    ) {
                         AppNavigation(
                             repository = repository,
                             initialDetailPackage = initialDetailPackage,
@@ -174,7 +263,6 @@ class MainActivity : ComponentActivity() {
                             searchDeepLinkVersion = searchDeepLinkToken,
                             openUpdatesSheetVersion = openUpdatesSheetToken,
                         )
-                        com.ios27.appstore.ui.components.FirstLaunchPermissionsDialog()
                     }
                 }
             }
@@ -183,14 +271,27 @@ class MainActivity : ComponentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (newConfig.smallestScreenWidthDp >= 600 &&
+        if (newConfig.smallestScreenWidthDp >= 580 &&
             requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_FULL_USER
         ) {
             runCatching { requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_USER }
         }
-        if (AppLanguageManager.currentLanguageTag.isEmpty()) {
-            systemConfigVersion += 1L
-        }
+        systemConfigVersion += 1L
+    }
+
+    override fun onResume() {
+        super.onResume()
+        com.ios27.appstore.installer.root.InstallResultReceiver.onActivityResumed(this)
+    }
+
+    override fun onPause() {
+        com.ios27.appstore.installer.root.InstallResultReceiver.onActivityPaused(this)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        com.ios27.appstore.installer.root.InstallResultReceiver.onActivityPaused(this)
+        super.onDestroy()
     }
 
     override fun onAttachedToWindow() {

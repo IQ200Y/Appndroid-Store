@@ -1,5 +1,9 @@
 package com.ios27.appstore.ui.components
 
+import androidx.compose.ui.platform.LocalContext
+import com.ios27.appstore.data.download.DownloadEtaFormatter
+import com.ios27.appstore.data.download.DownloadEtaRegistry
+import com.ios27.appstore.data.settings.SettingsRepository
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -90,6 +94,10 @@ internal fun DownloadQueueScreen(
 ) {
     val progressMap by InstallManager.progressByPackage.collectAsState()
     val pausedMap by InstallManager.pausedDownloads.collectAsState()
+    val settingsState by SettingsRepository.settings.collectAsState()
+    val etaMap by DownloadEtaRegistry.etaByPackage.collectAsState()
+    val showEta = settingsState.showDownloadTimeRemaining
+    LaunchedEffect(Unit) { DownloadEtaRegistry.ensureStarted() }
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val speedSamples = remember { mutableStateMapOf<String, SpeedSample>() }
 
@@ -175,6 +183,7 @@ internal fun DownloadQueueScreen(
                     DownloadQueueItemRow(
                         progress = item,
                         speedBps = speedSamples[item.packageName]?.bytesPerSec ?: 0L,
+                        etaSeconds = if (showEta && item.phase == InstallPhase.DOWNLOADING) etaMap[item.packageName] else null,
                         mutedColor = mutedColor
                     )
                     if (idx < activeItems.lastIndex) IosSettingsDivider()
@@ -260,6 +269,10 @@ fun DownloadQueueMorphCardContent(
     val hairline = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f)
     val progressMap by InstallManager.progressByPackage.collectAsState()
     val pausedMap by InstallManager.pausedDownloads.collectAsState()
+    val settingsState by SettingsRepository.settings.collectAsState()
+    val etaMap by DownloadEtaRegistry.etaByPackage.collectAsState()
+    val showEta = settingsState.showDownloadTimeRemaining
+    LaunchedEffect(Unit) { DownloadEtaRegistry.ensureStarted() }
 
     val entries = remember(progressMap, pausedMap) {
         combineQueueEntries(progressMap, pausedMap)
@@ -357,6 +370,7 @@ fun DownloadQueueMorphCardContent(
                 entries.forEachIndexed { idx, item ->
                     DownloadQueueCompactMorphRow(
                         progress = item,
+                        etaSeconds = if (showEta && item.phase == InstallPhase.DOWNLOADING) etaMap[item.packageName] else null,
                         primaryText = primaryText,
                         secondaryText = secondaryText,
                         isDark = isDark
@@ -379,6 +393,7 @@ fun DownloadQueueMorphCardContent(
 @Composable
 private fun DownloadQueueCompactMorphRow(
     progress: InstallProgress,
+    etaSeconds: Long? = null,
     primaryText: Color,
     secondaryText: Color,
     isDark: Boolean
@@ -410,7 +425,7 @@ private fun DownloadQueueCompactMorphRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val statusLine = buildStatusLine(progress, speedBps = 0L)
+                val statusLine = buildStatusLine(progress, speedBps = 0L, etaSeconds = etaSeconds)
                 Text(
                     text = statusLine,
                     color = when {
@@ -431,7 +446,8 @@ private fun DownloadQueueCompactMorphRow(
                         icon = Icons.Rounded.Close,
                         cd = stringResource(R.string.common_cancel),
                         tint = IosRed,
-                        isDark = isDark
+                        isDark = isDark,
+                        filledSolid = true
                     ) {
                         InstallManager.cancel(progress.packageName)
                     }
@@ -441,7 +457,8 @@ private fun DownloadQueueCompactMorphRow(
                         icon = Icons.Rounded.Pause,
                         cd = stringResource(R.string.notif_action_pause),
                         tint = IosBlue,
-                        isDark = isDark
+                        isDark = isDark,
+                        filledSolid = true
                     ) {
                         InstallManager.pause(progress.packageName)
                     }
@@ -450,7 +467,8 @@ private fun DownloadQueueCompactMorphRow(
                         icon = Icons.Rounded.Close,
                         cd = stringResource(R.string.common_cancel),
                         tint = IosRed,
-                        isDark = isDark
+                        isDark = isDark,
+                        filledSolid = true
                     ) {
                         InstallManager.cancel(progress.packageName)
                     }
@@ -460,7 +478,8 @@ private fun DownloadQueueCompactMorphRow(
                         icon = Icons.Rounded.PlayArrow,
                         cd = stringResource(R.string.download_queue_resume),
                         tint = IosBlue,
-                        isDark = isDark
+                        isDark = isDark,
+                        filledSolid = true
                     ) {
                         val resumeApp = appMeta ?: InstallManager.pausedDownloads.value[progress.packageName]?.app
                         if (resumeApp != null) {
@@ -472,7 +491,8 @@ private fun DownloadQueueCompactMorphRow(
                         icon = Icons.Rounded.Close,
                         cd = stringResource(R.string.common_cancel),
                         tint = IosRed,
-                        isDark = isDark
+                        isDark = isDark,
+                        filledSolid = true
                     ) {
                         InstallManager.cancel(progress.packageName)
                     }
@@ -551,20 +571,23 @@ private fun CompactQueueActionButton(
     cd: String,
     tint: Color,
     isDark: Boolean,
+    filledSolid: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .size(24.dp)
             .clip(CircleShape)
-            .background(tint.copy(alpha = if (isDark) 0.18f else 0.12f))
+            .background(
+                if (filledSolid) tint else tint.copy(alpha = if (isDark) 0.18f else 0.12f)
+            )
             .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = cd,
-            tint = tint,
+            tint = if (filledSolid) Color.White else tint,
             modifier = Modifier.size(13.5.dp)
         )
     }
@@ -603,6 +626,10 @@ fun AnchoredDownloadQueueOverlay(
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
     val progressMap by InstallManager.progressByPackage.collectAsState()
     val pausedMap by InstallManager.pausedDownloads.collectAsState()
+    val settingsState by SettingsRepository.settings.collectAsState()
+    val etaMap by DownloadEtaRegistry.etaByPackage.collectAsState()
+    val showEta = settingsState.showDownloadTimeRemaining
+    LaunchedEffect(Unit) { DownloadEtaRegistry.ensureStarted() }
 
     val entries = remember(progressMap, pausedMap) {
         combineQueueEntries(progressMap, pausedMap)
@@ -745,6 +772,7 @@ fun AnchoredDownloadQueueOverlay(
                             DownloadQueueItemRow(
                                 progress = item,
                                 speedBps = 0L,
+                                etaSeconds = if (showEta && item.phase == InstallPhase.DOWNLOADING) etaMap[item.packageName] else null,
                                 mutedColor = mutedColor
                             )
                         }
@@ -793,6 +821,7 @@ private fun combineQueueEntries(
 private fun DownloadQueueItemRow(
     progress: InstallProgress,
     speedBps: Long,
+    etaSeconds: Long? = null,
     mutedColor: Color
 ) {
     val appMeta = remember(progress.packageName) { InstallManager.appMetadataFor(progress.packageName) }
@@ -822,7 +851,7 @@ private fun DownloadQueueItemRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val statusLine = buildStatusLine(progress, speedBps)
+                val statusLine = buildStatusLine(progress, speedBps, etaSeconds)
                 Text(
                     text = statusLine,
                     color = when {
@@ -832,7 +861,7 @@ private fun DownloadQueueItemRow(
                         else -> mutedColor
                     },
                     fontSize = 12.sp,
-                    maxLines = 2,
+                    maxLines = if (isFailed) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -842,7 +871,8 @@ private fun DownloadQueueItemRow(
                     QueueActionCircle(
                         icon = Icons.Rounded.Close,
                         cd = stringResource(R.string.common_cancel),
-                        tint = IosRed
+                        tint = IosRed,
+                        filledSolid = true
                     ) {
                         InstallManager.cancel(progress.packageName)
                     }
@@ -851,7 +881,8 @@ private fun DownloadQueueItemRow(
                     QueueActionCircle(
                         icon = Icons.Rounded.Pause,
                         cd = stringResource(R.string.notif_action_pause),
-                        tint = IosBlue
+                        tint = IosBlue,
+                        filledSolid = true
                     ) {
                         InstallManager.pause(progress.packageName)
                     }
@@ -859,7 +890,8 @@ private fun DownloadQueueItemRow(
                     QueueActionCircle(
                         icon = Icons.Rounded.Close,
                         cd = stringResource(R.string.common_cancel),
-                        tint = IosRed
+                        tint = IosRed,
+                        filledSolid = true
                     ) {
                         InstallManager.cancel(progress.packageName)
                     }
@@ -868,7 +900,8 @@ private fun DownloadQueueItemRow(
                     QueueActionCircle(
                         icon = Icons.Rounded.PlayArrow,
                         cd = stringResource(R.string.download_queue_resume),
-                        tint = IosBlue
+                        tint = IosBlue,
+                        filledSolid = true
                     ) {
                         val resumeApp = appMeta ?: InstallManager.pausedDownloads.value[progress.packageName]?.app
                         if (resumeApp != null) {
@@ -879,7 +912,8 @@ private fun DownloadQueueItemRow(
                     QueueActionCircle(
                         icon = Icons.Rounded.Close,
                         cd = stringResource(R.string.common_cancel),
-                        tint = IosRed
+                        tint = IosRed,
+                        filledSolid = true
                     ) {
                         InstallManager.cancel(progress.packageName)
                     }
@@ -961,27 +995,33 @@ private fun QueueActionCircle(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     cd: String,
     tint: Color,
+    filledSolid: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
         modifier = Modifier
             .size(30.dp)
             .clip(CircleShape)
-            .background(tint.copy(alpha = 0.14f))
+            .background(if (filledSolid) tint else tint.copy(alpha = 0.14f))
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = cd,
-            tint = tint,
+            tint = if (filledSolid) Color.White else tint,
             modifier = Modifier.size(16.dp)
         )
     }
 }
 
 @Composable
-private fun buildStatusLine(progress: InstallProgress, speedBps: Long): String {
+private fun buildStatusLine(
+    progress: InstallProgress,
+    speedBps: Long,
+    etaSeconds: Long? = null
+): String {
+    val context = LocalContext.current
     val pct = (progress.progress.coerceIn(0f, 1f) * 100f).toInt()
     val bytesPart = when {
         progress.totalBytes > 0L && progress.bytesDownloaded > 0L ->
@@ -991,11 +1031,17 @@ private fun buildStatusLine(progress: InstallProgress, speedBps: Long): String {
         else -> ""
     }
     val speedPart = if (speedBps > 0L) formatSpeedBps(speedBps) else ""
+    val etaPart = if (etaSeconds != null && etaSeconds > 0L) {
+        DownloadEtaFormatter.formatCompact(context, etaSeconds)
+    } else {
+        ""
+    }
     return when (progress.phase) {
         InstallPhase.DOWNLOADING -> listOfNotNull(
             "$pct%",
             bytesPart.takeIf { it.isNotBlank() },
-            speedPart.takeIf { it.isNotBlank() }
+            speedPart.takeIf { it.isNotBlank() },
+            etaPart.takeIf { it.isNotBlank() }
         ).joinToString(" · ")
         InstallPhase.PAUSED -> listOfNotNull(
             stringResource(R.string.notif_paused),

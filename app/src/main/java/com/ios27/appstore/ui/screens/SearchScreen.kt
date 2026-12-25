@@ -13,7 +13,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -72,6 +77,7 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -150,6 +156,7 @@ import com.ios27.appstore.ui.components.rememberAppOriginWarning
 import com.ios27.appstore.ui.components.IosCategoryAppRow
 import com.ios27.appstore.ui.components.IosCategoryListScreen
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.IosShimmerBox
 import com.ios27.appstore.ui.components.IosShimmerGroup
 import com.ios27.appstore.ui.components.LiquidGlassMetaballGroup
@@ -157,8 +164,11 @@ import com.ios27.appstore.ui.components.LocalTabletChromeState
 import com.ios27.appstore.ui.components.OfflineStateView
 import com.ios27.appstore.ui.components.appContextClickable
 import com.ios27.appstore.ui.components.iosCardShadow
+import com.ios27.appstore.ui.components.iosLiquidGlassIconRim
 import com.ios27.appstore.ui.theme.IosFontFamily
 import com.ios27.appstore.ui.theme.AppTypography
+import com.ios27.appstore.ui.components.morphMenuAnchor
+import com.ios27.appstore.ui.components.rememberIosMorphMenuAnchor
 import com.ios27.appstore.ui.theme.LocalAppColors
 import com.ios27.appstore.ui.theme.LocalAppWindowLayout
 import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
@@ -173,6 +183,7 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.flow.distinctUntilChanged
 import java.util.Locale
 
 private val BROWSE_TILE_SHAPE = RoundedCornerShape(16.dp)
@@ -216,7 +227,8 @@ fun SearchScreen(
     isTabActive: Boolean = true,
     onActiveSearchChanged: (Boolean) -> Unit = {},
     deepLinkQuery: String? = null,
-    deepLinkQueryVersion: Long = 0L
+    deepLinkQueryVersion: Long = 0L,
+    autoFocusRequestToken: Long = 0L
 ) {
     val context = LocalContext.current
     val application = context.applicationContext as Application
@@ -237,18 +249,68 @@ fun SearchScreen(
     val colors = LocalAppColors.current
     val canvasBackground = if (colors.isDark) Color(0xFF000000) else Color(0xFFFFFFFF)
     val browseListState = com.ios27.appstore.ui.components.rememberNestedPrefetchLazyListState(3)
+    val searchTileDensity = LocalDensity.current
+    val searchTileIconPx = remember(searchTileDensity) {
+        with(searchTileDensity) { 64.dp.roundToPx() }.coerceAtLeast(1)
+    }
+    LaunchedEffect(context, uiState.browseTiles, searchTileIconPx) {
+        val iconResIds = uiState.browseTiles.mapNotNull { it.icon3dRes }.distinct()
+        if (iconResIds.isEmpty()) return@LaunchedEffect
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val loader = coil.Coil.imageLoader(context)
+            iconResIds.forEach { resId ->
+                loader.enqueue(
+                    coil.request.ImageRequest.Builder(context)
+                        .data(resId)
+                        .size(searchTileIconPx, searchTileIconPx)
+                        .precision(coil.size.Precision.INEXACT)
+                        .scale(coil.size.Scale.FIT)
+                        .memoryCacheKey("search-browse-icon:$resId@$searchTileIconPx")
+                        .build()
+                )
+            }
+        }
+    }
 
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val view = LocalView.current
 
-    var lastHandledDeepLinkQueryVersion by remember { mutableStateOf(0L) }
     LaunchedEffect(deepLinkQuery, deepLinkQueryVersion) {
         val q = deepLinkQuery?.trim().orEmpty()
-        if (q.isNotEmpty() && deepLinkQueryVersion > 0L && deepLinkQueryVersion != lastHandledDeepLinkQueryVersion) {
-            lastHandledDeepLinkQueryVersion = deepLinkQueryVersion
+        if (q.isNotEmpty() && viewModel.consumeDeepLinkQueryVersion(deepLinkQueryVersion)) {
             onActiveSearchChanged(true)
             viewModel.onSubmitQuery(q)
+        }
+    }
+
+    LaunchedEffect(autoFocusRequestToken, isTabActive, isOnline) {
+        if (autoFocusRequestToken > 0L) {
+            val autoFocusEnabled =
+                com.ios27.appstore.data.settings.SettingsRepository.settings.value.autoFocusSearchOnTabTap
+            if (!autoFocusEnabled) {
+                viewModel.consumeAutoFocusToken(autoFocusRequestToken, autoFocusEnabled = false)
+            } else if (isTabActive && isOnline) {
+                if (viewModel.consumeAutoFocusToken(autoFocusRequestToken, autoFocusEnabled = true)) {
+                    onActiveSearchChanged(true)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(isTabActive, uiState.mode) {
+        if (!isTabActive) {
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
+            if (uiState.mode == SearchMode.ActiveTyping && uiState.query.isBlank()) {
+                onActiveSearchChanged(false)
+                viewModel.onCancelSearch()
+            }
+        } else if (uiState.mode == SearchMode.Results || uiState.mode == SearchMode.Searching) {
+            // Returning from AppDetailScreen or any overlay into Results/Searching must keep
+            // the keyboard closed and clear any passive focus restoration from Compose FocusOwner.
+            keyboardController?.hide()
+            focusManager.clearFocus(force = true)
         }
     }
 
@@ -305,7 +367,18 @@ fun SearchScreen(
         }
     }
 
-    BackHandler(enabled = isTabActive && uiState.mode != SearchMode.IdleBrowse) {
+    val isMorphOverlayOpen = com.ios27.appstore.ui.components.LocalIosMorphMenuController.current?.isActive == true
+    val isUnavailableSheetOpen = com.ios27.appstore.data.availability.AppUnavailableEventBus
+        .pendingUnavailableApp
+        .collectAsState()
+        .value != null
+
+    BackHandler(
+        enabled = isTabActive &&
+            !isMorphOverlayOpen &&
+            !isUnavailableSheetOpen &&
+            uiState.mode != SearchMode.IdleBrowse
+    ) {
         keyboardController?.hide()
         focusManager.clearFocus(force = true)
         when (uiState.mode) {
@@ -357,7 +430,15 @@ fun SearchScreen(
     val slideExitMs = remember(slideEnterMs) { if (slideEnterMs == 0) 0 else 260 }
     val iosSlideEasing = remember { CubicBezierEasing(0.32f, 0.72f, 0f, 1f) }
 
-    LaunchedEffect(tabletChromeState, isTabActive, layout.isTablet, layout.useTopFloatingNavBar, uiState.mode, uiState.query) {
+    LaunchedEffect(
+        tabletChromeState,
+        isTabActive,
+        layout.isTablet,
+        layout.useTopFloatingNavBar,
+        uiState.mode,
+        uiState.query,
+        autoFocusRequestToken
+    ) {
         if (tabletChromeState == null) return@LaunchedEffect
         if (isTabActive && layout.useTopFloatingNavBar) {
             if (layout.isTablet) {
@@ -366,10 +447,16 @@ fun SearchScreen(
                     uiState.mode == SearchMode.Results
                 tabletChromeState.searchIsTyping = uiState.mode == SearchMode.ActiveTyping
                 tabletChromeState.searchQuery = uiState.query
+                tabletChromeState.searchFocusToken = if (uiState.mode == SearchMode.ActiveTyping) {
+                    autoFocusRequestToken
+                } else {
+                    0L
+                }
             } else {
                 tabletChromeState.searchActiveInput = false
                 tabletChromeState.searchIsTyping = false
                 tabletChromeState.searchQuery = ""
+                tabletChromeState.searchFocusToken = 0L
             }
             tabletChromeState.searchIsDrillDown = uiState.mode == SearchMode.CategoryDrillDown
             tabletChromeState.onSearchQueryChange = viewModel::onQueryChange
@@ -483,6 +570,7 @@ fun SearchScreen(
                     uiState = uiState,
                     canvasBackground = canvasBackground,
                     isTabActive = isTabActive,
+                    focusRequestToken = autoFocusRequestToken,
                     onQueryChange = { viewModel.onQueryChange(it) },
                     onClearQuery = { viewModel.onClearQuery() },
                     onSubmitQuery = { query -> viewModel.onSubmitQuery(query) },
@@ -517,7 +605,11 @@ fun SearchScreen(
                     },
                     onVoiceClick = launchVoiceSearch,
                     onOpenApp = onOpenApp,
-                    onSelectSourceFilter = viewModel::setSourceFilter
+                    onSelectSourceFilter = viewModel::setSourceFilter,
+                    onUpdateAdvancedFilters = viewModel::updateAdvancedFilters,
+                    onResetAdvancedFilters = viewModel::resetAdvancedFilters,
+                    onLoadMoreResults = viewModel::loadMoreResults,
+                    onResultsScrolledChanged = viewModel::setResultsScrolled
                 )
             }
 
@@ -565,12 +657,7 @@ private fun SearchBrowseContent(
         }
     }
     val captureBrowseBackdrop = !layout.isTablet && !usesTopChromeBar && isTabActive && isPinned && glassConfig.needsButtonsLiveBackdrop
-    val showStatusBlur by remember(listState, statusBlurThresholdPx) {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 ||
-                listState.firstVisibleItemScrollOffset > statusBlurThresholdPx
-        }
-    }
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
     val browseColumns = layout.searchBrowseColumns
     val browseRows = remember(uiState.browseTiles, browseColumns) {
         uiState.browseTiles.chunked(browseColumns)
@@ -722,10 +809,12 @@ private fun SearchBrowseContent(
             }
         }
 
-        if (isTabActive && showStatusBlur) {
+        if (isTabActive && statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = searchCanvasHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (usesTopChromeBar) {
                     layout.activeTopNavBarClearance + 10.dp
                 } else if (isPinned) {
@@ -1009,8 +1098,23 @@ private fun SearchBrowseTileCard(
             SearchBrowseTileKind.ICON_3D -> {
                 val resId = tile.icon3dRes
                 if (resId != null) {
-                    Image(
-                        painter = painterResource(id = resId),
+                    val tileContext = LocalContext.current
+                    val tileDensity = LocalDensity.current
+                    val tileIconPx = remember(tileDensity) {
+                        with(tileDensity) { 64.dp.roundToPx() }.coerceAtLeast(1)
+                    }
+                    val tileIconRequest = remember(tileContext, resId, tileIconPx) {
+                        coil.request.ImageRequest.Builder(tileContext)
+                            .data(resId)
+                            .size(tileIconPx, tileIconPx)
+                            .precision(coil.size.Precision.INEXACT)
+                            .scale(coil.size.Scale.FIT)
+                            .memoryCacheKey("search-browse-icon:$resId@$tileIconPx")
+                            .crossfade(false)
+                            .build()
+                    }
+                    coil.compose.AsyncImage(
+                        model = tileIconRequest,
                         contentDescription = "$localizedTitle 3D icon",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -1109,7 +1213,17 @@ private fun CollectionTiltedSquircle(
             )
             .clip(DUAL_COLLECTION_ICON_SHAPE)
             .background(Color.White.copy(alpha = 0.22f))
-            .border(0.6.dp, Color.White.copy(alpha = 0.80f), DUAL_COLLECTION_ICON_SHAPE)
+            .then(
+                if (!url.isNullOrBlank()) {
+                    Modifier.iosLiquidGlassIconRim(
+                        shape = DUAL_COLLECTION_ICON_SHAPE,
+                        isDarkTheme = true,
+                        strokeWidth = 0.85.dp
+                    )
+                } else {
+                    Modifier
+                }
+            )
     ) {
         if (!url.isNullOrBlank()) {
             CrossfadeAsyncImage(
@@ -1140,6 +1254,7 @@ private fun SearchTypingOverlay(
     uiState: SearchUiState,
     canvasBackground: Color,
     isTabActive: Boolean,
+    focusRequestToken: Long = 0L,
     onQueryChange: (String) -> Unit,
     onClearQuery: () -> Unit,
     onSubmitQuery: (String) -> Unit,
@@ -1166,18 +1281,23 @@ private fun SearchTypingOverlay(
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
 
-    LaunchedEffect(isTabActive, uiState.mode, usesTabletTopSearchBar) {
+    LaunchedEffect(isTabActive, uiState.mode, usesTabletTopSearchBar, focusRequestToken) {
         if (!usesTabletTopSearchBar && isTabActive && uiState.mode == SearchMode.ActiveTyping) {
-            focusRequester.requestFocus()
+            kotlinx.coroutines.yield()
+            runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         }
     }
+
+    val typingListState = rememberLazyListState()
+    val typingBlurReveal = rememberProgressiveBlurRevealState(typingListState)
 
     Box(modifier = Modifier.fillMaxSize()) {
         IosShimmerGroup(
             enabled = isTabActive && uiState.isLoadingSuggestions && uiState.suggestions.isEmpty()
         ) {
             LazyColumn(
+            state = typingListState,
             modifier = Modifier
                 .fillMaxSize()
                 .imePadding()
@@ -1355,10 +1475,12 @@ private fun SearchTypingOverlay(
         }
         }
 
-        if (isTabActive) {
+        if (isTabActive && typingBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = typingHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = typingBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (usesTabletTopSearchBar) layout.activeTopNavBarClearance + 10.dp else 80.dp,
                 blurRadius = 22.dp
             )
@@ -1368,6 +1490,7 @@ private fun SearchTypingOverlay(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(statusBarTop + 76.dp)
+                        .graphicsLayer { alpha = typingBlurReveal.alpha }
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
@@ -1557,12 +1680,31 @@ private fun SearchResultsContent(
     onCancelSearch: () -> Unit,
     onVoiceClick: () -> Unit,
     onOpenApp: (AppInfo) -> Unit,
-    onSelectSourceFilter: (SearchSourceFilter) -> Unit = {}
+    onSelectSourceFilter: (SearchSourceFilter) -> Unit = {},
+    onUpdateAdvancedFilters: (SearchAdvancedFilters) -> Unit = {},
+    onResetAdvancedFilters: () -> Unit = {},
+    onLoadMoreResults: () -> Unit = {},
+    onResultsScrolledChanged: (Boolean) -> Unit = {}
 ) {
     val layout = LocalAppWindowLayout.current
     val visibility by AppVisibilityManager.state.collectAsState()
+    val currencySnapshot by com.ios27.appstore.data.settings.CurrencyRepository.displaySnapshot.collectAsState()
     val glassConfig = LocalLiquidGlassConfig.current
     val isDark = LocalAppColors.current.isDark
+    var showFilterSheet by remember { mutableStateOf(false) }
+    val filterAnchor = rememberIosMorphMenuAnchor()
+    val activeAdvancedFilterCount = remember(
+        uiState.advancedFilters,
+        uiState.sourceFilter,
+        uiState.hasFdroidReposEnabled,
+        uiState.archivedAppsEnabled
+    ) {
+        uiState.advancedFilters.activeFilterCount(
+            sourceFilter = uiState.sourceFilter,
+            hasFoss = uiState.hasFdroidReposEnabled,
+            hasArchive = uiState.archivedAppsEnabled
+        )
+    }
     val usesTabletTopSearchBar = layout.isTablet && layout.useTopFloatingNavBar
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -1578,12 +1720,117 @@ private fun SearchResultsContent(
     val resultRows = remember(visibleResults, resultColumns, layout.isTablet) {
         if (layout.isTablet) visibleResults.chunked(resultColumns) else emptyList()
     }
+    val resultsListState = rememberLazyListState()
+    val resultsBlurReveal = rememberProgressiveBlurRevealState(resultsListState)
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val relevantLabel = stringResource(R.string.search_chip_relevant)
+    val allShortLabel = stringResource(R.string.search_filter_all_short)
+    val fossLabel = when (uiState.fossFilterLabelKind) {
+        FossFilterLabelKind.FDROID -> stringResource(R.string.search_filter_fdroid_only)
+        FossFilterLabelKind.IZZYONDROID -> stringResource(R.string.search_filter_izzyondroid)
+        FossFilterLabelKind.FOSS -> stringResource(R.string.search_filter_foss_short)
+    }
+    val archiveShortLabel = stringResource(R.string.search_chip_archive_short)
+    val activeFilters = remember(
+        uiState.hasFdroidReposEnabled,
+        uiState.archivedAppsEnabled,
+        relevantLabel,
+        allShortLabel,
+        fossLabel,
+        archiveShortLabel
+    ) {
+        buildList {
+            add(SearchSourceFilter.RELEVANT to relevantLabel)
+            add(SearchSourceFilter.ALL_SOURCES to allShortLabel)
+            if (uiState.hasFdroidReposEnabled) {
+                add(SearchSourceFilter.FDROID to fossLabel)
+            }
+            if (uiState.archivedAppsEnabled) {
+                add(SearchSourceFilter.ARCHIVE to archiveShortLabel)
+            }
+        }
+    }
+    val selectedFilterIndex = activeFilters
+        .indexOfFirst { it.first == uiState.sourceFilter }
+        .coerceAtLeast(0)
+    var previousFilterIndex by remember { androidx.compose.runtime.mutableIntStateOf(selectedFilterIndex) }
+    var slideDirection by remember { androidx.compose.runtime.mutableFloatStateOf(1f) }
+    val filterTransition = remember { androidx.compose.animation.core.Animatable(1f) }
+    val slideDistancePx = with(density) { 18.dp.toPx() }
+
+    LaunchedEffect(uiState.sourceFilter) {
+        val nextIndex = activeFilters
+            .indexOfFirst { it.first == uiState.sourceFilter }
+            .coerceAtLeast(0)
+        if (nextIndex != previousFilterIndex) {
+            val rawDir = if (nextIndex > previousFilterIndex) 1f else -1f
+            slideDirection = if (isRtl) -rawDir else rawDir
+            previousFilterIndex = nextIndex
+            if (resultsListState.firstVisibleItemIndex > 0 || resultsListState.firstVisibleItemScrollOffset > 0) {
+                resultsListState.scrollToItem(0)
+            }
+            filterTransition.snapTo(0f)
+            filterTransition.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = 220,
+                    easing = androidx.compose.animation.core.FastOutSlowInEasing
+                )
+            )
+        }
+    }
+
+    val resultsTransitionModifier = Modifier.graphicsLayer {
+        val p = filterTransition.value
+        alpha = p
+        translationX = (1f - p) * slideDirection * slideDistancePx
+    }
+
+    LaunchedEffect(resultsListState) {
+        androidx.compose.runtime.snapshotFlow {
+            resultsListState.firstVisibleItemIndex > 1
+        }.distinctUntilChanged().collect { scrolledPastTop ->
+            onResultsScrolledChanged(scrolledPastTop)
+        }
+    }
+
+    LaunchedEffect(
+        resultsListState,
+        uiState.mode,
+        uiState.sourceFilter,
+        uiState.submittedQuery,
+        uiState.hasMoreResults,
+        uiState.isLoadingMore,
+        uiState.isSearching,
+        visibleResults.size
+    ) {
+        if (uiState.mode != SearchMode.Results ||
+            uiState.isSearching ||
+            uiState.isLoadingMore ||
+            !uiState.hasMoreResults ||
+            visibleResults.isEmpty()
+        ) {
+            return@LaunchedEffect
+        }
+        androidx.compose.runtime.snapshotFlow {
+            val info = resultsListState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && (lastVisible >= total - 4 || !resultsListState.canScrollForward)
+        }.distinctUntilChanged().collect { nearBottom ->
+            if (nearBottom) {
+                onLoadMoreResults()
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         IosShimmerGroup(
             enabled = isTabActive && uiState.isSearching && visibleResults.isEmpty()
         ) {
             LazyColumn(
+                state = resultsListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(
@@ -1610,93 +1857,372 @@ private fun SearchResultsContent(
                     }
                 )
             ) {
-                if (uiState.hasFdroidReposEnabled || uiState.archivedAppsEnabled) {
-                    item(key = "search-source-filter", contentType = "search-source-filter") {
+                item(key = "search-source-filter", contentType = "search-source-filter") {
+                    val accentBlue = Color(0xFF007AFF)
+                    val filterBtnBg = when {
+                        activeAdvancedFilterCount > 0 -> accentBlue
+                        isDark -> Color(0xFF2C2C2E).copy(alpha = 0.86f)
+                        else -> Color.Black.copy(alpha = 0.06f)
+                    }
+                    val filterBtnBorder = when {
+                        activeAdvancedFilterCount > 0 -> Color.White.copy(alpha = 0.22f)
+                        isDark -> Color.White.copy(alpha = 0.14f)
+                        else -> Color.Black.copy(alpha = 0.08f)
+                    }
+                    val filterBtnTint = if (activeAdvancedFilterCount > 0) {
+                        Color.White
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    }
+
+                    TabletCenteredContainer {
+                        if (uiState.hasFdroidReposEnabled || uiState.archivedAppsEnabled) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = layout.horizontalPadding, vertical = 6.dp)
+                                    .graphicsLayer { clip = false },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 568.dp)
+                                        .graphicsLayer { clip = false },
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    com.ios27.appstore.ui.components.IosLiquidGlassSegmentedControl(
+                                        items = activeFilters.map { it.second },
+                                        selectedIndex = selectedFilterIndex,
+                                        onSelectIndex = { idx ->
+                                            activeFilters.getOrNull(idx)?.first?.let { targetFilter ->
+                                                onSelectSourceFilter(targetFilter)
+                                            }
+                                        },
+                                        height = 38.dp,
+                                        fontSize = when {
+                                            activeFilters.size >= 4 && layout.isTablet -> 13.sp
+                                            activeFilters.size >= 4 -> 12.sp
+                                            else -> 13.5.sp
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 3.dp, end = 3.dp)
+                                            .size(38.dp)
+                                            .graphicsLayer { clip = false },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(38.dp)
+                                                .morphMenuAnchor(filterAnchor)
+                                                .clip(CircleShape)
+                                                .background(filterBtnBg)
+                                                .border(0.75.dp, filterBtnBorder, CircleShape)
+                                                .clickable { showFilterSheet = true },
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Tune,
+                                                contentDescription = stringResource(R.string.search_filters_cd),
+                                                tint = filterBtnTint,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        if (activeAdvancedFilterCount > 0) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .offset(x = 3.dp, y = (-3).dp)
+                                                    .size(17.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (isDark) Color(0xFF1C1C1E) else Color.White)
+                                                    .border(1.dp, accentBlue, CircleShape),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = activeAdvancedFilterCount.toString(),
+                                                    color = accentBlue,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    lineHeight = 10.sp
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = layout.horizontalPadding, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.End,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .morphMenuAnchor(filterAnchor)
+                                        .clip(CircleShape)
+                                        .background(filterBtnBg)
+                                        .border(0.75.dp, filterBtnBorder, CircleShape)
+                                        .clickable { showFilterSheet = true }
+                                        .padding(horizontal = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Tune,
+                                        contentDescription = stringResource(R.string.search_filters_cd),
+                                        tint = filterBtnTint,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.search_filters_title),
+                                        color = filterBtnTint,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    if (activeAdvancedFilterCount > 0) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(18.dp)
+                                                .clip(CircleShape)
+                                                .background(Color.White),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = activeAdvancedFilterCount.toString(),
+                                                color = accentBlue,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "search-active-filter-chips", contentType = "search-active-filter-chips") {
+                    AnimatedVisibility(
+                        visible = activeAdvancedFilterCount > 0,
+                        enter = expandVertically(
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 400f),
+                            expandFrom = Alignment.Top
+                        ) + fadeIn(tween(180)),
+                        exit = shrinkVertically(
+                            animationSpec = spring(dampingRatio = 0.90f, stiffness = 420f),
+                            shrinkTowards = Alignment.Top
+                        ) + fadeOut(tween(140))
+                    ) {
+                        val accentBlue = Color(0xFF007AFF)
+                        val filters = uiState.advancedFilters
                         TabletCenteredContainer {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .horizontalScroll(rememberScrollState())
-                                    .padding(horizontal = layout.horizontalPadding, vertical = 6.dp),
+                                    .padding(horizontal = layout.horizontalPadding, vertical = 4.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                val relevantSelected = uiState.sourceFilter == SearchSourceFilter.RELEVANT
-                                val pillBgRelevant = if (relevantSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
-                                val pillFgRelevant = if (relevantSelected) Color.White else MaterialTheme.colorScheme.onSurface
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(pillBgRelevant)
-                                        .clickable { onSelectSourceFilter(SearchSourceFilter.RELEVANT) }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.search_chip_relevant),
-                                        color = pillFgRelevant,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                if (filters.sortBy != SearchSortOption.BEST_MATCH) {
+                                    val sortLabel = when (filters.sortBy) {
+                                        SearchSortOption.TOP_RATED -> stringResource(R.string.search_filters_sort_top_rated)
+                                        SearchSortOption.MOST_POPULAR -> stringResource(R.string.search_filters_sort_most_popular)
+                                        SearchSortOption.SMALLEST_SIZE -> stringResource(R.string.search_filters_sort_smallest)
+                                        SearchSortOption.LOWEST_PRICE -> stringResource(R.string.search_filters_sort_lowest_price)
+                                        SearchSortOption.BEST_MATCH -> ""
+                                    }
+                                    ActiveSearchFilterChip(
+                                        label = sortLabel,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(sortBy = SearchSortOption.BEST_MATCH))
+                                        }
                                     )
                                 }
-                                val allSelected = uiState.sourceFilter == SearchSourceFilter.ALL_SOURCES
-                                val pillBgAll = if (allSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
-                                val pillFgAll = if (allSelected) Color.White else MaterialTheme.colorScheme.onSurface
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(pillBgAll)
-                                        .clickable { onSelectSourceFilter(SearchSourceFilter.ALL_SOURCES) }
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                                ) {
-                                    Text(
-                                        text = stringResource(R.string.search_filter_all_sources),
-                                        color = pillFgAll,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1
+                                if (filters.appType != SearchAppTypeFilter.ALL) {
+                                    val typeLabel = when (filters.appType) {
+                                        SearchAppTypeFilter.APPS_ONLY -> stringResource(R.string.search_filters_type_apps)
+                                        SearchAppTypeFilter.GAMES_ONLY -> stringResource(R.string.search_filters_type_games)
+                                        SearchAppTypeFilter.ALL -> ""
+                                    }
+                                    ActiveSearchFilterChip(
+                                        label = typeLabel,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(appType = SearchAppTypeFilter.ALL))
+                                        }
                                     )
                                 }
-                                if (uiState.hasFdroidReposEnabled) {
-                                    val fdSelected = uiState.sourceFilter == SearchSourceFilter.FDROID
-                                    val pillBgFd = if (fdSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
-                                    val pillFgFd = if (fdSelected) Color.White else MaterialTheme.colorScheme.onSurface
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(pillBgFd)
-                                            .clickable { onSelectSourceFilter(SearchSourceFilter.FDROID) }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.search_filter_fdroid_only),
-                                            color = pillFgFd,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
-                                    }
+                                if (uiState.sourceFilter == SearchSourceFilter.ALL_SOURCES &&
+                                    filters.hasCustomSourceSelectionInAll(
+                                        hasFoss = uiState.hasFdroidReposEnabled,
+                                        hasArchive = uiState.archivedAppsEnabled
+                                    )
+                                ) {
+                                    ActiveSearchFilterChip(
+                                        label = stringResource(R.string.search_filters_chip_sources),
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(
+                                                filters.copy(
+                                                    includePlayInAll = true,
+                                                    includeFossInAll = true,
+                                                    includeArchiveInAll = true
+                                                )
+                                            )
+                                        }
+                                    )
                                 }
-                                if (uiState.archivedAppsEnabled) {
-                                    val archSelected = uiState.sourceFilter == SearchSourceFilter.ARCHIVE
-                                    val pillBgArch = if (archSelected) Color(0xFF007AFF) else MaterialTheme.colorScheme.surfaceVariant
-                                    val pillFgArch = if (archSelected) Color.White else MaterialTheme.colorScheme.onSurface
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(CircleShape)
-                                            .background(pillBgArch)
-                                            .clickable { onSelectSourceFilter(SearchSourceFilter.ARCHIVE) }
-                                            .padding(horizontal = 14.dp, vertical = 6.dp)
-                                    ) {
-                                        Text(
-                                            text = stringResource(R.string.search_chip_archive),
-                                            color = pillFgArch,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 1
-                                        )
+                                if (filters.priceFilter != SearchPriceFilter.ANY) {
+                                    val priceChipLabel = when (filters.priceFilter) {
+                                        SearchPriceFilter.FREE -> stringResource(R.string.search_filters_free)
+                                        SearchPriceFilter.PAID -> stringResource(R.string.search_filters_paid)
+                                        SearchPriceFilter.ANY -> ""
                                     }
+                                    ActiveSearchFilterChip(
+                                        label = priceChipLabel,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(priceFilter = SearchPriceFilter.ANY))
+                                        }
+                                    )
                                 }
+                                if (filters.onSaleOnly) {
+                                    ActiveSearchFilterChip(
+                                        label = stringResource(R.string.search_filters_chip_on_sale),
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(onSaleOnly = false))
+                                        }
+                                    )
+                                }
+                                if (filters.maxPriceStep > 0 && filters.priceFilter != SearchPriceFilter.FREE) {
+                                    val usd = filters.maxPriceUsd ?: 0.0
+                                    ActiveSearchFilterChip(
+                                        label = "≤ ${formatUsdCeilingInActiveCurrency(usd, currencySnapshot)}",
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(maxPriceStep = 0))
+                                        }
+                                    )
+                                }
+                                if (filters.noInAppPurchases) {
+                                    ActiveSearchFilterChip(
+                                        label = stringResource(R.string.search_filters_chip_no_iap),
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(noInAppPurchases = false))
+                                        }
+                                    )
+                                }
+                                if (filters.noAds) {
+                                    ActiveSearchFilterChip(
+                                        label = stringResource(R.string.search_filters_no_ads),
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(noAds = false))
+                                        }
+                                    )
+                                }
+                                if (filters.minRating != SearchMinRatingFilter.ANY) {
+                                    val ratingChip = when (filters.minRating) {
+                                        SearchMinRatingFilter.STAR_3_5 -> "3.5+ ★"
+                                        SearchMinRatingFilter.STAR_4_0 -> "4.0+ ★"
+                                        SearchMinRatingFilter.STAR_4_5 -> "4.5+ ★"
+                                        SearchMinRatingFilter.ANY -> ""
+                                    }
+                                    ActiveSearchFilterChip(
+                                        label = ratingChip,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(minRating = SearchMinRatingFilter.ANY))
+                                        }
+                                    )
+                                }
+                                if (filters.minDownloads != SearchMinDownloadsFilter.ANY) {
+                                    val dlChip = when (filters.minDownloads) {
+                                        SearchMinDownloadsFilter.K_100 -> "100K+"
+                                        SearchMinDownloadsFilter.M_1 -> "1M+"
+                                        SearchMinDownloadsFilter.M_10 -> "10M+"
+                                        SearchMinDownloadsFilter.M_100 -> "100M+"
+                                        SearchMinDownloadsFilter.ANY -> ""
+                                    }
+                                    ActiveSearchFilterChip(
+                                        label = dlChip,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(minDownloads = SearchMinDownloadsFilter.ANY))
+                                        }
+                                    )
+                                }
+                                if (filters.ageFilter != SearchAgeFilter.ANY) {
+                                    val ageChip = when (filters.ageFilter) {
+                                        SearchAgeFilter.EVERYONE -> stringResource(R.string.search_filters_age_everyone)
+                                        SearchAgeFilter.TEEN_12_AND_UNDER -> stringResource(R.string.search_filters_age_12_under)
+                                        SearchAgeFilter.ANY -> ""
+                                    }
+                                    ActiveSearchFilterChip(
+                                        label = ageChip,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(ageFilter = SearchAgeFilter.ANY))
+                                        }
+                                    )
+                                }
+                                if (filters.maxSizeStep > 0) {
+                                    val mb = filters.maxSizeMb ?: 0L
+                                    ActiveSearchFilterChip(
+                                        label = "≤ ${formatMaxSizeMbLabel(mb)}",
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(maxSizeStep = 0))
+                                        }
+                                    )
+                                }
+                                if (filters.installStatus != SearchInstallStatusFilter.ANY) {
+                                    val statusChip = when (filters.installStatus) {
+                                        SearchInstallStatusFilter.INSTALLED -> stringResource(R.string.search_filters_installed)
+                                        SearchInstallStatusFilter.NOT_INSTALLED -> stringResource(R.string.search_filters_not_installed)
+                                        SearchInstallStatusFilter.ANY -> ""
+                                    }
+                                    ActiveSearchFilterChip(
+                                        label = statusChip,
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(installStatus = SearchInstallStatusFilter.ANY))
+                                        }
+                                    )
+                                }
+                                if (filters.compatibleOnly) {
+                                    ActiveSearchFilterChip(
+                                        label = stringResource(R.string.search_filters_chip_compatible),
+                                        accentBlue = accentBlue,
+                                        onRemove = {
+                                            onUpdateAdvancedFilters(filters.copy(compatibleOnly = false))
+                                        }
+                                    )
+                                }
+
+                                Text(
+                                    text = stringResource(R.string.search_filters_reset),
+                                    color = accentBlue,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable(onClick = onResetAdvancedFilters)
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
                             }
                         }
                     }
@@ -1707,7 +2233,7 @@ private fun SearchResultsContent(
                     activeQuery.isBlank()
                 ) {
                     item(key = "search-archive-hint", contentType = "search-archive-hint") {
-                        TabletCenteredContainer {
+                        TabletCenteredContainer(modifier = resultsTransitionModifier) {
                             Text(
                                 text = stringResource(R.string.search_archive_hint),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1727,7 +2253,7 @@ private fun SearchResultsContent(
                                 key = { "tablet-res-skel-$it" },
                                 contentType = { "tablet-res-skel" }
                             ) {
-                                TabletCenteredContainer {
+                                TabletCenteredContainer(modifier = resultsTransitionModifier) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1746,15 +2272,24 @@ private fun SearchResultsContent(
                                 key = { "res-skel-$it" },
                                 contentType = { "res-skel" }
                             ) { idx ->
-                                SearchResultShimmerBlock(showDivider = idx < 2, dividerColor = dividerColor)
+                                Box(modifier = resultsTransitionModifier) {
+                                    SearchResultShimmerBlock(showDivider = idx < 2, dividerColor = dividerColor)
+                                }
                             }
                         }
                     }
 
                     !uiState.isSearching && visibleResults.isEmpty() -> {
                         item(key = "no-results", contentType = "no-results") {
-                            TabletCenteredContainer {
-                                SearchNoResultsState(query = activeQuery)
+                            TabletCenteredContainer(modifier = resultsTransitionModifier) {
+                                if (uiState.rawResultCount > 0 && activeAdvancedFilterCount > 0) {
+                                    SearchFilteredEmptyState(
+                                        hiddenCount = uiState.rawResultCount,
+                                        onResetFilters = onResetAdvancedFilters
+                                    )
+                                } else {
+                                    SearchNoResultsState(query = activeQuery)
+                                }
                             }
                         }
                     }
@@ -1767,7 +2302,13 @@ private fun SearchResultsContent(
                                 contentType = { "tablet-search-result-row" }
                             ) { rowItems ->
                                 val rowHasScreenshots = rowItems.any { it.screenshots.isNotEmpty() }
-                                TabletCenteredContainer {
+                                TabletCenteredContainer(
+                                    modifier = resultsTransitionModifier.animateItem(
+                                        fadeInSpec = tween(200),
+                                        fadeOutSpec = tween(150),
+                                        placementSpec = spring(dampingRatio = 0.88f, stiffness = 360f)
+                                    )
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1805,20 +2346,62 @@ private fun SearchResultsContent(
                                 key = { _, item -> item.app.packageName },
                                 contentType = { _, _ -> "search-result-item" }
                             ) { index, item ->
-                                SearchResultBlock(
-                                    item = item,
-                                    showDivider = index < visibleResults.lastIndex,
-                                    dividerColor = dividerColor,
-                                    onClick = {
-                                        if (item.app.source.startsWith("archive:", ignoreCase = true)) {
-                                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(item.app)
-                                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.markPendingArchiveTap(item.app.packageName)
-                                        } else {
-                                            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.clearPendingArchiveTap()
+                                Box(
+                                    modifier = resultsTransitionModifier.animateItem(
+                                        fadeInSpec = tween(200),
+                                        fadeOutSpec = tween(150),
+                                        placementSpec = spring(dampingRatio = 0.88f, stiffness = 360f)
+                                    )
+                                ) {
+                                    SearchResultBlock(
+                                        item = item,
+                                        showDivider = index < visibleResults.lastIndex,
+                                        dividerColor = dividerColor,
+                                        onClick = {
+                                            if (item.app.source.startsWith("archive:", ignoreCase = true)) {
+                                                com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.putArchivedApp(item.app)
+                                                com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.markPendingArchiveTap(item.app.packageName)
+                                            } else {
+                                                com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.clearPendingArchiveTap()
+                                            }
+                                            onOpenApp(item.app)
                                         }
-                                        onOpenApp(item.app)
+                                    )
+                                }
+                            }
+                        }
+                        if (uiState.isLoadingMore || (!uiState.isSearching && !uiState.hasMoreResults && visibleResults.isNotEmpty())) {
+                            item(key = "search-results-footer", contentType = "search-results-footer") {
+                                if (uiState.isLoadingMore) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 20.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        androidx.compose.material3.CircularProgressIndicator(
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.2.dp,
+                                            color = Color(0xFF007AFF)
+                                        )
                                     }
-                                )
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 20.dp, bottom = 14.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.search_no_more_results),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1826,10 +2409,12 @@ private fun SearchResultsContent(
             }
         }
 
-        if (isTabActive) {
+        if (isTabActive && resultsBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = resultsHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = resultsBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (usesTabletTopSearchBar) layout.activeTopNavBarClearance + 10.dp else 80.dp,
                 blurRadius = 22.dp
             )
@@ -1839,6 +2424,7 @@ private fun SearchResultsContent(
                         .align(Alignment.TopCenter)
                         .fillMaxWidth()
                         .height(statusBarTop + 78.dp)
+                        .graphicsLayer { alpha = resultsBlurReveal.alpha }
                         .background(
                             Brush.verticalGradient(
                                 colorStops = arrayOf(
@@ -1914,6 +2500,107 @@ private fun SearchResultsContent(
                     )
                 }
             }
+        }
+    }
+
+    com.ios27.appstore.ui.components.SearchFilterSheet(
+        expanded = showFilterSheet,
+        anchor = filterAnchor,
+        filters = uiState.advancedFilters,
+        sourceFilter = uiState.sourceFilter,
+        hasFoss = uiState.hasFdroidReposEnabled,
+        fossLabel = fossLabel,
+        hasArchive = uiState.archivedAppsEnabled,
+        archiveLabel = archiveShortLabel,
+        matchedResultCount = visibleResults.size,
+        isHydratingFilters = uiState.isHydratingFilters,
+        onUpdateFilters = onUpdateAdvancedFilters,
+        onResetFilters = onResetAdvancedFilters,
+        onDismiss = { showFilterSheet = false }
+    )
+}
+
+@Composable
+private fun ActiveSearchFilterChip(
+    label: String,
+    accentBlue: Color,
+    onRemove: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(CircleShape)
+            .background(accentBlue)
+            .clickable(onClick = onRemove)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Text(
+            text = label,
+            color = Color.White,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+        Icon(
+            imageVector = Icons.Rounded.Close,
+            contentDescription = null,
+            tint = Color.White,
+            modifier = Modifier.size(13.dp)
+        )
+    }
+}
+
+@Composable
+private fun SearchFilteredEmptyState(
+    hiddenCount: Int,
+    onResetFilters: () -> Unit
+) {
+    val isDark = LocalAppColors.current.isDark
+    val accentBlue = if (isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 28.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+            modifier = Modifier.size(40.dp)
+        )
+        Text(
+            text = stringResource(R.string.search_filters_no_matches_title),
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = stringResource(R.string.search_filters_no_matches_subtitle_fmt, hiddenCount),
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 14.sp,
+            textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(4.dp))
+        Box(
+            modifier = Modifier
+                .height(38.dp)
+                .clip(RoundedCornerShape(19.dp))
+                .background(accentBlue)
+                .clickable(onClick = onResetFilters)
+                .padding(horizontal = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = stringResource(R.string.search_filters_reset_all),
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold
+            )
         }
     }
 }

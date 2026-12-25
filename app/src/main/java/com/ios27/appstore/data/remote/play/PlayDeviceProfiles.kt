@@ -1,5 +1,6 @@
 package com.ios27.appstore.data.remote.play
 
+import android.os.Build
 import com.aurora.gplayapi.device.DeviceProfile
 import com.aurora.gplayapi.device.DeviceRegistry
 import java.util.Properties
@@ -41,6 +42,70 @@ object PlayDeviceProfiles {
         "GSF.version" to "240913044",
         "Vending.versionString" to "45.4.10-31 [0] [PR] 709295832"
     ))
+
+    /**
+     * Clean 32-bit-only ARM fallback profile for physical 32-bit Android phones when native
+     * property reading fails, ensuring Google Play never serves `arm64-v8a` builds.
+     */
+    fun arm32Fallback(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        release: String? = Build.VERSION.RELEASE,
+        supportedAbis: Array<String>? = Build.SUPPORTED_ABIS
+    ): DeviceProfile {
+        val safeAbis = supportedAbis.orEmpty()
+            .filter { it.isNotBlank() && !it.contains("64", ignoreCase = true) }
+            .joinToString(",")
+            .ifBlank { "armeabi-v7a,armeabi" }
+        val safeSdk = sdkInt.coerceIn(26, 35)
+        val safeRelease = release?.takeIf { it.isNotBlank() } ?: "12"
+        return fromBundled(
+            baseId = "px_9a",
+            newId = "arm32_fallback",
+            overrides = mapOf(
+                "Platforms" to safeAbis,
+                "Build.VERSION.SDK_INT" to safeSdk.toString(),
+                "Build.VERSION.RELEASE" to safeRelease,
+                "Build.CPU_ABI" to "armeabi-v7a",
+                "Build.CPU_ABI2" to "armeabi",
+                "Client" to "android-google",
+                "Vending.version" to "84132030",
+                "GSF.version" to "240913044",
+                "Vending.versionString" to "45.4.10-31 [0] [PR] 709295832"
+            )
+        )
+    }
+
+    /**
+     * Merges native device properties onto a bundled base profile so required long lists
+     * (`Features`, `Locales`, `GL.Extensions`, `Vending.version`, `GSF.version`) are always
+     * present. When [enforce32BitOnlyAbis] is non-null, strips any 64-bit ABI from `Platforms`.
+     */
+    fun fromNativeWithBundledDefaults(
+        nativeProps: Properties,
+        deviceId: String,
+        enforce32BitOnlyAbis: List<String>? = null
+    ): DeviceProfile {
+        val base = DeviceRegistry.byId("px_9a") ?: DeviceRegistry.default
+        val props = Properties()
+        base.toProperties().forEach { (k, v) ->
+            if (k is String && v is String) props.setProperty(k, v)
+        }
+        nativeProps.forEach { (k, v) ->
+            if (k is String && v is String && v.isNotBlank()) {
+                props.setProperty(k, v)
+            }
+        }
+        if (enforce32BitOnlyAbis != null) {
+            val safe32 = enforce32BitOnlyAbis
+                .filter { it.isNotBlank() && !it.contains("64", ignoreCase = true) }
+                .joinToString(",")
+                .ifBlank { "armeabi-v7a,armeabi" }
+            props.setProperty("Platforms", safe32)
+            props.setProperty("Build.CPU_ABI", "armeabi-v7a")
+            props.setProperty("Build.CPU_ABI2", "armeabi")
+        }
+        return DeviceRegistry.parse(deviceId, props)
+    }
 
     /**
      * Starts from a bundled, known-good device profile (so all the long

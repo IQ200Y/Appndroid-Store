@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -135,6 +136,7 @@ fun IosSettingsPageFrame(
     showBackButton: Boolean,
     onBackClick: () -> Unit,
     isScrolled: Boolean = false,
+    scrollReveal: ProgressiveBlurRevealState? = null,
     captureBackdrop: Boolean = true,
     trailingAction: (@Composable (backdrop: Backdrop) -> Unit)? = null,
     content: @Composable (topContentPadding: Dp) -> Unit
@@ -145,7 +147,7 @@ fun IosSettingsPageFrame(
     val sheetBackdrop = rememberLayerBackdrop()
     val sheetHaze = rememberHazeState()
     val topContentPadding = dynamicStatusPad + 64.dp
-    val showTopBarBlur = isSheetVisible && isScrolled
+    val showTopBarBlur = isSheetVisible && (scrollReveal?.isVisible ?: isScrolled)
 
     Box(
         modifier = Modifier
@@ -180,7 +182,9 @@ fun IosSettingsPageFrame(
                 hazeState = sheetHaze,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .alpha(topBarFadeAlpha),
+                    .graphicsLayer {
+                        alpha = ((scrollReveal?.alpha ?: 1f) * topBarFadeAlpha).coerceIn(0f, 1f)
+                    },
                 extraHeightBelowStatusBar = if (expandFraction > 0.35f) 84.dp else 64.dp,
                 blurRadius = 24.dp
             )
@@ -189,7 +193,9 @@ fun IosSettingsPageFrame(
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(dynamicStatusPad + 84.dp)
-                    .alpha(topBarFadeAlpha)
+                    .graphicsLayer {
+                        alpha = ((scrollReveal?.alpha ?: 1f) * topBarFadeAlpha).coerceIn(0f, 1f)
+                    }
                     .background(
                         Brush.verticalGradient(
                             colorStops = arrayOf(

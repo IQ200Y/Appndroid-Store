@@ -18,6 +18,8 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.ios27.appstore.R
+import com.ios27.appstore.data.download.DownloadEtaFormatter
+import com.ios27.appstore.data.download.DownloadEtaRegistry
 import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.model.rawPlayImageUrl
 import com.ios27.appstore.data.remote.NetworkModule
@@ -133,7 +135,7 @@ class DownloadNotificationThrottler(
     }
 
     companion object {
-        const val PROGRESS_THROTTLE_MS = 500L
+        const val PROGRESS_THROTTLE_MS = 1_000L
     }
 }
 
@@ -186,7 +188,11 @@ object DownloadNotificationHelper {
 
     /** Formats human-readable notification body copy for any [InstallProgress] snapshot. */
     @JvmOverloads
-    fun formatProgressText(progress: InstallProgress, context: Context? = null): String {
+    fun formatProgressText(
+        progress: InstallProgress,
+        context: Context? = null,
+        etaSeconds: Long? = null
+    ): String {
         val locCtx = context?.let { AppLanguageManager.createLocalizedContext(it) }
         return when (progress.phase) {
             InstallPhase.QUEUED ->
@@ -195,7 +201,7 @@ object DownloadNotificationHelper {
                 locCtx?.getString(R.string.notif_connecting) ?: "Connecting..."
             InstallPhase.DOWNLOADING -> {
                 val percent = resolveProgressPercent(progress)
-                when {
+                val baseText = when {
                     progress.totalBytes > 0L -> {
                         val sizePair = formatProgressSizePair(progress.bytesDownloaded, progress.totalBytes)
                         locCtx?.getString(R.string.notif_downloading_pct_size, percent, sizePair)
@@ -211,6 +217,16 @@ object DownloadNotificationHelper {
                             ?: "Downloading · $percent%"
                     }
                     else -> locCtx?.getString(R.string.notif_connecting) ?: "Connecting..."
+                }
+                if (etaSeconds != null && etaSeconds > 0L && progress.totalBytes > 0L) {
+                    val etaText = if (context != null) {
+                        DownloadEtaFormatter.formatCompact(context, etaSeconds)
+                    } else {
+                        DownloadEtaFormatter.formatCompactFallback(etaSeconds)
+                    }
+                    "$baseText · $etaText"
+                } else {
+                    baseText
                 }
             }
             InstallPhase.PAUSED -> {
@@ -397,7 +413,9 @@ object DownloadNotificationHelper {
         val locCtx = AppLanguageManager.createLocalizedContext(context)
         val app = InstallManager.appMetadataFor(pkg)
         val appName = resolveAppDisplayName(context, pkg, app)
-        val body = formatProgressText(progress, context)
+        // Always-on ETA in system download notifications (never gated by in-app toggle)
+        val etaSeconds = DownloadEtaRegistry.updateAndGetEta(progress)
+        val body = formatProgressText(progress, context, etaSeconds)
         val largeIcon = cachedIconBitmap(pkg, app?.iconUrl)
         if (largeIcon == null && pkg.isNotBlank()) {
             ensureIconLoadedAsync(context, pkg, app?.iconUrl) {

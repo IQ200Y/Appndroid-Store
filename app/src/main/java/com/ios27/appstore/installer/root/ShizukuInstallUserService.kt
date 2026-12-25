@@ -175,7 +175,13 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
     override fun commitInstallSession(sessionId: String?): String {
         val sid = sessionId?.trim().orEmpty()
         if (!SESSION_ID_REGEX.matches(sid)) return "ERR:Invalid session id"
-        return runPmCommand("pm", "install-commit", sid, timeoutSeconds = COMMIT_TIMEOUT_SECONDS)
+        return runPmCommand(
+            "pm",
+            "install-commit",
+            sid,
+            timeoutSeconds = COMMIT_TIMEOUT_SECONDS,
+            requireSuccessOutput = true
+        )
     }
 
     override fun abandonInstallSession(sessionId: String?) {
@@ -187,12 +193,19 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
     override fun uninstallPackage(packageName: String?): String {
         val pkg = packageName?.trim().orEmpty()
         if (!SAFE_TOKEN.matches(pkg)) return "ERR:Invalid package name"
-        return runPmCommand("pm", "uninstall", pkg, timeoutSeconds = 60L)
+        return runPmCommand(
+            "pm",
+            "uninstall",
+            pkg,
+            timeoutSeconds = 60L,
+            requireSuccessOutput = true
+        )
     }
 
     private fun runPmCommand(
         vararg command: String,
-        timeoutSeconds: Long = 30L
+        timeoutSeconds: Long = 30L,
+        requireSuccessOutput: Boolean = false
     ): String = try {
         val process = ProcessBuilder(*command)
             .redirectErrorStream(true)
@@ -221,10 +234,16 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
         } else {
             runCatching { readerThread.join(1_000L) }
             val output = outputBuffer.toString().trim()
-            if (process.exitValue() == 0) {
+            val exitCode = process.exitValue()
+            val ok = if (requireSuccessOutput) {
+                isPmSuccessOutput(exitCode, output)
+            } else {
+                exitCode == 0
+            }
+            if (ok) {
                 "OK:$output"
             } else {
-                "ERR:${output.ifBlank { "Command failed with exit ${process.exitValue()}" }}"
+                "ERR:${output.ifBlank { "Command failed with exit $exitCode" }}"
             }
         }
     } catch (e: IOException) {
@@ -234,6 +253,20 @@ class ShizukuInstallUserService : IShellInstallService.Stub {
     }
 
     companion object {
+        internal fun isPmSuccessOutput(exitCode: Int, output: String): Boolean {
+            if (exitCode != 0) return false
+            val lower = output.lowercase()
+            if (lower.contains("failure") ||
+                lower.contains("install_failed") ||
+                lower.contains("install_parse_failed") ||
+                lower.contains("delete_failed") ||
+                lower.contains("securityexception") ||
+                lower.contains("exception")
+            ) {
+                return false
+            }
+            return lower.contains("success")
+        }
         private const val INSTALLER_VENDING = "com.android.vending"
         private const val BUFFER_SIZE = 64 * 1024
         private const val PROGRESS_STEP_BYTES = 256L * 1024L

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -35,6 +36,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
@@ -79,6 +81,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -92,6 +95,7 @@ import com.ios27.appstore.data.repository.UpdateOriginWarning
 import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.data.settings.GlassSurfaceStyle
+import com.ios27.appstore.data.settings.SettingsRepository
 import com.ios27.appstore.installer.root.InstallerEngine
 import com.ios27.appstore.ui.theme.IosFontFamily
 import com.ios27.appstore.ui.theme.LocalAppColors
@@ -112,16 +116,17 @@ import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private enum class InstalledAppsFilter(val labelRes: Int) {
+enum class InstalledAppsFilter(val labelRes: Int) {
     ALL(R.string.installed_filter_all),
     APPS(R.string.installed_filter_apps),
-    GAMES(R.string.installed_filter_games)
+    GAMES(R.string.installed_filter_games),
+    UPDATES(R.string.settings_updates)
 }
 
 /**
  * In-window expandable iOS 27 sheet showing user-installed apps and games
- * with instant search, 3-way segmented filter, asynchronous PackageManager icons,
- * and silent/standard uninstall flows.
+ * with instant search, 3-way (or 4-way when merged with Updates) segmented filter,
+ * asynchronous PackageManager icons, and silent/standard uninstall flows.
  */
 @Composable
 fun InstalledAppsSheet(
@@ -129,10 +134,79 @@ fun InstalledAppsSheet(
     onDismiss: () -> Unit,
     onExitAnimationFinished: () -> Unit,
     onOpenApp: (AppInfo) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    initialFilter: InstalledAppsFilter? = null
 ) {
     val context = LocalContext.current
-    val isDark = LocalAppColors.current.isDark
+    val settingsState by SettingsRepository.settings.collectAsState()
+    val mergeUpdatesEnabled = settingsState.mergeUpdatesWithInstalled
+    val listState = rememberLazyListState()
+    var activeFilter by remember { mutableStateOf(InstalledAppsFilter.ALL) }
+    val updatesData = rememberAvailableUpdatesUiData(active = visible && mergeUpdatesEnabled)
+    val blurReveal = rememberProgressiveBlurRevealState(listState)
+
+    IosExpandableSheetOverlay(
+        visible = visible,
+        title = stringResource(
+            if (mergeUpdatesEnabled) R.string.settings_installed_and_updates
+            else R.string.settings_installed
+        ),
+        onDismiss = onDismiss,
+        onExitAnimationFinished = onExitAnimationFinished,
+        modifier = modifier,
+        scrollReveal = blurReveal,
+        onBackPress = onDismiss,
+        leadingAction = if (mergeUpdatesEnabled && activeFilter == InstalledAppsFilter.UPDATES) {
+            { backdrop ->
+                IosSheetGlassCircleButton(
+                    icon = Icons.Rounded.Refresh,
+                    contentDescription = stringResource(R.string.updates_check_button),
+                    backdrop = backdrop,
+                    isActive = visible,
+                    onClick = {
+                        triggerUpdatesRefresh(
+                            context = context,
+                            isChecking = updatesData.isChecking,
+                            updates = updatesData.updates,
+                            versionHistoryPackages = updatesData.versionHistoryPackages
+                        )
+                    }
+                )
+            }
+        } else {
+            null
+        }
+    ) { topContentPadding, bottomContentPadding ->
+        InstalledAppsContent(
+            active = visible,
+            mergeUpdatesEnabled = mergeUpdatesEnabled,
+            initialFilter = initialFilter,
+            showInlineRefreshButton = false,
+            topContentPadding = topContentPadding,
+            bottomContentPadding = bottomContentPadding,
+            listState = listState,
+            onDismiss = onDismiss,
+            onOpenApp = onOpenApp,
+            onFilterChanged = { activeFilter = it }
+        )
+    }
+}
+
+@Composable
+internal fun InstalledAppsContent(
+    active: Boolean,
+    mergeUpdatesEnabled: Boolean,
+    topContentPadding: Dp,
+    bottomContentPadding: Dp,
+    listState: LazyListState,
+    onDismiss: () -> Unit,
+    onOpenApp: (AppInfo) -> Unit,
+    modifier: Modifier = Modifier,
+    initialFilter: InstalledAppsFilter? = null,
+    showInlineRefreshButton: Boolean = false,
+    onFilterChanged: (InstalledAppsFilter) -> Unit = {}
+) {
+    val context = LocalContext.current
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
 
     val installedApps by InstalledAppsRepository.installedApps.collectAsState()
@@ -143,20 +217,56 @@ fun InstalledAppsSheet(
     }
 
     var searchQuery by remember { mutableStateOf("") }
-    var filterMode by remember { mutableStateOf(InstalledAppsFilter.ALL) }
+    var filterMode by remember {
+        mutableStateOf(
+            if (mergeUpdatesEnabled) {
+                initialFilter ?: if (UpdatesRepository.availableUpdates.value.isNotEmpty()) {
+                    InstalledAppsFilter.UPDATES
+                } else {
+                    InstalledAppsFilter.ALL
+                }
+            } else {
+                InstalledAppsFilter.ALL
+            }
+        )
+    }
     var pendingUninstallPackage by remember { mutableStateOf<String?>(null) }
     var activeSourcePackage by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(visible) {
-        if (visible) {
+    val updatesData = rememberAvailableUpdatesUiData(
+        active = active && mergeUpdatesEnabled,
+        searchQuery = searchQuery
+    )
+
+    LaunchedEffect(active, initialFilter) {
+        if (active) {
             InstalledAppsRepository.ensureStarted(context)
             InstalledAppsRepository.refreshInstalledApps(context)
+            filterMode = if (mergeUpdatesEnabled) {
+                initialFilter ?: if (UpdatesRepository.availableUpdates.value.isNotEmpty()) {
+                    InstalledAppsFilter.UPDATES
+                } else {
+                    InstalledAppsFilter.ALL
+                }
+            } else {
+                InstalledAppsFilter.ALL
+            }
         } else {
             pendingUninstallPackage = null
             activeSourcePackage = null
             searchQuery = ""
             filterMode = InstalledAppsFilter.ALL
         }
+    }
+
+    LaunchedEffect(mergeUpdatesEnabled) {
+        if (!mergeUpdatesEnabled && filterMode == InstalledAppsFilter.UPDATES) {
+            filterMode = InstalledAppsFilter.ALL
+        }
+    }
+
+    LaunchedEffect(filterMode) {
+        onFilterChanged(filterMode)
     }
 
     LaunchedEffect(filterMode, searchQuery) {
@@ -172,6 +282,7 @@ fun InstalledAppsSheet(
                     InstalledAppsFilter.ALL -> true
                     InstalledAppsFilter.APPS -> !item.isGame
                     InstalledAppsFilter.GAMES -> item.isGame
+                    InstalledAppsFilter.UPDATES -> false
                 }
                 val matchesQuery = q.isBlank() ||
                     item.appName.contains(q, ignoreCase = true) ||
@@ -181,68 +292,70 @@ fun InstalledAppsSheet(
             .distinctBy { it.packageName }
     }
 
-    val listState = rememberLazyListState()
     LaunchedEffect(listState.isScrollInProgress) {
         if (listState.isScrollInProgress) {
             if (activeSourcePackage != null) activeSourcePackage = null
             if (pendingUninstallPackage != null) pendingUninstallPackage = null
         }
     }
-    val isScrolled by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12
-        }
-    }
 
-    IosExpandableSheetOverlay(
-        visible = visible,
-        title = stringResource(R.string.settings_installed),
-        onDismiss = onDismiss,
-        onExitAnimationFinished = onExitAnimationFinished,
-        modifier = modifier,
-        isScrolled = isScrolled,
-        onBackPress = onDismiss
-    ) { topContentPadding, bottomContentPadding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = topContentPadding + 4.dp,
-                start = 16.dp,
-                end = 16.dp,
-                bottom = bottomContentPadding
-            )
-        ) {
-            item(key = "installed-controls", contentType = "installed-controls") {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    val countLabel = when (filterMode) {
-                        InstalledAppsFilter.ALL -> stringResource(R.string.installed_count_all, filtered.size)
-                        InstalledAppsFilter.APPS -> stringResource(R.string.installed_count_apps, filtered.size)
-                        InstalledAppsFilter.GAMES -> stringResource(R.string.installed_count_games, filtered.size)
-                    }
-                    Text(
-                        text = countLabel,
-                        color = mutedColor,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(horizontal = 4.dp)
+    LazyColumn(
+        state = listState,
+        modifier = modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            top = topContentPadding + 4.dp,
+            start = 16.dp,
+            end = 16.dp,
+            bottom = bottomContentPadding
+        )
+    ) {
+        item(key = "installed-controls", contentType = "installed-controls") {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                val countLabel = when (filterMode) {
+                    InstalledAppsFilter.ALL -> stringResource(R.string.installed_count_all, filtered.size)
+                    InstalledAppsFilter.APPS -> stringResource(R.string.installed_count_apps, filtered.size)
+                    InstalledAppsFilter.GAMES -> stringResource(R.string.installed_count_games, filtered.size)
+                    InstalledAppsFilter.UPDATES -> stringResource(
+                        R.string.updates_available_count,
+                        updatesData.regularUpdates.size
                     )
-                    Spacer(Modifier.height(10.dp))
-
-                    InstalledSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it }
-                    )
-                    Spacer(Modifier.height(10.dp))
-
-                    InstalledSegmentedFilter(
-                        selected = filterMode,
-                        onSelect = { filterMode = it }
-                    )
-                    Spacer(Modifier.height(14.dp))
                 }
-            }
+                Text(
+                    text = countLabel,
+                    color = mutedColor,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Spacer(Modifier.height(10.dp))
 
+                InstalledSearchBar(
+                    query = searchQuery,
+                    onQueryChange = { searchQuery = it }
+                )
+                Spacer(Modifier.height(10.dp))
+
+                InstalledSegmentedFilter(
+                    selected = filterMode,
+                    mergeUpdatesEnabled = mergeUpdatesEnabled,
+                    updatesCount = availableUpdates.size,
+                    onSelect = { filterMode = it }
+                )
+                Spacer(Modifier.height(14.dp))
+            }
+        }
+
+        if (mergeUpdatesEnabled && filterMode == InstalledAppsFilter.UPDATES) {
+            availableUpdatesListItems(
+                data = updatesData,
+                context = context,
+                searchQuery = searchQuery,
+                showInlineRefreshButton = showInlineRefreshButton,
+                embeddedInScrollList = true,
+                onDismiss = onDismiss,
+                onOpenApp = onOpenApp
+            )
+        } else {
             when {
                 isLoading && installedApps.isEmpty() -> {
                     item(key = "installed-loading", contentType = "installed-loading") {
@@ -461,11 +574,14 @@ internal fun physicalToLogicalSegmentIndex(physicalIndex: Int, count: Int, isRtl
 @Composable
 private fun InstalledSegmentedFilter(
     selected: InstalledAppsFilter,
+    mergeUpdatesEnabled: Boolean,
+    updatesCount: Int,
     onSelect: (InstalledAppsFilter) -> Unit
 ) {
     val controlsStyle = LocalLiquidGlassConfig.current.controlsStyle
     val controlsStyleState = rememberUpdatedState(controlsStyle)
     val isDark = LocalAppColors.current.isDark
+    val isTablet = LocalAppWindowLayout.current.isTablet
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val currentIsRtl by rememberUpdatedState(isRtl)
     val density = LocalDensity.current
@@ -475,7 +591,22 @@ private fun InstalledSegmentedFilter(
 
     val trackColor = if (isDark) Color(0xFF1C1C1E) else Color(0xFFE5E5EA)
     val borderColor = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
-    val options = InstalledAppsFilter.entries
+    val options = remember(mergeUpdatesEnabled) {
+        if (mergeUpdatesEnabled) {
+            listOf(
+                InstalledAppsFilter.ALL,
+                InstalledAppsFilter.APPS,
+                InstalledAppsFilter.GAMES,
+                InstalledAppsFilter.UPDATES
+            )
+        } else {
+            listOf(
+                InstalledAppsFilter.ALL,
+                InstalledAppsFilter.APPS,
+                InstalledAppsFilter.GAMES
+            )
+        }
+    }
     val maxIndex = (options.size - 1).coerceAtLeast(1)
     val selectedIndex = options.indexOf(selected).coerceIn(0, maxIndex)
     val targetPhysicalIndex = logicalToPhysicalSegmentIndex(selectedIndex, options.size, isRtl)
@@ -493,7 +624,7 @@ private fun InstalledSegmentedFilter(
     val currentSelected by rememberUpdatedState(selected)
     val currentOnSelect by rememberUpdatedState(onSelect)
 
-    LaunchedEffect(isRtl) {
+    LaunchedEffect(isRtl, options.size) {
         val snapPhysical = logicalToPhysicalSegmentIndex(
             options.indexOf(currentSelected).coerceIn(0, maxIndex),
             options.size,
@@ -627,14 +758,37 @@ private fun InstalledSegmentedFilter(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = stringResource(option.labelRes),
-                            color = if (isActiveSegment) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (isActiveSegment) FontWeight.SemiBold else FontWeight.Medium,
-                            maxLines = 1
-                        )
+                        val isFourWay = options.size == 4
+                        val labelFontSize = when {
+                            !isFourWay -> 13.5.sp
+                            isTablet -> 13.sp
+                            else -> 12.sp
+                        }
+                        Row(
+                            modifier = Modifier.padding(horizontal = if (isFourWay) 4.dp else 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
+                        ) {
+                            Text(
+                                text = stringResource(option.labelRes),
+                                color = if (isActiveSegment) MaterialTheme.colorScheme.onSurface
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = labelFontSize,
+                                fontWeight = if (isActiveSegment) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (option == InstalledAppsFilter.UPDATES && updatesCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFFF3B30))
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1156,39 +1310,73 @@ private fun InstalledAppIcon(
 ) {
     val context = LocalContext.current
     val isDark = LocalAppColors.current.isDark
-    val shape = RoundedCornerShape(11.dp)
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
+    val iconSize = 48.dp
+    val iosIconShape = remember { RoundedCornerShape(iconSize * 0.225f) }
     val placeholderBg = if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA)
 
-    var iconBitmap by remember(packageName) {
-        mutableStateOf(InstalledAppsRepository.peekCachedIcon(packageName))
+    var resolvedIcon by remember(packageName) {
+        mutableStateOf(InstalledAppIconLoader.peekCached(packageName))
     }
 
     LaunchedEffect(packageName) {
-        if (iconBitmap == null) {
-            iconBitmap = InstalledAppsRepository.loadAppIcon(context, packageName)
+        if (resolvedIcon == null) {
+            resolvedIcon = InstalledAppIconLoader.load(context, packageName)
         }
     }
 
-    Box(
-        modifier = modifier
-            .size(48.dp)
-            .clip(shape)
-            .background(placeholderBg)
-            .border(0.5.dp, borderColor, shape),
-        contentAlignment = Alignment.Center
-    ) {
-        val bmp = iconBitmap
-        if (bmp != null) {
+    val resolved = resolvedIcon
+    if (resolved == null) {
+        Box(
+            modifier = modifier
+                .size(iconSize)
+                .clip(iosIconShape)
+                .background(placeholderBg),
+            contentAlignment = Alignment.Center
+        ) {
+            IosShimmerBox(modifier = Modifier.fillMaxSize())
+        }
+    } else if (resolved.isFullBleed) {
+        Box(
+            modifier = modifier
+                .size(iconSize)
+                .clip(iosIconShape)
+                .iosLiquidGlassIconRim(
+                    shape = iosIconShape,
+                    isDarkTheme = isDark,
+                    strokeWidth = 0.85.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
             Image(
-                bitmap = bmp,
+                bitmap = resolved.imageBitmap,
                 contentDescription = appName,
                 contentScale = ContentScale.Crop,
                 filterQuality = FilterQuality.High,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            IosShimmerBox(modifier = Modifier.fillMaxSize())
+        }
+    } else {
+        Box(
+            modifier = modifier
+                .size(iconSize)
+                .clip(iosIconShape)
+                .background(if (isDark) Color(0xFF1C1C1E) else Color.White)
+                .iosLiquidGlassIconRim(
+                    shape = iosIconShape,
+                    isDarkTheme = isDark,
+                    strokeWidth = 0.85.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                bitmap = resolved.imageBitmap,
+                contentDescription = appName,
+                contentScale = ContentScale.Fit,
+                filterQuality = FilterQuality.High,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(4.dp)
+            )
         }
     }
 }

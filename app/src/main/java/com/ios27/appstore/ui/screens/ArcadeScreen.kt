@@ -74,6 +74,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -116,7 +117,11 @@ import com.ios27.appstore.ui.components.CrossfadeAsyncImage
 import com.ios27.appstore.ui.components.GetButton
 import com.ios27.appstore.ui.components.IosActionButtonVariant
 import com.ios27.appstore.ui.components.IosAppActionButton
+import com.ios27.appstore.ui.components.CardAmbientAnchor
 import com.ios27.appstore.ui.components.IosProgressiveStatusBarBlur
+import com.ios27.appstore.ui.components.iosRefinedAppCardSurface
+import com.ios27.appstore.ui.components.rememberSubtleCardIconTint
+import com.ios27.appstore.ui.components.rememberProgressiveBlurRevealState
 import com.ios27.appstore.ui.components.IosPullToRefreshBox
 import com.ios27.appstore.ui.components.IosShimmerBox
 import com.ios27.appstore.ui.components.IosShimmerGroup
@@ -131,6 +136,7 @@ import com.ios27.appstore.ui.theme.LocalLiquidGlassConfig
 import com.ios27.appstore.ui.theme.TabletCenteredContainer
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 
 private val ARCADE_RIBBON_CHIP_SHAPE = RoundedCornerShape(10.dp)
@@ -202,6 +208,7 @@ internal fun ArcadeScreenContent(
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > blurThresholdPx
         }
     }
+    val statusBlurReveal = rememberProgressiveBlurRevealState(listState)
     val isHeroVisible by remember(listState) {
         derivedStateOf { listState.firstVisibleItemIndex == 0 }
     }
@@ -300,7 +307,7 @@ internal fun ArcadeScreenContent(
                                         horizontalPadding = layout.horizontalPadding,
                                         topClearance = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() +
                                             layout.activeTopNavBarClearance,
-                                        isVideoActive = isTabActive && isHeroVisible,
+                                        isVideoActive = isTabActive && isHeroVisible && LocalLiquidGlassConfig.current.allowFeedAutoplayVideos,
                                         surfaceBg = canvasBackground,
                                         onOpenApp = onOpenApp
                                     )
@@ -310,7 +317,7 @@ internal fun ArcadeScreenContent(
                                     heroes = visibleHeroes,
                                     updatesCount = uiState.updatesCount,
                                     showInlineHeader = !layout.isTablet,
-                                    isVideoActive = isTabActive && isHeroVisible,
+                                    isVideoActive = isTabActive && isHeroVisible && LocalLiquidGlassConfig.current.allowFeedAutoplayVideos,
                                     surfaceBg = canvasBackground,
                                     onOpenAccount = onOpenAccount,
                                     onOpenApp = onOpenApp
@@ -424,11 +431,26 @@ internal fun ArcadeScreenContent(
                                                 visibility.filterDiscovery(listOf(sc.app)).firstOrNull()
                                             }
                                             if (visibleSc != null) {
+                                                val showcaseItemKey = "arcade-shelf-${shelf.id}"
+                                                val isShowcaseInViewport by remember(listState, showcaseItemKey) {
+                                                    derivedStateOf {
+                                                        listState.layoutInfo.visibleItemsInfo.any { it.key == showcaseItemKey }
+                                                    }
+                                                }
+                                                var isShowcaseVideoActive by remember(showcaseItemKey) { mutableStateOf(false) }
+                                                LaunchedEffect(isTabActive, isShowcaseInViewport, listState.isScrollInProgress) {
+                                                    if (!isTabActive || !isShowcaseInViewport) {
+                                                        isShowcaseVideoActive = false
+                                                    } else if (!listState.isScrollInProgress) {
+                                                        delay(220L)
+                                                        isShowcaseVideoActive = true
+                                                    }
+                                                }
                                                 AppsSectionDivider()
                                                 Spacer(Modifier.height(18.dp))
                                                 ArcadeShowcaseCard(
                                                     showcase = sc,
-                                                    isVideoActive = isTabActive,
+                                                    isVideoActive = isShowcaseVideoActive && LocalLiquidGlassConfig.current.allowFeedAutoplayVideos,
                                                     horizontalPadding = layout.horizontalPadding,
                                                     onOpenApp = onOpenApp
                                                 )
@@ -574,10 +596,12 @@ internal fun ArcadeScreenContent(
             }
         }
 
-        if (showStatusBlur) {
+        if (statusBlurReveal.isVisible) {
             IosProgressiveStatusBarBlur(
                 hazeState = screenHaze,
-                modifier = Modifier.align(Alignment.TopCenter),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .graphicsLayer { alpha = statusBlurReveal.alpha },
                 extraHeightBelowStatusBar = if (layout.isTablet) 74.dp else 18.dp
             )
         }
@@ -809,10 +833,14 @@ private fun ArcadeHeroSlide(
                 alignment = Alignment.TopCenter,
                 showShimmer = false,
                 filterQuality = FilterQuality.Medium,
+                targetWidth = 420.dp,
+                targetHeight = 490.dp,
                 opaque = true
             )
-            // Layer 2: Progressive blurred lower half for static poster (1/3-scale RGB_565 decode)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Layer 2: Progressive blurred lower half for static poster (pre-blurred cached decode)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                LocalLiquidGlassConfig.current.cardsAndToolbarsBlurEnabled
+            ) {
                 CrossfadeAsyncImage(
                     url = hero.previewArtworkUrl,
                     contentDescription = null,
@@ -823,21 +851,21 @@ private fun ArcadeHeroSlide(
                         .drawWithContent {
                             drawContent()
                             drawRect(brush = ARCADE_HERO_BLUR_MASK, blendMode = BlendMode.DstIn)
-                        }
-                        .blur(26.dp, BlurredEdgeTreatment.Unbounded),
+                        },
                     contentScale = ContentScale.Crop,
                     alignment = Alignment.TopCenter,
                     showShimmer = false,
                     filterQuality = FilterQuality.Low,
-                    targetWidth = 140.dp,
-                    targetHeight = 190.dp,
+                    targetWidth = 180.dp,
+                    targetHeight = 220.dp,
+                    blurRadius = 24.dp,
                     opaque = true
                 )
             }
         }
 
         // Live muted looping 1080x1920 portrait video (TextureView + HD HLS start, strictly clipped)
-        if (hero.videoUrl.isNotBlank()) {
+        if (LocalLiquidGlassConfig.current.allowFeedAutoplayVideos && hero.videoUrl.isNotBlank()) {
             ArcadeAutoPlayVideoOverlay(
                 videoUrl = hero.videoUrl,
                 isActive = isVideoActive,
@@ -986,6 +1014,8 @@ private fun ArcadeRibbonPillsRow(
                     CrossfadeAsyncImage(
                         url = pill.iconUrl,
                         contentDescription = null,
+                        targetWidth = 20.dp,
+                        targetHeight = 20.dp,
                         modifier = Modifier.size(20.dp),
                         contentScale = ContentScale.Fit,
                         showShimmer = false,
@@ -1073,21 +1103,24 @@ private fun ArcadeVerticalNumberedChartRow(
     onOpenApp: (AppInfo) -> Unit
 ) {
     val colors = LocalAppColors.current
-    val cardBg = if (colors.isDark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
-    val cardBorder = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
 
     LazyRow(
         contentPadding = PaddingValues(horizontal = horizontalPadding),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         itemsIndexed(items = apps, key = { _, app -> "arcade-chart-${app.packageName}" }, contentType = { _, _ -> "arcade-chart" }) { index, app ->
+            val iconTint = rememberSubtleCardIconTint(iconUrl = app.iconUrl, isDark = colors.isDark)
             Box(
                 modifier = Modifier
                     .width(166.dp)
                     .height(228.dp)
-                    .clip(ARCADE_CHART_CARD_SHAPE)
-                    .background(cardBg)
-                    .border(1.dp, cardBorder, ARCADE_CHART_CARD_SHAPE)
+                    .iosRefinedAppCardSurface(
+                        shape = ARCADE_CHART_CARD_SHAPE,
+                        isDark = colors.isDark,
+                        ambientTint = iconTint,
+                        ambientAnchor = CardAmbientAnchor.CENTER_UPPER,
+                        ambientStrength = 1.0f
+                    )
                     .appContextClickable(app = app, onClick = { onOpenApp(app) })
             ) {
                 Text(
@@ -1096,7 +1129,7 @@ private fun ArcadeVerticalNumberedChartRow(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     ),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (colors.isDark) 0.52f else 0.48f),
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(start = 14.dp, top = 12.dp)
@@ -1110,11 +1143,25 @@ private fun ArcadeVerticalNumberedChartRow(
                     verticalArrangement = Arrangement.Center
                 ) {
                     Spacer(Modifier.height(10.dp))
-                    SquircleAppIcon(
-                        url = app.iconUrl,
-                        name = cleanDisplayName(app.name),
-                        size = 68.dp
-                    )
+                    Box(
+                        modifier = if (colors.isDark) {
+                            Modifier.shadow(
+                                elevation = 8.dp,
+                                shape = RoundedCornerShape(16.dp),
+                                clip = false,
+                                ambientColor = Color.Black.copy(alpha = 0.55f),
+                                spotColor = Color.Black.copy(alpha = 0.55f)
+                            )
+                        } else {
+                            Modifier
+                        }
+                    ) {
+                        SquircleAppIcon(
+                            url = app.iconUrl,
+                            name = cleanDisplayName(app.name),
+                            size = 68.dp
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                     Text(
                         text = cleanDisplayName(app.name),
@@ -1138,7 +1185,7 @@ private fun ArcadeVerticalNumberedChartRow(
                             letterSpacing = 0.sp,
                             textDirection = TextDirection.Content
                         ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.80f),
                         textAlign = TextAlign.Center,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1277,6 +1324,8 @@ private fun ArcadeCategoryTilesRow(
                     CrossfadeAsyncImage(
                         url = tile.artworkUrl,
                         contentDescription = tile.title,
+                        targetWidth = 184.dp,
+                        targetHeight = 106.dp,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         showShimmer = false,
@@ -1357,6 +1406,8 @@ private fun ArcadeShowcaseCard(
             CrossfadeAsyncImage(
                 url = showcase.previewArtworkUrl,
                 contentDescription = showcase.title,
+                targetWidth = 460.dp,
+                targetHeight = 460.dp,
                 modifier = Modifier
                     .fillMaxSize()
                     .alpha(posterAlpha),
@@ -1365,7 +1416,7 @@ private fun ArcadeShowcaseCard(
                 filterQuality = FilterQuality.Medium
             )
         }
-        if (showcase.videoUrl.isNotBlank()) {
+        if (LocalLiquidGlassConfig.current.allowFeedAutoplayVideos && showcase.videoUrl.isNotBlank()) {
             ArcadeAutoPlayVideoOverlay(
                 videoUrl = showcase.videoUrl,
                 isActive = isVideoActive,
@@ -1507,6 +1558,8 @@ private fun ArcadeGameplayVideoCarousel(
                             CrossfadeAsyncImage(
                                 url = tr.previewArtworkUrl,
                                 contentDescription = cleanDisplayName(tr.app.name),
+                                targetWidth = cardWidth,
+                                targetHeight = 220.dp,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .alpha(posterAlpha),
@@ -1608,6 +1661,8 @@ private fun ArcadeEventsCarousel(
                     CrossfadeAsyncImage(
                         url = ev.artworkUrl,
                         contentDescription = ev.title,
+                        targetWidth = 296.dp,
+                        targetHeight = 168.dp,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop,
                         showShimmer = false,
@@ -1696,8 +1751,10 @@ private fun ArcadeFooterMarqueeCard(
         if (slice.isEmpty()) emptyList() else slice
     }
 
-    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current
-    val progress = if (isTabActive) {
+    val isTabActive = com.ios27.appstore.ui.components.LocalTabActive.current &&
+        LocalLiquidGlassConfig.current.allowContinuousMarqueeAnimations
+    val staticZeroState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val progressState: androidx.compose.runtime.State<Float> = if (isTabActive) {
         val infinite = rememberInfiniteTransition(label = "arcadeMarquee")
         infinite.animateFloat(
             initialValue = 0f,
@@ -1707,9 +1764,9 @@ private fun ArcadeFooterMarqueeCard(
                 repeatMode = RepeatMode.Restart
             ),
             label = "arcadeMarqueeProgress"
-        ).value
+        )
     } else {
-        0f
+        staticZeroState
     }
 
     Column(
@@ -1734,8 +1791,8 @@ private fun ArcadeFooterMarqueeCard(
                     },
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                ArcadeMarqueeIconRow(icons = row1Icons, progress = progress, reverse = false)
-                ArcadeMarqueeIconRow(icons = row2Icons, progress = progress, reverse = true)
+                ArcadeMarqueeIconRow(icons = row1Icons, progressState = progressState, reverse = false)
+                ArcadeMarqueeIconRow(icons = row2Icons, progressState = progressState, reverse = true)
             }
             Spacer(Modifier.height(20.dp))
         }
@@ -1813,6 +1870,8 @@ private fun ArcadePerksCarousel(
                         CrossfadeAsyncImage(
                             url = perk.artworkUrl,
                             contentDescription = perk.title,
+                            targetWidth = 286.dp,
+                            targetHeight = 178.dp,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,
                             showShimmer = false,
@@ -1842,7 +1901,7 @@ private fun ArcadePerksCarousel(
 @Composable
 private fun ArcadeMarqueeIconRow(
     icons: List<String>,
-    progress: Float,
+    progressState: androidx.compose.runtime.State<Float>,
     reverse: Boolean
 ) {
     val density = LocalDensity.current
@@ -1863,10 +1922,11 @@ private fun ArcadeMarqueeIconRow(
         modifier = Modifier
             .wrapContentWidth(align = Alignment.Start, unbounded = true)
             .graphicsLayer {
+                val p = progressState.value
                 translationX = if (reverse) {
-                    -cyclePx + (progress * cyclePx)
+                    -cyclePx + (p * cyclePx)
                 } else {
-                    -(progress * cyclePx)
+                    -(p * cyclePx)
                 }
             },
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -1884,7 +1944,9 @@ private fun ArcadeMarqueeIconRow(
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop,
                     showShimmer = false,
-                    filterQuality = FilterQuality.Low
+                    filterQuality = FilterQuality.Low,
+                    targetWidth = 56.dp,
+                    targetHeight = 56.dp
                 )
             }
         }

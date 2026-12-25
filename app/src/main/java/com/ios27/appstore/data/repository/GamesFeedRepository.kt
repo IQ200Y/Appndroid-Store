@@ -22,6 +22,7 @@ import com.ios27.appstore.data.remote.apple.GamesRibbonPillItem
 import com.ios27.appstore.data.remote.apple.GamesShelfKind
 import com.ios27.appstore.data.remote.apple.GamesTabCrossMatchResolver
 import com.ios27.appstore.data.remote.apple.PlayAppSummary
+import com.ios27.appstore.data.remote.play.GooglePlayAuthManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -45,16 +46,32 @@ object GamesResolvedShelfCache {
 
     data class Entry(
         val title: String,
-        val apps: List<AppInfo>
+        val apps: List<AppInfo>,
+        val seeAllUrl: String? = null,
+        val remainingLockups: List<GamesAppleLockup> = emptyList(),
+        val langCode: String = "en"
     )
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
     fun feedKeyFor(shelfId: String): String = "$FEED_PREFIX$shelfId"
 
-    fun put(shelfId: String, title: String, apps: List<AppInfo>) {
+    fun put(
+        shelfId: String,
+        title: String,
+        apps: List<AppInfo>,
+        seeAllUrl: String? = null,
+        remainingLockups: List<GamesAppleLockup> = emptyList(),
+        langCode: String = "en"
+    ) {
         if (shelfId.isBlank() || apps.isEmpty()) return
-        entries[shelfId] = Entry(title = title, apps = apps)
+        entries[shelfId] = Entry(
+            title = title,
+            apps = apps,
+            seeAllUrl = seeAllUrl,
+            remainingLockups = remainingLockups,
+            langCode = langCode
+        )
     }
 
     fun getByFeedKey(feedKey: String): Entry? {
@@ -121,7 +138,8 @@ data class GamesTabDiskSnapshot(
     val heroes: List<GamesMatchedHeroRecord> = emptyList(),
     val shelves: List<GamesResolvedShelfRecord> = emptyList(),
     val savedAtMs: Long = System.currentTimeMillis(),
-    val fetchedAtMillis: Long = savedAtMs
+    val fetchedAtMillis: Long = savedAtMs,
+    val isComplete: Boolean = false
 )
 
 /**
@@ -153,6 +171,11 @@ internal class GamesFeedRepository(
         return (nowMs - ts) >= STALE_REFRESH_INTERVAL_MS
     }
 
+    fun isSnapshotFreshAndComplete(
+        snapshot: GamesTabDiskSnapshot,
+        nowMs: Long = System.currentTimeMillis()
+    ): Boolean = snapshot.isComplete && !isSnapshotStale(snapshot, nowMs)
+
     suspend fun saveDiskSnapshot(snapshot: GamesTabDiskSnapshot) {
         withContext(Dispatchers.IO) {
             diskStore.save(snapshot)
@@ -163,6 +186,12 @@ internal class GamesFeedRepository(
         diskStore.clearAll()
         crossMatcher.invalidateCache()
         GamesResolvedShelfCache.clear()
+    }
+
+    fun invalidateSnapshotsKeepPackageMappings() {
+        diskStore.clearAll()
+        GamesResolvedShelfCache.clear()
+        crossMatcher.invalidateSummariesKeepPackages()
     }
 
     suspend fun fetchLiveApplePage(
@@ -205,15 +234,100 @@ internal class GamesFeedRepository(
         } catch (_: Throwable) {
             emptyList()
         }
-        raw.asSequence()
-            .filter { isGameOnly(it) && !it.iconUrl.isNullOrBlank() }
-            .distinctBy { it.packageName }
-            .take(15)
+        val paidSpec = ShelfRelevanceFilter.buildSpec(
+            feedKey = "top_paid_games",
+            shelfTitle = "Top Paid Games",
+            isGamesOrArcade = true,
+            seedApps = emptyList()
+        )
+        ShelfRelevanceFilter.filterCandidates(raw, paidSpec)
+            .take(20)
             .mapIndexed { idx, app ->
                 enrichDisplayFields(app.copy(chartRank = idx + 1), appleSubtitle = null, langCode = langCode)
             }
-            .toList()
     }
+
+    /**
+     * Bounded on-topic expansion for sparse Apple Games shelves (`< 9` resolved Android games):
+     * 1) Cross-matches additional lockups from the shelf's Apple `seeAllAction` room URL (if available),
+     * 2) Expands via Seed-Anchored Google Play `"Similar games"` clusters strictly gated by
+     *    [ShelfRelevanceFilter] (domain, price, family/kids, and genre affinity).
+     */
+    suspend fun expandSparseShelfIfNeeded(
+        shelfId: String,
+        title: String,
+        currentApps: List<AppInfo>,
+        seeAllUrl: String?,
+        existingPool: List<AppInfo>,
+        langCode: String,
+        targetCount: Int = 12
+    ): List<AppInfo> = withContext(Dispatchers.IO) {
+        if (currentApps.size >= 9 || currentApps.isEmpty()) return@withContext currentApps
+        val spec = ShelfRelevanceFilter.buildSpec(
+            feedKey = GamesResolvedShelfCache.feedKeyFor(shelfId),
+            shelfTitle = title,
+            isGamesOrArcade = true,
+            seedApps = currentApps
+        )
+        val merged = ArrayList<AppInfo>(currentApps)
+        val seenPkgs = merged.mapTo(HashSet()) { it.packageName }
+
+        // Step A: Cross-match additional lockups from the shelf's Apple seeAll room URL
+        if (!seeAllUrl.isNullOrBlank() && merged.size < targetCount) {
+            val roomLockups = runCatching { appleSource.fetchRoomLockups(seeAllUrl, langCode) }
+                .getOrDefault(emptyList())
+            if (roomLockups.isNotEmpty()) {
+                val extraFromRoom = resolveLockupBatch(
+                    lockups = roomLockups.take(24),
+                    existingPool = existingPool,
+                    langCode = langCode,
+                    maxItems = (targetCount - merged.size).coerceAtLeast(1)
+                )
+                val cleanRoom = ShelfRelevanceFilter.filterCandidates(
+                    candidates = extraFromRoom,
+                    spec = spec,
+                    existingPackages = seenPkgs,
+                    isExpansionCandidate = true,
+                    fromVerifiedSimilarCluster = true
+                )
+                for (app in cleanRoom) {
+                    if (merged.size >= targetCount) break
+                    if (seenPkgs.add(app.packageName)) merged += app
+                }
+            }
+        }
+
+        // Step B: Seed-Anchored Play "Similar games" clusters (up to 3 seeds)
+        val playRepo = repository as? PlayAppRepository
+        if (playRepo != null && merged.size < targetCount) {
+            val seeds = currentApps.take(3)
+            for (seed in seeds) {
+                if (merged.size >= targetCount) break
+                val simApps = runCatching { playRepo.fetchSimilarAppsForPackage(seed.packageName) }
+                    .getOrDefault(emptyList())
+                val cleanSim = ShelfRelevanceFilter.filterCandidates(
+                    candidates = simApps,
+                    spec = spec,
+                    existingPackages = seenPkgs,
+                    isExpansionCandidate = true,
+                    fromVerifiedSimilarCluster = true
+                )
+                for (app in cleanSim) {
+                    if (merged.size >= targetCount) break
+                    if (seenPkgs.add(app.packageName)) {
+                        merged += enrichDisplayFields(app, appleSubtitle = null, langCode = langCode)
+                    }
+                }
+            }
+        }
+        merged
+    }
+
+    /** Fetches remaining Apple room lockups for pagination inside `ShelfScreen`. */
+    suspend fun fetchRoomLockupsForSeeAll(seeAllUrl: String, langCode: String): List<GamesAppleLockup> =
+        withContext(Dispatchers.IO) {
+            runCatching { appleSource.fetchRoomLockups(seeAllUrl, langCode) }.getOrDefault(emptyList())
+        }
 
     suspend fun fetchAvailableUpdatesCount(): Int = withContext(Dispatchers.IO) {
         runCatching { repository.getAvailableUpdates().size }.getOrDefault(0)
@@ -227,81 +341,79 @@ internal class GamesFeedRepository(
     suspend fun resolveHeroBatch(
         rawHeroes: List<GamesHeroEditorialItem>,
         existingPool: List<AppInfo>,
-        langCode: String
+        langCode: String,
+        bypassNegativeCache: Boolean = false
     ): List<GamesMatchedHeroRecord> = withContext(Dispatchers.IO) {
         if (rawHeroes.isEmpty()) return@withContext emptyList()
         val playRepo = repository as? PlayAppRepository
-        val resolved = coroutineScope {
-            rawHeroes.map { hero ->
-                async {
-                    val lockup = hero.lockup ?: GamesAppleLockup(
-                        adamId = hero.adamId,
-                        bundleId = "",
-                        title = hero.title,
-                        subtitle = hero.subtitle,
-                        developerName = "",
-                        rating = 0f,
-                        iconUrl = ""
-                    )
-                    val matchedApp = crossMatcher.resolveSingle(
-                        lockup = lockup,
-                        existingPool = existingPool,
-                        searchPlay = { q -> playRepo?.searchPlayAnyForCrossMatch(q).orEmpty() },
-                        lookupPackage = { pkg -> playRepo?.getPlayAnyForCrossMatch(pkg) },
-                        allowNonGame = true
-                    ) ?: return@async null
-
-                    val enrichedApp = enrichDisplayFields(
-                        app = matchedApp,
-                        appleSubtitle = hero.lockup?.subtitle,
-                        langCode = langCode
-                    )
-
-                    GamesMatchedHeroRecord(
-                        id = hero.id,
-                        caption = hero.caption,
-                        title = hero.title,
-                        subtitle = hero.subtitle,
-                        artworkUrl = hero.artworkUrl,
-                        bgColorArgb = hero.bgColorArgb,
-                        textColorArgb = hero.textColorArgb,
-                        badgeText = hero.badgeText,
-                        pageUrl = hero.pageUrl,
-                        app = enrichedApp
-                    )
-                }
-            }.awaitAll()
+        val heroLockups = rawHeroes.map { hero ->
+            hero to (hero.lockup ?: GamesAppleLockup(
+                adamId = hero.adamId,
+                bundleId = "",
+                title = hero.title,
+                subtitle = hero.subtitle,
+                developerName = "",
+                rating = 0f,
+                iconUrl = ""
+            ))
         }
-        resolved.filterNotNull().distinctBy { it.app.packageName }
+        val matchedByKey = crossMatcher.resolveBatchMap(
+            lockups = heroLockups.map { it.second },
+            existingPool = existingPool,
+            searchPlay = { q -> playRepo?.searchPlayAnyForCrossMatch(q).orEmpty() },
+            lookupPackage = { pkg -> playRepo?.getPlayAnyForCrossMatch(pkg) },
+            batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() },
+            allowNonGame = true,
+            bypassNegativeCache = bypassNegativeCache
+        )
+        heroLockups.mapNotNull { (hero, lockup) ->
+            val matchedApp = matchedByKey[crossMatcher.cacheKeyFor(lockup)] ?: return@mapNotNull null
+            val enrichedApp = enrichDisplayFields(
+                app = matchedApp,
+                appleSubtitle = hero.lockup?.subtitle,
+                langCode = langCode
+            )
+            GamesMatchedHeroRecord(
+                id = hero.id,
+                caption = hero.caption,
+                title = hero.title,
+                subtitle = hero.subtitle,
+                artworkUrl = hero.artworkUrl,
+                bgColorArgb = hero.bgColorArgb,
+                textColorArgb = hero.textColorArgb,
+                badgeText = hero.badgeText,
+                pageUrl = hero.pageUrl,
+                app = enrichedApp
+            )
+        }.distinctBy { it.app.packageName }
     }
 
     suspend fun resolveLockupBatch(
         lockups: List<GamesAppleLockup>,
         existingPool: List<AppInfo>,
         langCode: String,
-        maxItems: Int = 15
+        maxItems: Int = 15,
+        bypassNegativeCache: Boolean = false
     ): List<AppInfo> = withContext(Dispatchers.IO) {
         if (lockups.isEmpty()) return@withContext emptyList()
         val playRepo = repository as? PlayAppRepository
-        val resolvedPairs = coroutineScope {
-            lockups.take(maxItems + 4).map { lockup ->
-                async {
-                    val matched = crossMatcher.resolveSingle(
-                        lockup = lockup,
-                        existingPool = existingPool,
-                        searchPlay = { q -> playRepo?.searchPlayGamesForCrossMatch(q).orEmpty() },
-                        lookupPackage = { pkg ->
-                            playRepo?.getPlayGameForCrossMatch(pkg) ?: playRepo?.getPlayAnyForCrossMatch(pkg)
-                        },
-                        allowNonGame = false
-                    ) ?: return@async null
-                    enrichDisplayFields(matched, appleSubtitle = lockup.subtitle, langCode = langCode)
-                }
-            }.awaitAll()
-        }
-        resolvedPairs
-            .asSequence()
-            .filterNotNull()
+        val slice = lockups.take(maxItems + 4)
+        val matchedByKey = crossMatcher.resolveBatchMap(
+            lockups = slice,
+            existingPool = existingPool,
+            searchPlay = { q -> playRepo?.searchPlayGamesForCrossMatch(q).orEmpty() },
+            lookupPackage = { pkg ->
+                playRepo?.getPlayGameForCrossMatch(pkg) ?: playRepo?.getPlayAnyForCrossMatch(pkg)
+            },
+            batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() },
+            allowNonGame = false,
+            bypassNegativeCache = bypassNegativeCache
+        )
+        slice.asSequence()
+            .mapNotNull { lockup ->
+                val matched = matchedByKey[crossMatcher.cacheKeyFor(lockup)] ?: return@mapNotNull null
+                enrichDisplayFields(matched, appleSubtitle = lockup.subtitle, langCode = langCode)
+            }
             .distinctBy { it.packageName }
             .take(maxItems)
             .toList()
@@ -310,36 +422,35 @@ internal class GamesFeedRepository(
     suspend fun resolveEventShelf(
         rawEvents: List<GamesAppEventItem>,
         existingPool: List<AppInfo>,
-        langCode: String
+        langCode: String,
+        bypassNegativeCache: Boolean = false
     ): List<GamesMatchedEventRecord> = withContext(Dispatchers.IO) {
         if (rawEvents.isEmpty()) return@withContext emptyList()
         val playRepo = repository as? PlayAppRepository
-        val resolved = coroutineScope {
-            rawEvents.take(12).map { ev ->
-                async {
-                    val matchedApp = crossMatcher.resolveSingle(
-                        lockup = ev.lockup,
-                        existingPool = existingPool,
-                        searchPlay = { q -> playRepo?.searchPlayGamesForCrossMatch(q).orEmpty() },
-                        lookupPackage = { pkg -> playRepo?.getPlayGameForCrossMatch(pkg) },
-                        allowNonGame = false
-                    ) ?: return@async null
-
-                    GamesMatchedEventRecord(
-                        id = ev.id,
-                        badge = ev.badge,
-                        formattedDate = ev.formattedDate,
-                        title = ev.title,
-                        subtitle = ev.subtitle,
-                        artworkUrl = ev.artworkUrl,
-                        bgColorArgb = ev.bgColorArgb,
-                        pageUrl = ev.pageUrl,
-                        app = enrichDisplayFields(matchedApp, appleSubtitle = ev.lockup.subtitle, langCode = langCode)
-                    )
-                }
-            }.awaitAll()
-        }
-        resolved.filterNotNull().distinctBy { it.app.packageName }
+        val slice = rawEvents.take(12)
+        val matchedByKey = crossMatcher.resolveBatchMap(
+            lockups = slice.map { it.lockup },
+            existingPool = existingPool,
+            searchPlay = { q -> playRepo?.searchPlayGamesForCrossMatch(q).orEmpty() },
+            lookupPackage = { pkg -> playRepo?.getPlayGameForCrossMatch(pkg) },
+            batchLookupPackages = { pkgs -> playRepo?.fetchMetadataBatch(pkgs).orEmpty() },
+            allowNonGame = false,
+            bypassNegativeCache = bypassNegativeCache
+        )
+        slice.mapNotNull { ev ->
+            val matchedApp = matchedByKey[crossMatcher.cacheKeyFor(ev.lockup)] ?: return@mapNotNull null
+            GamesMatchedEventRecord(
+                id = ev.id,
+                badge = ev.badge,
+                formattedDate = ev.formattedDate,
+                title = ev.title,
+                subtitle = ev.subtitle,
+                artworkUrl = ev.artworkUrl,
+                bgColorArgb = ev.bgColorArgb,
+                pageUrl = ev.pageUrl,
+                app = enrichDisplayFields(matchedApp, appleSubtitle = ev.lockup.subtitle, langCode = langCode)
+            )
+        }.distinctBy { it.app.packageName }
     }
 
     private fun enrichDisplayFields(
@@ -368,7 +479,7 @@ internal class GamesFeedRepository(
  * persisting ribbon pills, heroes, resolved lockup/chart/event shelves, and all 5 visual
  * editorial/category shelves (`Awards`, `Indies`, `Breakout`, `Franchises`, `Browse Categories`).
  */
-private class GamesTabSnapshotStore(private val cacheDir: File) {
+internal class GamesTabSnapshotStore(private val cacheDir: File) {
     private val ioMutex = Mutex()
 
     private fun fileFor(storefront: String, langCode: String): File {
@@ -381,8 +492,17 @@ private class GamesTabSnapshotStore(private val cacheDir: File) {
         val file = fileFor(storefront, langCode)
         if (!file.exists()) return null
         val root = JsonParser.parseString(file.readText()).asJsonObject
+        val storedAccountId = root.get("accountId")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        val currentAccount = GooglePlayAuthManager.activeAccountId.value
+        if (currentAccount != null && storedAccountId != currentAccount) {
+            return null
+        }
+        if (currentAccount == null && storedAccountId.isNotEmpty() && GooglePlayAuthManager.accountChangeVersion.value > 0L) {
+            return null
+        }
         val savedAt = root.get("savedAtMs")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
         val fetchedAt = root.get("fetchedAtMillis")?.takeIf { it.isJsonPrimitive }?.asLong ?: savedAt
+        val isComplete = root.get("isComplete")?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
 
         val pills = ArrayList<GamesRibbonPillItem>()
         root.getAsJsonArray("ribbonPills")?.forEach { el ->
@@ -519,18 +639,36 @@ private class GamesTabSnapshotStore(private val cacheDir: File) {
             heroes = heroes,
             shelves = shelves,
             savedAtMs = savedAt,
-            fetchedAtMillis = fetchedAt
+            fetchedAtMillis = fetchedAt,
+            isComplete = isComplete
         )
     }.getOrNull()
 
     suspend fun save(snapshot: GamesTabDiskSnapshot) {
         ioMutex.withLock {
             runCatching {
+                val target = fileFor(snapshot.storefront, snapshot.langCode)
+                val resolvedShelves = snapshot.shelves.filter { it.state == GamesShelfLoadState.RESOLVED }
+                // Hard anti-truncation guard: NEVER overwrite a complete or richer disk snapshot
+                // with an incomplete partial Wave-0 snapshot.
+                if (!snapshot.isComplete && target.exists()) {
+                    val existingRoot = runCatching { JsonParser.parseString(target.readText()).asJsonObject }.getOrNull()
+                    if (existingRoot != null) {
+                        val existingComplete = existingRoot.get("isComplete")
+                            ?.takeIf { it.isJsonPrimitive }?.asBoolean ?: false
+                        val existingShelfCount = existingRoot.getAsJsonArray("shelves")?.size() ?: 0
+                        if (existingComplete || existingShelfCount > resolvedShelves.size) {
+                            return@runCatching
+                        }
+                    }
+                }
                 val root = JsonObject().apply {
                     addProperty("storefront", snapshot.storefront)
                     addProperty("langCode", snapshot.langCode)
+                    addProperty("accountId", GooglePlayAuthManager.activeAccountId.value.orEmpty())
                     addProperty("savedAtMs", snapshot.savedAtMs)
                     addProperty("fetchedAtMillis", snapshot.fetchedAtMillis)
+                    addProperty("isComplete", snapshot.isComplete)
 
                     val pillsArr = JsonArray()
                     snapshot.ribbonPills.forEach { p ->
@@ -637,7 +775,6 @@ private class GamesTabSnapshotStore(private val cacheDir: File) {
                 }
 
                 cacheDir.mkdirs()
-                val target = fileFor(snapshot.storefront, snapshot.langCode)
                 val tmp = File(cacheDir, "${target.name}.tmp")
                 tmp.writeText(root.toString())
                 if (!tmp.renameTo(target)) {

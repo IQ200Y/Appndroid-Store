@@ -60,12 +60,46 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+private val LEGAL_ENTITY_SUFFIXES = setOf(
+    "inc", "llc", "ltd", "limited", "corp", "corporation",
+    "gmbh", "co", "company", "pte", "srl", "bv", "ab", "oy",
+    "sa", "ag", "plc", "lp", "llp"
+)
+
+internal fun normalizeDeveloperIdentity(raw: String): String {
+    val cleaned = raw.trim()
+        .lowercase(Locale.ROOT)
+        .replace(Regex("""[,.\-_'"®™©]"""), " ")
+        .replace(Regex("""\s+"""), " ")
+        .trim()
+    if (cleaned.isEmpty()) return ""
+    val tokens = cleaned.split(' ').toMutableList()
+    while (tokens.size > 1 && tokens.last() in LEGAL_ENTITY_SUFFIXES) {
+        tokens.removeAt(tokens.lastIndex)
+    }
+    return tokens.joinToString(" ")
+}
+
+internal fun isSameDeveloper(expectedDeveloper: String, candidateDeveloper: String): Boolean {
+    val normExpected = normalizeDeveloperIdentity(expectedDeveloper)
+    val normCandidate = normalizeDeveloperIdentity(candidateDeveloper)
+    if (normExpected.isEmpty() || normCandidate.isEmpty()) return false
+    return normExpected == normCandidate
+}
+
 /**
  * Orchestrates full live Play product-detail hydration (metadata, screenshots with dimensions,
  * authenticated reviews, Data Safety privacy breakdown, developer & related catalogs) and
  * caches completed [AppDetailUiState] snapshots by `account + region + packageName`.
  */
 object AppDetailRepository {
+
+    data class CachedSimilarShelf(
+        val apps: List<AppInfo>,
+        val nextPageToken: String? = null,
+        val targetDeveloper: String = "",
+        val excludeSameDeveloper: Boolean = false
+    )
 
     private const val CACHE_TTL_MS = 6L * 60L * 60L * 1000L
     private const val MAX_CACHE_ENTRIES = 120
@@ -78,6 +112,35 @@ object AppDetailRepository {
     )
 
     private val cache = ConcurrentHashMap<String, CachedDetailState>()
+    private val similarShelfCache = ConcurrentHashMap<String, CachedSimilarShelf>()
+
+    fun peekSimilarShelf(packageName: String): CachedSimilarShelf? {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return null
+        ensureCacheFresh()
+        return similarShelfCache[cacheKey(pkg)]
+    }
+
+    private fun recordSimilarShelf(
+        packageName: String,
+        apps: List<AppInfo>,
+        nextPageToken: String?,
+        targetDeveloper: String,
+        excludeSameDeveloper: Boolean
+    ) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        if (apps.isEmpty() && nextPageToken.isNullOrBlank()) {
+            similarShelfCache.remove(cacheKey(pkg))
+            return
+        }
+        similarShelfCache[cacheKey(pkg)] = CachedSimilarShelf(
+            apps = apps,
+            nextPageToken = nextPageToken?.trim()?.takeIf { it.isNotBlank() },
+            targetDeveloper = targetDeveloper,
+            excludeSameDeveloper = excludeSameDeveloper
+        )
+    }
 
     @Volatile
     private var lastRegionChangeCounter: Int = SettingsRepository.regionChangeCounter.value
@@ -100,6 +163,7 @@ object AppDetailRepository {
             lastAccountChangeVersion = accountVer
             lastLanguageKey = languageKey
             cache.clear()
+            similarShelfCache.clear()
         }
     }
 
@@ -246,14 +310,42 @@ object AppDetailRepository {
         mapped to next
     }
 
+    private data class BannerCacheEntry(val url: String?)
+    private val bannerUrlCache = ConcurrentHashMap<String, BannerCacheEntry>()
+
+    /** Returns the cached hero banner URL for `(packageName, locale)` if already known. */
+    fun peekCachedHeroBannerUrl(packageName: String): String? {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return null
+        return bannerUrlCache[cacheKey(pkg)]?.url
+    }
+
+    /** True when we already resolved this package in the current locale and confirmed no banner exists. */
+    fun isBannerKnownAbsent(packageName: String): Boolean {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return false
+        val entry = bannerUrlCache[cacheKey(pkg)] ?: return false
+        return entry.url == null
+    }
+
+    private fun recordBannerCache(packageName: String, bannerUrl: String?) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        bannerUrlCache[cacheKey(pkg)] = BannerCacheEntry(bannerUrl?.trim()?.takeIf { it.isNotBlank() })
+    }
+
     /** Drops cached detail entries for [packageName], or all entries when null. */
     fun invalidate(packageName: String? = null) {
         if (packageName.isNullOrBlank()) {
             cache.clear()
+            bannerUrlCache.clear()
+            similarShelfCache.clear()
             return
         }
         val suffix = ":${packageName.trim()}"
         cache.keys.filter { it.endsWith(suffix) }.forEach { cache.remove(it) }
+        bannerUrlCache.keys.filter { it.endsWith(suffix) }.forEach { bannerUrlCache.remove(it) }
+        similarShelfCache.keys.filter { it.endsWith(suffix) }.forEach { similarShelfCache.remove(it) }
     }
 
     /**
@@ -322,7 +414,15 @@ object AppDetailRepository {
                     val isDelisted = playPayload?.listing == null &&
                         playPayload?.webApp == null &&
                         playPayload?.itemApp == null
-                    val resolvedApp = (repository as? PlayAppRepository)?.resolveInstallState(enriched) ?: enriched
+                    val resolvedApp = ((repository as? PlayAppRepository)?.resolveInstallState(enriched) ?: enriched)
+                        .copy(metadataSource = if (isDelisted) "archive-delisted" else "archive-regional")
+                    val archiveHeroBanner = resolveHeroBannerUrl(
+                        appInfo = resolvedApp,
+                        webApp = playPayload?.webApp,
+                        itemApp = playPayload?.itemApp,
+                        iconUrl = resolvedApp.iconUrl
+                    )
+                    recordBannerCache(pkg, archiveHeroBanner)
                     val finalState = buildSeedState(
                         packageName = pkg,
                         app = resolvedApp,
@@ -330,6 +430,7 @@ object AppDetailRepository {
                         isInitialLoading = false,
                         isEnriching = false
                     ).copy(
+                        heroBannerUrl = archiveHeroBanner,
                         screenshotsLoaded = true,
                         reviewsLoaded = true,
                         isArchivedSource = true,
@@ -474,46 +575,43 @@ object AppDetailRepository {
             currentCoroutineContext().ensureActive()
 
             val combinedRawReviews = playReviewsPage.reviews + featuredReviews
-            val (clusterDevApps, clusterSimilarApps) = partitionAndMapClusters(
+            val partitioned = partitionAndMapClusters(
                 clusters = rawClusters,
                 developerName = wave1State.developerName,
                 playRepo = playRepo
             )
 
-            val devFallbackNeeded = clusterDevApps.isEmpty() && wave1State.developerName.isNotBlank()
-            val simFallbackNeeded = clusterSimilarApps.isEmpty()
-
-            val (fallbackDev, fallbackSim) = if (devFallbackNeeded || simFallbackNeeded) {
-                val devDef = if (devFallbackNeeded) {
-                    async {
-                        withTimeoutOrNull(SECONDARY_FETCH_TIMEOUT_MS) {
-                            runCatchingCancellable { playRepo.appsByDeveloper(wave1State.developerName) }
-                        }.orEmpty()
-                    }
-                } else {
-                    null
-                }
-                val simDef = if (simFallbackNeeded) {
-                    async {
-                        withTimeoutOrNull(SECONDARY_FETCH_TIMEOUT_MS) {
-                            runCatchingCancellable { playRepo.relatedApps(effectiveAppInfo) }
-                        }.orEmpty()
-                    }
-                } else {
-                    null
-                }
-                (devDef?.await() ?: emptyList()) to (simDef?.await() ?: emptyList())
+            val devFallbackNeeded = partitioned.moreByDeveloper.isEmpty() && wave1State.developerName.isNotBlank()
+            val fallbackDev = if (devFallbackNeeded) {
+                withTimeoutOrNull(SECONDARY_FETCH_TIMEOUT_MS) {
+                    runCatchingCancellable { playRepo.appsByDeveloper(wave1State.developerName) }
+                }.orEmpty().filter { isSameDeveloper(wave1State.developerName, it.developer) }
             } else {
-                emptyList<AppInfo>() to emptyList<AppInfo>()
+                emptyList()
             }
 
             currentCoroutineContext().ensureActive()
 
-            val (dedupedDev, dedupedSim) = deduplicateRelatedCatalogs(
+            val (dedupedDev, dedupedSim) = cleanRecommendationCatalogs(
                 currentPackage = pkg,
-                moreByDeveloper = (clusterDevApps + fallbackDev).map(playRepo::resolveInstallState),
-                youMightAlsoLike = (clusterSimilarApps + fallbackSim).map(playRepo::resolveInstallState)
+                targetDeveloper = wave1State.developerName,
+                moreByDeveloper = (partitioned.moreByDeveloper + fallbackDev).map(playRepo::resolveInstallState),
+                youMightAlsoLike = partitioned.similarApps.map(playRepo::resolveInstallState),
+                strictDeveloperCheck = false
             )
+            val similarSeeAllToken = partitioned.similarClusterNextToken?.takeIf { it.isNotBlank() }
+            recordSimilarShelf(
+                packageName = pkg,
+                apps = dedupedSim,
+                nextPageToken = similarSeeAllToken,
+                targetDeveloper = wave1State.developerName,
+                excludeSameDeveloper = dedupedDev.isNotEmpty()
+            )
+            val similarFeedKey = if (dedupedSim.size > 3 || similarSeeAllToken != null) {
+                "similar:$pkg"
+            } else {
+                null
+            }
 
             val finalState = buildDetailUiState(
                 packageName = pkg,
@@ -524,6 +622,7 @@ object AppDetailRepository {
                 reviews = combinedRawReviews,
                 moreByDeveloper = dedupedDev,
                 youMightAlsoLike = dedupedSim,
+                youMightAlsoLikeFeedKeyOverride = similarFeedKey,
                 userStarRating = userStarRating,
                 isEnriching = false,
                 reviewsLoaded = true,
@@ -587,17 +686,20 @@ object AppDetailRepository {
         val rawSim = relatedDef.await()
         currentCoroutineContext().ensureActive()
 
-        val (dedupedDev, dedupedSim) = deduplicateRelatedCatalogs(
+        val (dedupedDev, dedupedSim) = cleanRecommendationCatalogs(
             currentPackage = packageName,
+            targetDeveloper = fullApp.developer,
             moreByDeveloper = rawDev,
-            youMightAlsoLike = rawSim
+            youMightAlsoLike = rawSim,
+            strictDeveloperCheck = true
         )
         val finalState = wave1.copy(
             isEnriching = false,
             reviewsLoaded = true,
             privacySections = mapDataSafetyToPrivacySections(null, fullApp.permissions),
             moreByDeveloper = dedupedDev,
-            youMightAlsoLike = dedupedSim
+            youMightAlsoLike = dedupedSim,
+            youMightAlsoLikeFeedKey = if (dedupedSim.size > 3) "similar:$packageName" else null
         )
         storeCache(packageName, finalState)
         recordDetailViewSignal(finalState)
@@ -625,26 +727,52 @@ object AppDetailRepository {
         cache[cacheKey(packageName)] = CachedDetailState(state)
     }
 
+    private data class PartitionedClusters(
+        val moreByDeveloper: List<AppInfo>,
+        val similarApps: List<AppInfo>,
+        val similarClusterNextToken: String?
+    )
+
     private suspend fun partitionAndMapClusters(
         clusters: List<NamedCluster>,
         developerName: String,
         playRepo: PlayAppRepository
-    ): Pair<List<AppInfo>, List<AppInfo>> {
-        if (clusters.isEmpty()) return emptyList<AppInfo>() to emptyList()
+    ): PartitionedClusters {
+        if (clusters.isEmpty()) {
+            return PartitionedClusters(emptyList(), emptyList(), null)
+        }
         val allListings = clusters.flatMap { it.listings }.distinctBy { it.data.packageName }
         val mappedByPkg = playRepo.mapRelatedListings(allListings).associateBy { it.packageName }
         val devList = ArrayList<AppInfo>()
         val simList = ArrayList<AppInfo>()
+        var simNextToken: String? = null
         for (cluster in clusters) {
             val apps = cluster.listings.mapNotNull { mappedByPkg[it.data.packageName] }
             if (apps.isEmpty()) continue
             if (isDeveloperCluster(cluster.title, apps, developerName)) {
-                devList.addAll(apps)
+                val verified = apps.filter { candidate ->
+                    if (developerName.isBlank()) {
+                        true
+                    } else if (candidate.developer.isBlank()) {
+                        // Official Play developer cluster item with omitted developer text
+                        true
+                    } else {
+                        isSameDeveloper(developerName, candidate.developer)
+                    }
+                }
+                devList.addAll(verified)
             } else {
                 simList.addAll(apps)
+                if (simNextToken == null && !cluster.nextPageToken.isNullOrBlank()) {
+                    simNextToken = cluster.nextPageToken
+                }
             }
         }
-        return devList to simList
+        return PartitionedClusters(
+            moreByDeveloper = devList,
+            similarApps = simList,
+            similarClusterNextToken = simNextToken
+        )
     }
 
     internal fun isDeveloperCluster(
@@ -660,13 +788,13 @@ object AppDetailRepository {
         ) {
             return true
         }
-        val cleanDev = developerName.trim()
-        if (cleanDev.length >= 3 && cleanTitle.contains(cleanDev.lowercase(Locale.US))) {
+        val normDev = normalizeDeveloperIdentity(developerName)
+        if (normDev.length >= 3 && normalizeDeveloperIdentity(clusterTitle).contains(normDev)) {
             return true
         }
-        if (cleanDev.isNotBlank() && apps.isNotEmpty()) {
-            val matching = apps.count { it.developer.equals(cleanDev, ignoreCase = true) }
-            if (matching == apps.size || (apps.size >= 2 && matching * 2 >= apps.size)) {
+        if (normDev.isNotEmpty() && apps.isNotEmpty()) {
+            val matching = apps.count { isSameDeveloper(developerName, it.developer) }
+            if (matching == apps.size || (apps.size >= 2 && matching * 10 >= apps.size * 7)) {
                 return true
             }
         }
@@ -684,7 +812,22 @@ object AppDetailRepository {
     ): AppDetailUiState {
         val cleanTitle = StoreTextSanitizer.sanitizeSingleLine(app.name).ifBlank { packageName }
         val cleanSub = cleanSingleLine(StoreTextSanitizer.sanitizeSingleLine(app.summary))
-        val cleanDev = StoreTextSanitizer.sanitizeSingleLine(app.developer)
+        val cleanDev = sanitizeDeveloperName(StoreTextSanitizer.sanitizeSingleLine(app.developer))
+        val isPlaySource = isGooglePlaySourceApp(app)
+        val archiveMeta = if (!isPlaySource) {
+            com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.get(packageName)
+        } else {
+            null
+        }
+        val compat = evaluateCompatibility(
+            minAndroidVersionRaw = null,
+            minSdkVersion = archiveMeta?.minSdk,
+            supportedAbis = archiveMeta?.supportedAbis.orEmpty(),
+            isPlayAvailable = null,
+            playRestrictionLabel = null,
+            deviceSdk = android.os.Build.VERSION.SDK_INT,
+            deviceAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+        )
         val rawCategory = app.category.trim()
         val isGame = isGameOnly(app) || rawCategory.startsWith("GAME_", ignoreCase = true)
         val catDisplay = formatDisplayCategory(rawCategory)
@@ -722,7 +865,14 @@ object AppDetailRepository {
             developerName = cleanDev,
             developerId = "",
             iconUrl = app.iconUrl,
+            heroBannerUrl = resolveHeroBannerUrl(
+                appInfo = app,
+                webApp = null,
+                itemApp = null,
+                iconUrl = app.iconUrl
+            ),
             hasInAppPurchases = app.offersIap == true,
+            offersIap = app.offersIap,
             iapRangeText = null,
             rating = app.rating.coerceIn(0f, 5f),
             ratingCount = app.ratingCount.coerceAtLeast(0L),
@@ -744,8 +894,12 @@ object AppDetailRepository {
             additionalLanguagesCount = langInfo.additionalCount,
             languagesSummary = langInfo.summary,
             languagesExpanded = langInfo.expanded,
-            minAndroidVersion = "Android 8.0 or later",
-            compatibilityExpanded = "Works on this Android device · Requires Android 8.0 or later",
+            minAndroidVersion = compat.minAndroidVersion,
+            minSdkVersion = compat.minSdkVersion,
+            supportedAbis = compat.supportedAbis,
+            compatibilityState = compat.state,
+            compatibilityReason = compat.reason,
+            compatibilityExpanded = "",
             versionName = app.versionName,
             updatedDate = updatedDate,
             updatedRelative = updatedRel,
@@ -760,14 +914,15 @@ object AppDetailRepository {
             reviews = emptyList(),
             reviewsLoaded = false,
             userStarRating = userStarRating.coerceIn(0, 5),
-            privacySections = if (!isEnriching) mapDataSafetyToPrivacySections(null, app.permissions) else emptyList(),
+            privacySections = emptyList(),
             developerWebsiteUrl = null,
             privacyPolicyUrl = null,
             developerEmail = null,
             copyrightText = if (cleanDev.isNotBlank()) "© $cleanDev" else "",
             moreByDeveloper = emptyList(),
             youMightAlsoLike = emptyList(),
-            youMightAlsoLikeFeedKey = catFeed ?: catDisplay.takeIf { it.isNotBlank() }?.let { "search:$it" },
+            isGooglePlaySource = isPlaySource,
+            youMightAlsoLikeFeedKey = null,
             paidOwnershipState = when {
                 app.isOwnedPaidApp && GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn ->
                     PaidOwnershipState.PAID_PURCHASED
@@ -787,6 +942,7 @@ object AppDetailRepository {
         reviews: List<Review>,
         moreByDeveloper: List<AppInfo>,
         youMightAlsoLike: List<AppInfo>,
+        youMightAlsoLikeFeedKeyOverride: String? = null,
         userStarRating: Int,
         isEnriching: Boolean,
         reviewsLoaded: Boolean,
@@ -808,11 +964,13 @@ object AppDetailRepository {
             )
         )
 
-        val developerName = StoreTextSanitizer.sanitizeSingleLine(
-            webApp?.developerName?.takeIf { it.isNotBlank() }
-                ?: itemApp?.developerName?.takeIf { it.isNotBlank() }
-                ?: dataSafety?.developerInfo?.name?.takeIf { it.isNotBlank() }
-                ?: appInfo.developer
+        val developerName = sanitizeDeveloperName(
+            StoreTextSanitizer.sanitizeSingleLine(
+                webApp?.developerName?.takeIf { it.isNotBlank() }
+                    ?: itemApp?.developerName?.takeIf { it.isNotBlank() }
+                    ?: dataSafety?.developerInfo?.name?.takeIf { it.isNotBlank() }
+                    ?: appInfo.developer
+            )
         )
 
         val developerId = itemApp?.developerId?.trim()?.takeIf { it.isNotBlank() }
@@ -824,7 +982,13 @@ object AppDetailRepository {
             ?: itemApp?.iconArtwork?.url?.takeIf { it.isNotBlank() }?.let { upgradePlayImageUrl(it, 256) }
 
         val iapRangeText = itemApp?.inAppPurchases?.trim()?.takeIf { it.isNotBlank() }
-        val hasIap = iapRangeText != null || appInfo.offersIap == true
+        val isPlaySource = isGooglePlaySourceApp(appInfo) || itemApp != null || webApp != null
+        val offersIapResolved: Boolean? = when {
+            iapRangeText != null || appInfo.offersIap == true -> true
+            itemApp != null || webApp != null -> false
+            else -> appInfo.offersIap
+        }
+        val hasIap = offersIapResolved == true
 
         val rating = (
             itemApp?.rating?.average?.takeIf { it > 0f }
@@ -866,11 +1030,20 @@ object AppDetailRepository {
             ?: 0L
         val sizeInfo = formatSizeBreakdown(sizeBytes)
         val langInfo = resolveLanguageBreakdown(appInfo.languages)
-        val (minAndroid, compatExpanded) = resolveCompatibility(itemApp)
+        val compat = resolveCompatibility(itemApp)
 
-        val versionName = itemApp?.versionName?.trim()?.takeIf { it.isNotBlank() }
-            ?: webApp?.versionName?.trim()?.takeIf { it.isNotBlank() }
-            ?: appInfo.versionName
+        val isSignedInAccount = GooglePlayAuthManager.authState.value is PlayAuthState.SignedIn
+        val hasAuthoritativeSignedInVersion = isSignedInAccount && appInfo.versionCode > 0L
+        val versionName = if (hasAuthoritativeSignedInVersion) {
+            appInfo.versionName.trim().takeIf { it.isNotBlank() }
+                ?: itemApp?.versionName?.trim()?.takeIf { it.isNotBlank() }
+                ?: webApp?.versionName?.trim()?.takeIf { it.isNotBlank() }
+                ?: appInfo.versionName
+        } else {
+            itemApp?.versionName?.trim()?.takeIf { it.isNotBlank() }
+                ?: webApp?.versionName?.trim()?.takeIf { it.isNotBlank() }
+                ?: appInfo.versionName
+        }
 
         val (updatedDate, updatedRelative) = resolveUpdatedDates(
             rawWebUpdated = webApp?.updatedOn,
@@ -939,11 +1112,22 @@ object AppDetailRepository {
         )
         val copyrightText = if (developerName.isNotBlank()) "© $developerName" else ""
 
-        val resolvedVersionCode = maxOf(
-            itemApp?.versionCode ?: 0L,
-            webApp?.versionCode ?: 0L,
+        val resolvedVersionCode = if (hasAuthoritativeSignedInVersion) {
             appInfo.versionCode
+        } else {
+            maxOf(
+                itemApp?.versionCode ?: 0L,
+                webApp?.versionCode ?: 0L,
+                appInfo.versionCode
+            )
+        }
+        val heroBannerUrl = resolveHeroBannerUrl(
+            appInfo = appInfo,
+            webApp = webApp,
+            itemApp = itemApp,
+            iconUrl = iconUrl
         )
+        recordBannerCache(packageName, heroBannerUrl)
         val enrichedAppInfo = appInfo.copy(
             name = title,
             developer = developerName,
@@ -965,10 +1149,12 @@ object AppDetailRepository {
             isOwnedPaidApp = paidOwnershipState == PaidOwnershipState.PAID_PURCHASED
         )
 
-        val (dedupedDev, dedupedSim) = deduplicateRelatedCatalogs(
+        val (dedupedDev, dedupedSim) = cleanRecommendationCatalogs(
             currentPackage = packageName,
+            targetDeveloper = developerName,
             moreByDeveloper = moreByDeveloper,
-            youMightAlsoLike = youMightAlsoLike
+            youMightAlsoLike = youMightAlsoLike,
+            strictDeveloperCheck = false
         )
 
         return AppDetailUiState(
@@ -982,7 +1168,9 @@ object AppDetailRepository {
             developerName = developerName,
             developerId = developerId,
             iconUrl = iconUrl,
+            heroBannerUrl = heroBannerUrl,
             hasInAppPurchases = hasIap,
+            offersIap = offersIapResolved,
             iapRangeText = iapRangeText,
             rating = rating,
             ratingCount = ratingCount,
@@ -1004,8 +1192,12 @@ object AppDetailRepository {
             additionalLanguagesCount = langInfo.additionalCount,
             languagesSummary = langInfo.summary,
             languagesExpanded = langInfo.expanded,
-            minAndroidVersion = minAndroid,
-            compatibilityExpanded = compatExpanded,
+            minAndroidVersion = compat.minAndroidVersion,
+            minSdkVersion = compat.minSdkVersion,
+            supportedAbis = compat.supportedAbis,
+            compatibilityState = compat.state,
+            compatibilityReason = compat.reason,
+            compatibilityExpanded = "",
             versionName = versionName,
             updatedDate = updatedDate,
             updatedRelative = updatedRelative,
@@ -1031,9 +1223,10 @@ object AppDetailRepository {
             copyrightText = copyrightText,
             moreByDeveloper = dedupedDev,
             youMightAlsoLike = dedupedSim,
-            youMightAlsoLikeFeedKey = categoryFeedKey
-                ?: categoryName.takeIf { it.isNotBlank() }?.let { "search:$it" },
-            paidOwnershipState = paidOwnershipState
+            youMightAlsoLikeFeedKey = youMightAlsoLikeFeedKeyOverride
+                ?: if (dedupedSim.size > 3) "similar:$packageName" else null,
+            paidOwnershipState = paidOwnershipState,
+            isGooglePlaySource = isPlaySource
         )
     }
 
@@ -1042,6 +1235,51 @@ object AppDetailRepository {
         width > height -> ScreenshotOrientation.LANDSCAPE
         height > width -> ScreenshotOrientation.PORTRAIT
         else -> ScreenshotOrientation.SQUARE
+    }
+
+    /**
+     * Resolves an authentic landscape hero banner URL strictly for Google Play and
+     * Archive/Regional apps (explicitly excluding F-Droid, IzzyOnDroid, and GitHub Releases):
+     * 1. Pre-seeded editorial/hero artwork or Archive/Aptoide `graphic` (`featuredImageUrl` / `featureGraphicUrl`),
+     * 2. Official Google Play Feature Graphic (`coverArtwork`, imageType = 2, 1024x500),
+     * 3. Shared locale-keyed in-memory banner cache.
+     * Never falls back to app icons, portrait screenshots, or low-resolution thumbnails.
+     */
+    private fun resolveHeroBannerUrl(
+        appInfo: AppInfo,
+        webApp: App?,
+        itemApp: App?,
+        iconUrl: String?
+    ): String? {
+        val src = appInfo.source.trim().lowercase(Locale.ROOT)
+        if (src.startsWith("fdroid_repo:") ||
+            src == "fdroid" ||
+            src == "izzyondroid" ||
+            src.startsWith("github_releases:") ||
+            src == "github"
+        ) {
+            return null
+        }
+        fun validCandidate(raw: String?, upgradePlayWidth: Int? = null): String? {
+            val clean = raw?.trim()?.takeIf {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            } ?: return null
+            if (!iconUrl.isNullOrBlank() && samePlayAsset(clean, iconUrl)) return null
+            return if (upgradePlayWidth != null &&
+                (clean.contains("googleusercontent.com", ignoreCase = true) ||
+                    clean.contains("ggpht.com", ignoreCase = true))
+            ) {
+                upgradePlayImageUrl(clean, upgradePlayWidth)
+            } else {
+                clean
+            }
+        }
+        return validCandidate(appInfo.featuredImageUrl, 1280)
+            ?: validCandidate(appInfo.featureGraphicUrl, 1280)
+            ?: validCandidate(webApp?.coverArtwork?.url, 1280)
+            ?: validCandidate(itemApp?.coverArtwork?.url, 1280)
+            ?: validCandidate(peekCachedHeroBannerUrl(appInfo.packageName), 1280)
     }
 
     internal fun mapScreenshots(
@@ -1135,11 +1373,19 @@ object AppDetailRepository {
         // Disabled: chartRank cannot guarantee a 1:1 match against PlayAppRepository's
         // CHART_TOP_SELLING_FREE stream across all paid/grossing/category charts.
         val chartRankKey: String? = null
-        val cleanAge = ageRating.trim().ifBlank { "4+" }
-        val ageKey = "age_rating:${urlEncode(cleanAge)}|$typeToken|$effectiveCategory"
-        val cleanLangCode = primaryLanguageCode.trim().ifBlank { "EN" }
-        val cleanLangSummary = languagesSummary.trim().ifBlank { "English" }
-        val langKey = "lang_apps:$cleanLangCode|${urlEncode(cleanLangSummary)}|$typeToken|$effectiveCategory"
+        val cleanAge = ageRating.trim()
+        val ageKey = if (cleanAge.isNotEmpty()) {
+            "age_rating:${urlEncode(cleanAge)}|$typeToken|$effectiveCategory"
+        } else {
+            null
+        }
+        val cleanLangCode = primaryLanguageCode.trim()
+        val cleanLangSummary = languagesSummary.trim()
+        val langKey = if (cleanLangCode.isNotEmpty() && cleanLangSummary.isNotEmpty()) {
+            "lang_apps:$cleanLangCode|${urlEncode(cleanLangSummary)}|$typeToken|$effectiveCategory"
+        } else {
+            null
+        }
         return MetadataFeedKeys(
             ageRatingFeedKey = ageKey,
             chartRankFeedKey = chartRankKey,
@@ -1441,15 +1687,6 @@ object AppDetailRepository {
             }
         }
 
-        if (sections.isEmpty()) {
-            sections += PrivacySectionData(
-                kind = PrivacyCardKind.SAFETY_SUMMARY,
-                title = "Privacy Details",
-                subtitle = "Review the developer's privacy policy and Google Play permissions before installing.",
-                items = mapPermissionsToPrivacyItems(permissions)
-            )
-        }
-
         return sections
     }
 
@@ -1587,17 +1824,25 @@ object AppDetailRepository {
         return out
     }
 
-    internal fun deduplicateRelatedCatalogs(
+    internal fun cleanRecommendationCatalogs(
         currentPackage: String,
+        targetDeveloper: String,
         moreByDeveloper: List<AppInfo>,
-        youMightAlsoLike: List<AppInfo>
+        youMightAlsoLike: List<AppInfo>,
+        strictDeveloperCheck: Boolean = true
     ): Pair<List<AppInfo>, List<AppInfo>> {
         val cleanCurrent = currentPackage.trim()
         val devSeen = HashSet<String>().apply { if (cleanCurrent.isNotEmpty()) add(cleanCurrent) }
         val cleanDev = ArrayList<AppInfo>(MAX_RELATED_ITEMS)
         for (item in moreByDeveloper) {
             val pkg = item.packageName.trim()
-            if (pkg.isNotEmpty() && devSeen.add(pkg)) {
+            if (pkg.isEmpty()) continue
+            if (strictDeveloperCheck && targetDeveloper.isNotBlank() &&
+                !isSameDeveloper(targetDeveloper, item.developer)
+            ) {
+                continue
+            }
+            if (devSeen.add(pkg)) {
                 cleanDev += item
                 if (cleanDev.size >= MAX_RELATED_ITEMS) break
             }
@@ -1605,15 +1850,32 @@ object AppDetailRepository {
 
         val simSeen = HashSet<String>(devSeen)
         val cleanSim = ArrayList<AppInfo>(MAX_RELATED_ITEMS)
+        val excludeSameDeveloper = targetDeveloper.isNotBlank() && cleanDev.isNotEmpty()
         for (item in youMightAlsoLike) {
             val pkg = item.packageName.trim()
-            if (pkg.isNotEmpty() && simSeen.add(pkg)) {
+            if (pkg.isEmpty()) continue
+            if (excludeSameDeveloper && isSameDeveloper(targetDeveloper, item.developer)) {
+                continue
+            }
+            if (simSeen.add(pkg)) {
                 cleanSim += item
                 if (cleanSim.size >= MAX_RELATED_ITEMS) break
             }
         }
         return cleanDev to cleanSim
     }
+
+    internal fun deduplicateRelatedCatalogs(
+        currentPackage: String,
+        moreByDeveloper: List<AppInfo>,
+        youMightAlsoLike: List<AppInfo>
+    ): Pair<List<AppInfo>, List<AppInfo>> = cleanRecommendationCatalogs(
+        currentPackage = currentPackage,
+        targetDeveloper = "",
+        moreByDeveloper = moreByDeveloper,
+        youMightAlsoLike = youMightAlsoLike,
+        strictDeveloperCheck = false
+    )
 
     internal fun buildGenreTags(
         rawTags: List<Tag>,
@@ -1707,9 +1969,34 @@ object AppDetailRepository {
         return parts.joinToString("\n\n").takeIf { it.isNotBlank() }
     }
 
+    internal fun isPlaceholderDeveloper(name: String?): Boolean {
+        val clean = name?.trim().orEmpty()
+        if (clean.isEmpty()) return true
+        val lower = clean.lowercase(Locale.US)
+        return lower == "unknown" ||
+            lower == "unknown developer" ||
+            lower == "n/a" ||
+            lower == "none" ||
+            clean == "غير معروف"
+    }
+
+    internal fun sanitizeDeveloperName(raw: String?): String {
+        val clean = raw?.trim().orEmpty()
+        return if (isPlaceholderDeveloper(clean)) "" else clean
+    }
+
+    private fun isGooglePlaySourceApp(app: AppInfo): Boolean {
+        val src = app.source.trim()
+        if (com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(src)) return false
+        if (src.startsWith(com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX, ignoreCase = true)) return false
+        if (src.startsWith(com.ios27.appstore.data.repos.GitHubReleasesRepository.SOURCE_PREFIX, ignoreCase = true)) return false
+        if (src.equals("fdroid", ignoreCase = true) || src.equals("github", ignoreCase = true)) return false
+        return true
+    }
+
     internal fun formatAgeRating(raw: String?): String {
         val clean = raw?.trim().orEmpty()
-        if (clean.isEmpty()) return "4+"
+        if (clean.isEmpty()) return ""
         val lower = clean.lowercase(Locale.US)
         return when {
             lower == "everyone" || lower == "e" || lower == "all ages" -> "Everyone"
@@ -1778,7 +2065,7 @@ object AppDetailRepository {
     internal fun formatSizeBreakdown(sizeBytes: Long): SizeBreakdown {
         if (sizeBytes <= 0L) {
             return SizeBreakdown(
-                formatted = "Varies with device",
+                formatted = "",
                 numberOnly = "",
                 unitOnly = ""
             )
@@ -1808,20 +2095,20 @@ object AppDetailRepository {
         }
     }
 
-    private data class LanguageBreakdown(
+    internal data class LanguageBreakdown(
         val primaryCode: String,
         val additionalCount: Int,
         val summary: String,
         val expanded: String
     )
 
-    private fun resolveLanguageBreakdown(rawLanguages: String): LanguageBreakdown {
+    internal fun resolveLanguageBreakdown(rawLanguages: String): LanguageBreakdown {
         val tokens = rawLanguages.split(',', ';', '|')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinctBy { it.uppercase(Locale.US) }
         if (tokens.isEmpty()) {
-            return LanguageBreakdown("EN", 0, "English", "English")
+            return LanguageBreakdown("", 0, "", "")
         }
         val primaryCode = tokens.first().uppercase(Locale.US).take(3)
         val displayNames = tokens.map { code ->
@@ -1842,35 +2129,125 @@ object AppDetailRepository {
         )
     }
 
-    private fun resolveCompatibility(itemApp: App?): Pair<String, String> {
+    internal data class EvaluatedCompatibility(
+        val minAndroidVersion: String,
+        val minSdkVersion: Int?,
+        val supportedAbis: List<String>,
+        val state: com.ios27.appstore.ui.screens.AppCompatibilityState,
+        val reason: String? = null
+    )
+
+    internal fun sdkToAndroidVersionLabel(sdk: Int): String? = when (sdk) {
+        14, 15 -> "4.0"
+        16 -> "4.1"
+        17 -> "4.2"
+        18 -> "4.3"
+        19, 20 -> "4.4"
+        21 -> "5.0"
+        22 -> "5.1"
+        23 -> "6.0"
+        24 -> "7.0"
+        25 -> "7.1"
+        26 -> "8.0"
+        27 -> "8.1"
+        28 -> "9"
+        29 -> "10"
+        30 -> "11"
+        31 -> "12"
+        32 -> "12L"
+        33 -> "13"
+        34 -> "14"
+        35 -> "15"
+        36 -> "16"
+        else -> if (sdk > 36) (sdk - 20).toString() else null
+    }
+
+    internal fun evaluateCompatibility(
+        minAndroidVersionRaw: String?,
+        minSdkVersion: Int?,
+        supportedAbis: List<String>,
+        isPlayAvailable: Boolean?,
+        playRestrictionLabel: String?,
+        deviceSdk: Int,
+        deviceAbis: List<String>
+    ): EvaluatedCompatibility {
+        val cleanedAbis = supportedAbis.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val rawOs = minAndroidVersionRaw?.trim().orEmpty()
+        val parsedOsVersion = if (rawOs.isBlank() || rawOs.equals("Varies with device", ignoreCase = true)) {
+            ""
+        } else {
+            rawOs
+                .replace(Regex("(?i)^requires\\s+"), "")
+                .replace(Regex("(?i)^android\\s+"), "")
+                .replace(Regex("(?i)\\s+(and up|or later|\\+)$"), "")
+                .trim()
+        }
+        val parsedMinSdk = minSdkVersion?.takeIf { it > 0 }
+            ?: if (parsedOsVersion.isNotEmpty()) {
+                com.ios27.appstore.installer.root.ApkCompatibilityValidator
+                    .parseMinAndroidApiFromText("Android $parsedOsVersion")
+            } else {
+                null
+            }
+        val resolvedMinAndroid = parsedOsVersion.ifBlank {
+            parsedMinSdk?.let(::sdkToAndroidVersionLabel).orEmpty()
+        }
+
+        val sdkIncompatible = parsedMinSdk != null && parsedMinSdk > deviceSdk
+        val abiIncompatible = cleanedAbis.isNotEmpty() &&
+            deviceAbis.isNotEmpty() &&
+            cleanedAbis.none { abi -> deviceAbis.any { it.equals(abi, ignoreCase = true) } }
+
+        val state = when {
+            sdkIncompatible || abiIncompatible || isPlayAvailable == false ->
+                com.ios27.appstore.ui.screens.AppCompatibilityState.INCOMPATIBLE
+            isPlayAvailable == true ->
+                com.ios27.appstore.ui.screens.AppCompatibilityState.COMPATIBLE
+            cleanedAbis.isNotEmpty() && parsedMinSdk != null ->
+                com.ios27.appstore.ui.screens.AppCompatibilityState.COMPATIBLE
+            else ->
+                com.ios27.appstore.ui.screens.AppCompatibilityState.UNKNOWN
+        }
+        val reason = when {
+            sdkIncompatible && resolvedMinAndroid.isNotEmpty() -> "Requires Android $resolvedMinAndroid+"
+            abiIncompatible -> cleanedAbis.joinToString(", ")
+            isPlayAvailable == false -> playRestrictionLabel?.takeIf { it.isNotBlank() }
+            else -> null
+        }
+        return EvaluatedCompatibility(
+            minAndroidVersion = resolvedMinAndroid,
+            minSdkVersion = parsedMinSdk,
+            supportedAbis = cleanedAbis,
+            state = state,
+            reason = reason
+        )
+    }
+
+    private fun resolveCompatibility(itemApp: App?): EvaluatedCompatibility {
         val requiresRaw = itemApp?.appInfo?.appInfoMap?.get("REQUIRES")?.trim().orEmpty()
         val activeDevices = itemApp?.compatibility.orEmpty()
         val fallbackOs = activeDevices.firstOrNull { it.requiredOS.isNotBlank() }?.requiredOS?.trim().orEmpty()
         val osToken = requiresRaw.ifBlank { fallbackOs }
-
-        val minVersion = when {
-            osToken.isBlank() || osToken.equals("Varies with device", ignoreCase = true) ->
-                "Android 8.0 or later"
-            osToken.startsWith("Android", ignoreCase = true) -> {
-                val cleaned = osToken.replace("and up", "", ignoreCase = true).trim()
-                "$cleaned or later"
-            }
-            else -> {
-                val cleaned = osToken.replace("and up", "", ignoreCase = true).trim()
-                "Android $cleaned or later"
-            }
+        val restriction = itemApp?.restriction
+        val isPlayAvailable = when {
+            restriction == null -> null
+            restriction.name.equals("AVAILABLE", ignoreCase = true) ||
+                restriction.name.equals("NOT_RESTRICTED", ignoreCase = true) -> true
+            restriction.name.contains("INCOMPATIBLE", ignoreCase = true) ||
+                restriction.name.contains("NOT_COMPATIBLE", ignoreCase = true) ||
+                restriction.name.contains("DEVICE", ignoreCase = true) -> false
+            else -> null
         }
-
-        val surfaces = itemApp?.deviceSurfaces
-            ?.mapNotNull { it.name.trim().takeIf { n -> n.isNotBlank() } }
-            ?.distinct()
-            .orEmpty()
-        val expanded = if (surfaces.isNotEmpty()) {
-            "Works on this Android device (${surfaces.joinToString(", ")}) · Requires $minVersion"
-        } else {
-            "Works on this Android device · Requires $minVersion"
-        }
-        return minVersion to expanded
+        val restrictionLabel = if (isPlayAvailable == false) restriction?.name else null
+        return evaluateCompatibility(
+            minAndroidVersionRaw = osToken,
+            minSdkVersion = null,
+            supportedAbis = emptyList(),
+            isPlayAvailable = isPlayAvailable,
+            playRestrictionLabel = restrictionLabel,
+            deviceSdk = android.os.Build.VERSION.SDK_INT,
+            deviceAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+        )
     }
 
     private fun resolveUpdatedDates(

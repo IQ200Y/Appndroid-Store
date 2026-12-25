@@ -391,6 +391,64 @@ object FdroidRepositoryManager {
     suspend fun getEnabledBrowseApps(context: Context, limit: Int = 80): List<AppInfo> =
         searchEnabledApps(context, "", limit)
 
+    data class FdroidPagedApps(
+        val apps: List<AppInfo>,
+        val nextOffset: Int,
+        val hasMore: Boolean
+    )
+
+    internal fun <T> buildPagedSlice(
+        rawRows: List<T>,
+        offset: Int,
+        limit: Int,
+        keySelector: (T) -> String
+    ): Triple<List<T>, Int, Boolean> {
+        val safeOffset = offset.coerceAtLeast(0)
+        if (limit <= 0) return Triple(emptyList(), safeOffset, false)
+        val hasMore = rawRows.size > limit
+        val pageRows = if (hasMore) rawRows.take(limit) else rawRows
+        val nextOffset = safeOffset + pageRows.size
+        val deduped = pageRows.distinctBy(keySelector)
+        return Triple(deduped, nextOffset, hasMore)
+    }
+
+    suspend fun searchEnabledAppsPaged(
+        context: Context,
+        query: String,
+        limit: Int = 25,
+        offset: Int = 0
+    ): FdroidPagedApps = withContext(Dispatchers.IO) {
+        ensureSeededSuspend(context)
+        val safeOffset = offset.coerceAtLeast(0)
+        val dao = AppDatabase.get(context).fdroidRepoDao()
+        val reposById = dao.getEnabledReposSync().associateBy { it.id }
+        if (reposById.isEmpty() || limit <= 0) {
+            return@withContext FdroidPagedApps(emptyList(), nextOffset = safeOffset, hasMore = false)
+        }
+        val trimmed = query.trim()
+        val raw = if (trimmed.isBlank()) {
+            dao.getEnabledAppsPaged(limit = limit + 1, offset = safeOffset)
+        } else {
+            dao.searchEnabledAppsPaged(query = trimmed, limit = limit + 1, offset = safeOffset)
+        }
+        val (dedupedRows, nextOffset, hasMore) = buildPagedSlice(
+            rawRows = raw,
+            offset = safeOffset,
+            limit = limit,
+            keySelector = { it.packageName }
+        )
+        val apps = dedupedRows.map { entity ->
+            entityToAppInfo(entity, reposById[entity.repoId]?.name ?: "F-Droid")
+        }
+        FdroidPagedApps(apps = apps, nextOffset = nextOffset, hasMore = hasMore)
+    }
+
+    suspend fun getEnabledBrowseAppsPaged(
+        context: Context,
+        limit: Int = 25,
+        offset: Int = 0
+    ): FdroidPagedApps = searchEnabledAppsPaged(context, "", limit, offset)
+
     suspend fun findPreferredApp(context: Context, packageName: String): Pair<FdroidAppEntity, FdroidRepoEntity>? =
         withContext(Dispatchers.IO) {
             findAllEnabledMatchesForPackage(context, packageName).firstOrNull()
@@ -423,6 +481,7 @@ object FdroidRepositoryManager {
         val reposById = dao.getEnabledReposSync().associateBy { it.id }
         if (reposById.isEmpty()) return@withContext emptyList()
         dao.getEnabledAppsByDeveloper(clean, limit)
+            .filter { com.ios27.appstore.data.repository.isSameDeveloper(clean, it.developer) }
             .distinctBy { it.packageName }
             .map { entity -> entityToAppInfo(entity, reposById[entity.repoId]?.name ?: "F-Droid") }
     }

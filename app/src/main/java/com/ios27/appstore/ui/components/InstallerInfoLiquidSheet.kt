@@ -184,6 +184,7 @@ internal fun InstallerInfoMorphCardContent(
 internal fun InstallerMode.localizedDisplayLabel(): String = when (this) {
     InstallerMode.AUTO -> stringResource(R.string.installer_mode_auto)
     InstallerMode.SHIZUKU -> stringResource(R.string.installer_mode_shizuku)
+    InstallerMode.DHIZUKU -> stringResource(R.string.installer_mode_dhizuku)
     InstallerMode.ROOT -> stringResource(R.string.installer_mode_root)
     InstallerMode.STANDARD -> stringResource(R.string.installer_mode_standard)
 }
@@ -195,13 +196,20 @@ private fun resolveStatusPill(
     InstallerMode.AUTO -> when {
         status.rootGranted -> InstallerStatusPill(R.string.installer_status_using_root, IosGreen)
         status.shizukuRunning && status.shizukuGranted -> InstallerStatusPill(R.string.installer_status_shizuku_ready, IosGreen)
+        status.dhizukuRunning && status.dhizukuGranted -> InstallerStatusPill(R.string.installer_dhizuku_ready, IosGreen)
         status.shizukuRunning && !status.shizukuGranted -> InstallerStatusPill(R.string.installer_status_permission_needed, IosOrange)
+        status.dhizukuRunning && !status.dhizukuGranted -> InstallerStatusPill(R.string.installer_status_permission_needed, IosOrange)
         else -> InstallerStatusPill(R.string.installer_status_fallback_standard, Color(0xFF8E8E93))
     }
     InstallerMode.SHIZUKU -> when {
         status.shizukuRunning && status.shizukuGranted -> InstallerStatusPill(R.string.installer_status_shizuku_ready, IosGreen)
         status.shizukuRunning && !status.shizukuGranted -> InstallerStatusPill(R.string.installer_status_permission_needed, IosOrange)
         else -> InstallerStatusPill(R.string.installer_status_not_running, IosRed)
+    }
+    InstallerMode.DHIZUKU -> when {
+        status.dhizukuRunning && status.dhizukuGranted -> InstallerStatusPill(R.string.installer_dhizuku_ready, IosGreen)
+        status.dhizukuRunning && !status.dhizukuGranted -> InstallerStatusPill(R.string.installer_status_permission_needed, IosOrange)
+        else -> InstallerStatusPill(R.string.installer_dhizuku_not_running, IosRed)
     }
     InstallerMode.ROOT -> when {
         status.rootGranted -> InstallerStatusPill(R.string.installer_status_using_root, IosGreen)
@@ -229,6 +237,16 @@ private fun resolveInstallerGuide(mode: InstallerMode): InstallerGuideSpec = whe
             R.string.installer_guide_shizuku_step2,
             R.string.installer_guide_shizuku_step3,
             R.string.installer_guide_shizuku_step4
+        )
+    )
+    InstallerMode.DHIZUKU -> InstallerGuideSpec(
+        overviewRes = R.string.installer_guide_dhizuku_overview,
+        sectionTitleRes = R.string.installer_guide_how_to_set_up,
+        stepResIds = listOf(
+            R.string.installer_guide_dhizuku_step1,
+            R.string.installer_guide_dhizuku_step2,
+            R.string.installer_guide_dhizuku_step3,
+            R.string.installer_guide_dhizuku_step4
         )
     )
     InstallerMode.ROOT -> InstallerGuideSpec(

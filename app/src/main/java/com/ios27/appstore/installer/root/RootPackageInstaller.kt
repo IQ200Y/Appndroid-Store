@@ -134,7 +134,60 @@ object RootPackageInstaller {
                 extracted.add(out)
             }
         }
-        return extracted
+        return filterMultiAbiSplits(extracted)
+    }
+
+    /**
+     * Filters non-base split APKs in a multi-ABI bundle against [supportedAbis]:
+     * - Always keeps the base APK (`index == 0`) and all splits without native `lib/` folders.
+     * - Drops non-base splits whose `lib/` contains exclusively unsupported ABIs ONLY when at
+     *   least one compatible ABI split exists in the bundle (so genuinely incompatible single-ABI
+     *   bundles still reach [ApkCompatibilityValidator] cleanly).
+     */
+    internal fun filterMultiAbiSplits(
+        apks: List<File>,
+        supportedAbis: Collection<String> = Build.SUPPORTED_ABIS?.toList().orEmpty()
+    ): List<File> {
+        if (apks.size <= 1 || supportedAbis.isEmpty()) return apks
+        val supported = supportedAbis
+            .map { it.trim().lowercase(java.util.Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .toSet()
+        if (supported.isEmpty()) return apks
+
+        val knownAbis = setOf("arm64-v8a", "armeabi-v7a", "armeabi", "x86_64", "x86", "mips", "mips64")
+        val splitAbisByIndex = HashMap<Int, Set<String>>()
+        for (i in 1 until apks.size) {
+            val file = apks[i]
+            val found = LinkedHashSet<String>()
+            runCatching {
+                ZipFile(file).use { zip ->
+                    val entries = zip.entries()
+                    while (entries.hasMoreElements()) {
+                        val name = entries.nextElement().name
+                        if (name.startsWith("lib/") && name.endsWith(".so")) {
+                            val abi = name.removePrefix("lib/").substringBefore('/').lowercase(java.util.Locale.ROOT)
+                            if (abi in knownAbis) found.add(abi)
+                        }
+                    }
+                }
+            }
+            if (found.isNotEmpty()) {
+                splitAbisByIndex[i] = found
+            }
+        }
+        if (splitAbisByIndex.isEmpty()) return apks
+
+        val hasAnyCompatibleAbiSplit = splitAbisByIndex.values.any { abis ->
+            abis.any { it in supported }
+        }
+        if (!hasAnyCompatibleAbiSplit) return apks
+
+        return apks.filterIndexed { index, _ ->
+            if (index == 0) return@filterIndexed true
+            val abis = splitAbisByIndex[index] ?: return@filterIndexed true
+            abis.any { it in supported }
+        }
     }
 
     /**
@@ -275,14 +328,46 @@ object RootPackageInstaller {
             lower.endsWith(".part")
     }
 
+    internal fun shouldUseUserActionNotRequired(apiLevel: Int, isUpdate: Boolean): Boolean =
+        apiLevel >= Build.VERSION_CODES.S && isUpdate
+
+    internal fun shouldUseGentleUpdateConstraints(
+        apiLevel: Int,
+        isUpdate: Boolean,
+        isSilentBackgroundAutoUpdate: Boolean
+    ): Boolean = apiLevel >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE &&
+        isUpdate &&
+        isSilentBackgroundAutoUpdate
+
+    private fun abandonStaleSessions(installer: PackageInstaller, packageName: String) {
+        runCatching {
+            val nowMs = System.currentTimeMillis()
+            val staleAgeMs = 30L * 60_000L
+            for (info in installer.mySessions) {
+                if (info.isActive) continue
+                val samePackage = info.appPackageName == packageName
+                val isOrphanedOld = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                    (nowMs - info.createdMillis) > staleAgeMs
+                if (samePackage || isOrphanedOld) {
+                    runCatching { installer.abandonSession(info.sessionId) }
+                }
+            }
+        }
+    }
+
     internal fun installWithPackageInstaller(
         context: Context,
         packageName: String,
         apkFiles: List<File>,
-        onProgress: (Float) -> Unit
+        onProgress: (Float) -> Unit,
+        isUpdate: Boolean = false,
+        requestUpdateOwnership: Boolean = false,
+        isSilentBackgroundAutoUpdate: Boolean = false
     ): InstallSubmission {
         val installer = context.packageManager.packageInstaller
             ?: return InstallSubmission(false, false, "PackageInstaller unavailable")
+
+        abandonStaleSessions(installer, packageName)
 
         val params = PackageInstaller.SessionParams(
             PackageInstaller.SessionParams.MODE_FULL_INSTALL
@@ -294,6 +379,9 @@ object RootPackageInstaller {
                 params.setInstallerPackageName(context.packageName)
             } catch (_: Throwable) {
                 // Optional hint only.
+            }
+            if (requestUpdateOwnership) {
+                runCatching { params.setRequestUpdateOwnership(true) }
             }
         }
         try {
@@ -313,9 +401,11 @@ object RootPackageInstaller {
         } catch (_: Throwable) {
             // Optional size hint.
         }
-        // We deliberately do NOT set USER_ACTION_NOT_REQUIRED: the native
-        // "Do you want to install this app?" confirmation must be shown.
-        // InstallResultReceiver handles STATUS_PENDING_USER_ACTION and launches it.
+        if (shouldUseUserActionNotRequired(Build.VERSION.SDK_INT, isUpdate)) {
+            runCatching {
+                params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+            }
+        }
 
         val sessionId = installer.createSession(params)
         val session = installer.openSession(sessionId)
@@ -371,7 +461,26 @@ object RootPackageInstaller {
             }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or statusReceiverFlag()
             val pending = PendingIntent.getBroadcast(context, sessionId, receiverIntent, flags)
-            session.commit(pending.intentSender)
+            if (shouldUseGentleUpdateConstraints(
+                    apiLevel = Build.VERSION.SDK_INT,
+                    isUpdate = isUpdate,
+                    isSilentBackgroundAutoUpdate = isSilentBackgroundAutoUpdate
+                )
+            ) {
+                val committedGently = runCatching {
+                    installer.commitSessionAfterInstallConstraintsAreMet(
+                        sessionId,
+                        pending.intentSender,
+                        PackageInstaller.InstallConstraints.GENTLE_UPDATE,
+                        20_000L
+                    )
+                }.isSuccess
+                if (!committedGently) {
+                    session.commit(pending.intentSender)
+                }
+            } else {
+                session.commit(pending.intentSender)
+            }
             return InstallSubmission(true, false, "Committed install session $sessionId")
         } catch (t: Throwable) {
             try {

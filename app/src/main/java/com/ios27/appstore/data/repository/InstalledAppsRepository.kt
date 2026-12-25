@@ -233,6 +233,11 @@ object InstalledAppsRepository {
                 val pkg = intent.data?.schemeSpecificPart?.takeIf { it.isNotBlank() }
                 if (pkg != null) {
                     iconCache.remove(pkg)
+                    if (intent.action == Intent.ACTION_PACKAGE_REMOVED &&
+                        !intent.getBooleanExtra(Intent.EXTRA_REPLACING, false)
+                    ) {
+                        com.ios27.appstore.installer.root.InstallManager.clearTransferStateOnUninstall(pkg)
+                    }
                 }
                 refreshInstalledApps(appContext)
             }

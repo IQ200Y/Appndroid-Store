@@ -11,8 +11,10 @@ import com.ios27.appstore.data.model.AppInfo
 import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.remote.NetworkModule
 import com.ios27.appstore.data.repository.AppUpdateItem
+import com.ios27.appstore.data.repository.InstalledAppItem
 import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.installer.root.InstallSourceTracker
+import java.io.File
 import java.net.URI
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -48,6 +51,7 @@ data class TrackedGitHubApp(
     val repoSlug: String,
     val packageName: String = "",
     val displayName: String = "",
+    val iconUrl: String = "",
     val latestTag: String = "",
     val latestVersionName: String = "",
     val releaseNotes: String = "",
@@ -265,11 +269,15 @@ object GitHubReleasesRepository {
                 }
 
                 val existing = _trackedApps.value.firstOrNull { it.repoSlug.equals(slug, ignoreCase = true) }
+                val resolvedPkg = linkedPackageName.ifBlank { existing?.packageName.orEmpty() }
+                val resolvedIconUrl = existing?.iconUrl?.trim()?.takeIf { it.isNotBlank() }
+                    ?: resolveRepoAppIconUrl(context, slug, resolvedPkg)
                 val updated = TrackedGitHubApp(
                     repoSlug = slug,
-                    packageName = linkedPackageName.ifBlank { existing?.packageName.orEmpty() },
+                    packageName = resolvedPkg,
                     displayName = existing?.displayName?.ifBlank { null }
                         ?: slug.substringAfter('/'),
+                    iconUrl = resolvedIconUrl,
                     latestTag = release.tagName,
                     latestVersionName = release.versionName,
                     releaseNotes = release.body.take(1600),
@@ -388,7 +396,7 @@ object GitHubReleasesRepository {
             updates += AppUpdateItem(
                 packageName = pkg,
                 title = refreshed.displayName.ifBlank { refreshed.repoSlug.substringAfter('/') },
-                iconUrl = null,
+                iconUrl = refreshed.iconUrl.ifBlank { null },
                 installedVersionName = installedVersion.ifBlank { "?" },
                 newVersionName = remoteVersion,
                 whatsNew = refreshed.releaseNotes,
@@ -411,6 +419,7 @@ object GitHubReleasesRepository {
             packageName = pkg,
             name = item.displayName.ifBlank { item.repoSlug.substringAfter('/') },
             developer = item.repoSlug.substringBefore('/'),
+            iconUrl = item.iconUrl.ifBlank { null },
             summary = "GitHub · ${item.repoSlug}",
             description = item.releaseNotes,
             changelog = item.releaseNotes,
@@ -421,6 +430,111 @@ object GitHubReleasesRepository {
             source = "$SOURCE_PREFIX${item.repoSlug}",
             metadataSource = "GitHub Releases"
         )
+    }
+
+    /**
+     * Resolves an installed app entry for a tracked GitHub repo, checking linked packageName first
+     * (including via PackageManager for the store's own package) and falling back to strict
+     * normalized-name matching so already-installed apps show their real icon and Installed status.
+     */
+    fun resolveInstalledPackageForTrackedRepo(
+        context: Context,
+        ghApp: TrackedGitHubApp,
+        installedApps: List<InstalledAppItem>
+    ): InstalledAppItem? {
+        val pm = context.packageManager
+        val pkg = ghApp.packageName.trim()
+        if (pkg.isNotEmpty()) {
+            installedApps.firstOrNull { it.packageName.equals(pkg, ignoreCase = true) }?.let { return it }
+            buildInstalledItemFromPackageManager(pm, pkg)?.let { return it }
+        }
+
+        val targetNames = buildSet {
+            normalizeAppMatchName(ghApp.displayName).takeIf { it.length >= 3 }?.let { add(it) }
+            normalizeAppMatchName(ghApp.repoSlug.substringAfter('/')).takeIf { it.length >= 3 }?.let { add(it) }
+        }
+        if (targetNames.isEmpty()) return null
+
+        installedApps.firstOrNull { normalizeAppMatchName(it.appName) in targetNames }?.let { return it }
+
+        val selfLabel = runCatching {
+            context.applicationInfo.loadLabel(pm)?.toString().orEmpty()
+        }.getOrDefault("")
+        if (normalizeAppMatchName(selfLabel) in targetNames) {
+            buildInstalledItemFromPackageManager(pm, context.packageName)?.let { return it }
+        }
+        return null
+    }
+
+    private fun buildInstalledItemFromPackageManager(
+        pm: android.content.pm.PackageManager,
+        packageName: String
+    ): InstalledAppItem? = runCatching {
+        val pkgInfo = pm.getPackageInfo(packageName, 0)
+        val appInfo = pkgInfo.applicationInfo ?: return@runCatching null
+        val label = appInfo.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { packageName }
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.longVersionCode
+        } else {
+            @Suppress("DEPRECATION")
+            pkgInfo.versionCode.toLong()
+        }
+        val sizeBytes = appInfo.publicSourceDir?.let { path ->
+            runCatching { File(path).length().coerceAtLeast(0L) }.getOrDefault(0L)
+        } ?: 0L
+        InstalledAppItem(
+            packageName = packageName,
+            appName = label,
+            versionName = pkgInfo.versionName.orEmpty(),
+            versionCode = versionCode,
+            apkSizeBytes = sizeBytes,
+            sizeFormatted = if (sizeBytes > 0L) InstalledAppsRepository.formatApkSize(sizeBytes) else "",
+            installedTimeMillis = pkgInfo.lastUpdateTime,
+            isGame = false
+        )
+    }.getOrNull()
+
+    private fun normalizeAppMatchName(raw: String): String =
+        raw.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    private suspend fun resolveRepoAppIconUrl(
+        context: Context,
+        slug: String,
+        linkedPkg: String
+    ): String {
+        return withTimeoutOrNull(2_500L) {
+            if (linkedPkg.isNotBlank()) {
+                val fdroidIcon = runCatching {
+                    FdroidRepositoryManager.findPreferredApp(context, linkedPkg)?.first?.iconUrl?.trim()
+                }.getOrNull()
+                if (!fdroidIcon.isNullOrBlank()) return@withTimeoutOrNull fdroidIcon
+            }
+            val candidatePaths = listOf(
+                "fastlane/metadata/android/en-US/images/icon.png",
+                "metadata/en-US/images/icon.png",
+                "app/src/main/ic_launcher-playstore.png",
+                "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png",
+                "app/src/main/res/mipmap-xxxhdpi/ic_launcher_round.png"
+            )
+            for (branch in listOf("main", "master")) {
+                for (path in candidatePaths) {
+                    val candidateUrl = "https://raw.githubusercontent.com/$slug/$branch/$path"
+                    val isValidImage = runCatching {
+                        val req = Request.Builder()
+                            .url(candidateUrl)
+                            .head()
+                            .header("User-Agent", USER_AGENT)
+                            .build()
+                        NetworkModule.baseOkHttpClient.newCall(req).execute().use { resp ->
+                            val ct = resp.header("Content-Type").orEmpty()
+                            resp.code == 200 && ct.startsWith("image/", ignoreCase = true)
+                        }
+                    }.getOrDefault(false)
+                    if (isValidImage) return@withTimeoutOrNull candidateUrl
+                }
+            }
+            ""
+        }.orEmpty()
     }
 
     /** Normalized Semantic Versioning comparator (handles leading `v`, pre-release suffixes, numeric segments). */
@@ -514,6 +628,7 @@ object GitHubReleasesRepository {
                     put("slug", item.repoSlug)
                     put("pkg", item.packageName)
                     put("dn", item.displayName)
+                    put("icon", item.iconUrl)
                     put("tag", item.latestTag)
                     put("vn", item.latestVersionName)
                     put("notes", item.releaseNotes)
@@ -562,6 +677,7 @@ object GitHubReleasesRepository {
                             repoSlug = slug,
                             packageName = obj.optString("pkg"),
                             displayName = obj.optString("dn"),
+                            iconUrl = obj.optString("icon"),
                             latestTag = obj.optString("tag"),
                             latestVersionName = obj.optString("vn"),
                             releaseNotes = obj.optString("notes"),

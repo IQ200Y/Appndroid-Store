@@ -117,7 +117,8 @@ data class GamesRawShelf(
     val events: List<GamesAppEventItem> = emptyList(),
     val bricks: List<GamesEditorialBrickItem> = emptyList(),
     val breakout: GamesBreakoutItem? = null,
-    val categoryTiles: List<GamesCategoryTileItem> = emptyList()
+    val categoryTiles: List<GamesCategoryTileItem> = emptyList(),
+    val seeAllUrl: String? = null
 )
 
 data class GamesApplePageData(
@@ -434,13 +435,15 @@ class AppleGamesTabSource {
                     if (lockups.size >= 3) {
                         val baseId = rawShelfId.ifBlank { "shelf_${index}_${slug(cleanTitle)}" }
                         val shelfId = uniqueShelfId(baseId, seenShelfIds)
+                        val seeAllUrl = extractShelfSeeAllUrl(shelfObj, headerObj)
                         shelves += GamesRawShelf(
                             id = shelfId,
                             title = cleanTitle,
                             subtitle = cleanSubtitle,
                             contentType = contentType,
                             kind = GamesShelfKind.LOCKUPS,
-                            lockups = lockups
+                            lockups = lockups,
+                            seeAllUrl = seeAllUrl
                         )
                     }
                 }
@@ -1265,6 +1268,56 @@ class AppleGamesTabSource {
                 }
             }
         }
+    }
+
+    private val roomLockupsCache = java.util.concurrent.ConcurrentHashMap<String, List<GamesAppleLockup>>()
+
+    /** Fetches full curated lockup items from an Apple Games `seeAllAction` room URL (cached in memory). */
+    fun fetchRoomLockups(seeAllUrl: String, langCode: String): List<GamesAppleLockup> {
+        val cleanUrl = seeAllUrl.trim().takeIf { it.startsWith("https://", ignoreCase = true) } ?: return emptyList()
+        roomLockupsCache[cleanUrl]?.let { return it }
+        val acceptLang = if (langCode == "en") "en-US,en;q=0.9" else "$langCode,en-US;q=0.7"
+        val html = runCatching {
+            val req = Request.Builder()
+                .url(cleanUrl)
+                .header("User-Agent", SAFARI_UA)
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", acceptLang)
+                .build()
+            NetworkModule.okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body.string().takeIf { it.isNotBlank() }
+            }
+        }.getOrNull() ?: return emptyList()
+        val jsonText = extractSerializedServerData(html) ?: return emptyList()
+        val root = runCatching { JsonParser.parseString(jsonText).asJsonObject }.getOrNull() ?: return emptyList()
+        val pageData = root.getAsJsonArray("data")
+            ?.firstOrNull()?.takeIf { it.isJsonObject }?.asJsonObject
+            ?.getAsJsonObject("data")
+            ?: root
+        val shelvesJson = pageData.getAsJsonArray("shelves") ?: return emptyList()
+        val collected = ArrayList<GamesAppleLockup>()
+        for (i in 0 until shelvesJson.size()) {
+            val sh = shelvesJson[i].takeIf { it.isJsonObject }?.asJsonObject ?: continue
+            val items = sh.arr("items") ?: continue
+            collected.addAll(parseLockups(items))
+        }
+        val deduped = collected.distinctBy { it.adamId.ifBlank { it.title.lowercase(Locale.US) } }
+        if (deduped.isNotEmpty()) {
+            roomLockupsCache[cleanUrl] = deduped
+        }
+        return deduped
+    }
+
+    private fun extractShelfSeeAllUrl(shelfObj: JsonObject, headerObj: JsonObject?): String? {
+        val candidates = listOf(
+            shelfObj.obj("seeAllAction")?.str("pageUrl"),
+            shelfObj.obj("seeAllAction")?.str("actionUrl"),
+            shelfObj.obj("seeAllAction")?.str("url"),
+            headerObj?.obj("titleAction")?.str("pageUrl"),
+            headerObj?.obj("seeAllAction")?.str("pageUrl"),
+            headerObj?.obj("action")?.str("pageUrl")
+        )
+        return candidates.firstOrNull { !it.isNullOrBlank() && it.startsWith("https://", ignoreCase = true) }
     }
 
     private fun extractSerializedServerData(html: String): String? {

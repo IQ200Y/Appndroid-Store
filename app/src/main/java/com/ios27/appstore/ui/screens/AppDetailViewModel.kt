@@ -17,6 +17,7 @@ import com.ios27.appstore.data.repository.PlayAppRepository
 import com.ios27.appstore.data.repository.TranslationRepository
 import com.ios27.appstore.data.settings.AppLanguageManager
 import com.ios27.appstore.data.settings.DownloadSourceId
+import com.ios27.appstore.data.settings.ExternalStoreTarget
 import com.ios27.appstore.data.settings.MirrorPingService
 import com.ios27.appstore.data.settings.MirrorPingStatus
 import com.ios27.appstore.data.settings.MirrorProbeResult
@@ -105,6 +106,15 @@ class AppDetailViewModel(
             initialValue = SettingsRepository.settings.value.showGoToPlayButton
         )
 
+    val externalStoreTarget: StateFlow<ExternalStoreTarget> = SettingsRepository.settings
+        .map { it.externalStoreTarget }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = SettingsRepository.settings.value.externalStoreTarget
+        )
+
     val showAppMirrorSelector: StateFlow<Boolean> = SettingsRepository.settings
         .map { it.showAppMirrorSelector }
         .distinctUntilChanged()
@@ -121,6 +131,15 @@ class AppDetailViewModel(
             scope = viewModelScope,
             started = SharingStarted.Eagerly,
             initialValue = SettingsRepository.settings.value.showVersionsButton
+        )
+
+    val showAppPageBanners: StateFlow<Boolean> = SettingsRepository.settings
+        .map { it.showAppPageBanners }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = SettingsRepository.settings.value.showAppPageBanners
         )
 
     private val _selectedMirrorOverride = MutableStateFlow<DownloadSourceId?>(null)
@@ -471,15 +490,31 @@ class AppDetailViewModel(
     /** Overrides the download mirror for this app detail session (`null` = Auto). */
     fun selectMirror(source: DownloadSourceId?) {
         _selectedMirrorOverride.value = source
+        if (source != null) {
+            MirrorPingService.invalidateCachedUnavailable(packageName, source)
+            if (_mirrorProbes.value[source]?.reachable == false) {
+                _mirrorProbes.update { it - source }
+            }
+        }
     }
 
     /**
      * Probes all real download mirrors concurrently on [Dispatchers.IO] when the user
      * opens the Mirror Picker popup or taps refresh inside it.
      */
-    fun probeMirrors() {
+    fun probeMirrors(forceRefresh: Boolean = false) {
         val pkg = packageName.trim()
         if (pkg.isEmpty()) return
+        if (!forceRefresh) {
+            val cached = MirrorPingService.getCachedProbeResults(pkg)
+            if (cached != null) {
+                mirrorProbeGeneration.incrementAndGet()
+                mirrorProbeJob?.cancel()
+                _mirrorProbes.value = cached
+                _isProbingMirrors.value = false
+                return
+            }
+        }
         val probeGen = mirrorProbeGeneration.incrementAndGet()
         mirrorProbeJob?.cancel()
         _isProbingMirrors.value = true
@@ -494,7 +529,7 @@ class AppDetailViewModel(
         }
         mirrorProbeJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val results = MirrorPingService.probeMirrorsForApp(appCtx, pkg)
+                val results = MirrorPingService.probeMirrorsForApp(appCtx, pkg, forceRefresh = forceRefresh)
                 if (mirrorProbeGeneration.get() == probeGen) {
                     _mirrorProbes.value = results
                 }
@@ -580,6 +615,27 @@ class AppDetailViewModel(
                     hasSeededState = hasSeededState,
                     fromArchive = isOpenedFromArchive
                 ) { nextState ->
+                    if (nextState.isArchivedSource && !nextState.isEnriching && nextState.appInfo.isInstalled) {
+                        com.ios27.appstore.installer.root.InstallSourceTracker.markPackageArchiveClassification(
+                            context = appCtx,
+                            packageName = packageName,
+                            isArchivedDelisted = nextState.isArchivedDelisted
+                        )
+                    }
+                    if (!nextState.isInitialLoading &&
+                        !nextState.isNotFound &&
+                        !nextState.isArchivedDelisted &&
+                        (nextState.appInfo.versionCode > 0L || nextState.appInfo.versionName.isNotBlank())
+                    ) {
+                        val isInstalledNow = nextState.appInfo.isInstalled ||
+                            InstalledPackageMonitor.currentInstalledVersions()?.containsKey(packageName) == true
+                        if (isInstalledNow) {
+                            com.ios27.appstore.data.repository.UpdatesRepository.observeRemoteAppVersion(
+                                context = appCtx,
+                                remoteApp = nextState.appInfo
+                            )
+                        }
+                    }
                     val latestStars = readUserRating()
                     val failed = _failedScreenshotUrls.value
                     val filteredShots = if (failed.isEmpty()) {
@@ -629,19 +685,44 @@ class AppDetailViewModel(
     }
 
     private fun observeInstalledPackageChanges() {
-        val playRepo = repository as? PlayAppRepository ?: return
+        val playRepo = repository as? PlayAppRepository
         viewModelScope.launch(Dispatchers.Default) {
-            InstalledPackageMonitor.launchablePackages
+            combine(
+                InstalledPackageMonitor.installedVersions,
+                InstalledPackageMonitor.launchablePackages
+            ) { versions, launchable -> versions to launchable }
                 .drop(1)
-                .collect {
+                .collect { (versions, launchable) ->
                     _uiState.update { current ->
                         if (current.appInfo.packageName.isBlank()) {
                             current
                         } else {
+                            fun resolveApp(item: com.ios27.appstore.data.model.AppInfo): com.ios27.appstore.data.model.AppInfo {
+                                val resolved = playRepo?.resolveInstallState(item) ?: item
+                                val pkg = resolved.packageName
+                                val installedNow = pkg in versions || pkg in launchable
+                                return if (installedNow && !resolved.isInstalled) {
+                                    resolved.copy(
+                                        isInstalled = true,
+                                        installState = if (resolved.installState == com.ios27.appstore.data.model.InstallState.UPDATE) {
+                                            com.ios27.appstore.data.model.InstallState.UPDATE
+                                        } else {
+                                            com.ios27.appstore.data.model.InstallState.OPEN
+                                        }
+                                    )
+                                } else if (!installedNow && resolved.isInstalled && InstalledPackageMonitor.isLoaded) {
+                                    resolved.copy(
+                                        isInstalled = false,
+                                        installState = com.ios27.appstore.data.model.InstallState.GET
+                                    )
+                                } else {
+                                    resolved
+                                }
+                            }
                             current.copy(
-                                appInfo = playRepo.resolveInstallState(current.appInfo),
-                                moreByDeveloper = current.moreByDeveloper.map(playRepo::resolveInstallState),
-                                youMightAlsoLike = current.youMightAlsoLike.map(playRepo::resolveInstallState)
+                                appInfo = resolveApp(current.appInfo),
+                                moreByDeveloper = current.moreByDeveloper.map(::resolveApp),
+                                youMightAlsoLike = current.youMightAlsoLike.map(::resolveApp)
                             )
                         }
                     }

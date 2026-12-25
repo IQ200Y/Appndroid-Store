@@ -39,6 +39,8 @@ object InstallSourceTracker {
     private const val KEY_MANAGED_PACKAGES = "managed_packages"
     private const val KEY_VERSION_HISTORY_PACKAGES = "version_history_packages"
     private const val KEY_SIGNATURE_CONFLICT_PACKAGES = "signature_conflict_packages"
+    private const val KEY_ARCHIVED_DELISTED_PACKAGES = "archived_delisted_packages"
+    private const val KEY_REGIONAL_PACKAGES = "regional_packages"
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val ioLock = Any()
@@ -46,9 +48,17 @@ object InstallSourceTracker {
     private val managedPackagesCache = ConcurrentHashMap.newKeySet<String>()
     private val versionHistoryPackagesCache = ConcurrentHashMap.newKeySet<String>()
     private val signatureConflictPackagesCache = ConcurrentHashMap.newKeySet<String>()
+    private val archivedDelistedPackagesCache = ConcurrentHashMap.newKeySet<String>()
+    private val regionalPackagesCache = ConcurrentHashMap.newKeySet<String>()
 
     private val _versionHistoryPackages = MutableStateFlow<Set<String>>(emptySet())
     val versionHistoryPackages: StateFlow<Set<String>> = _versionHistoryPackages.asStateFlow()
+
+    private val _archivedDelistedPackages = MutableStateFlow<Set<String>>(emptySet())
+    val archivedDelistedPackages: StateFlow<Set<String>> = _archivedDelistedPackages.asStateFlow()
+
+    private val _regionalPackages = MutableStateFlow<Set<String>>(emptySet())
+    val regionalPackages: StateFlow<Set<String>> = _regionalPackages.asStateFlow()
 
     @Volatile
     private var cacheHydrated = false
@@ -61,6 +71,9 @@ object InstallSourceTracker {
 
     @Volatile
     private var conflictHydrated = false
+
+    @Volatile
+    private var archiveRegionalHydrated = false
 
     fun recordInstall(
         context: Context,
@@ -167,6 +180,24 @@ object InstallSourceTracker {
         } else {
             synchronized(ioLock) { ensureVersionHistoryHydratedLocked(appContext) }
         }
+    }
+
+    /**
+     * Returns the persisted set of packages installed via Version History, hydrating
+     * synchronously when called off the main thread.
+     */
+    fun getVersionHistoryPackages(context: Context): Set<String> {
+        val appContext = context.applicationContext
+        if (!versionHistoryHydrated) {
+            if (isMainThread()) {
+                ioScope.launch {
+                    synchronized(ioLock) { ensureVersionHistoryHydratedLocked(appContext) }
+                }
+            } else {
+                synchronized(ioLock) { ensureVersionHistoryHydratedLocked(appContext) }
+            }
+        }
+        return versionHistoryPackagesCache.toSet()
     }
 
     /** Marks or clears [packageName] as installed via Version History. */
@@ -280,6 +311,208 @@ object InstallSourceTracker {
             }
         }
         return signatureConflictPackagesCache.toSet()
+    }
+
+    /** Hydrates the persisted archived/delisted and regional package sets off the main thread. */
+    fun hydrateArchivedAndRegional(context: Context) {
+        val appContext = context.applicationContext
+        if (archiveRegionalHydrated) return
+        if (isMainThread()) {
+            ioScope.launch {
+                synchronized(ioLock) { ensureArchiveRegionalHydratedLocked(appContext) }
+            }
+        } else {
+            synchronized(ioLock) { ensureArchiveRegionalHydratedLocked(appContext) }
+        }
+    }
+
+    /**
+     * Persists whether [packageName] is an Archived/Delisted app (excluded from Updates & Versions)
+     * or a Regional app (tracked for continuous third-party mirror updates).
+     * Marking a package as archived/delisted or regional also migrates it out of `version_history_packages`.
+     */
+    fun markPackageArchiveClassification(
+        context: Context,
+        packageName: String,
+        isArchivedDelisted: Boolean
+    ) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        val appContext = context.applicationContext
+        val persist = {
+            synchronized(ioLock) {
+                ensureArchiveRegionalHydratedLocked(appContext)
+                ensureVersionHistoryHydratedLocked(appContext)
+                val vhChanged = versionHistoryPackagesCache.remove(pkg)
+                if (isArchivedDelisted) {
+                    archivedDelistedPackagesCache.add(pkg)
+                    regionalPackagesCache.remove(pkg)
+                } else {
+                    regionalPackagesCache.add(pkg)
+                    archivedDelistedPackagesCache.remove(pkg)
+                }
+                val archivedSnap = archivedDelistedPackagesCache.toSet()
+                val regionalSnap = regionalPackagesCache.toSet()
+                _archivedDelistedPackages.value = archivedSnap
+                _regionalPackages.value = regionalSnap
+                if (vhChanged) {
+                    _versionHistoryPackages.value = versionHistoryPackagesCache.toSet()
+                }
+                runCatching {
+                    appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                        .edit()
+                        .putStringSet(KEY_ARCHIVED_DELISTED_PACKAGES, archivedSnap)
+                        .putStringSet(KEY_REGIONAL_PACKAGES, regionalSnap)
+                        .apply {
+                            if (vhChanged) {
+                                putStringSet(KEY_VERSION_HISTORY_PACKAGES, versionHistoryPackagesCache.toSet())
+                            }
+                        }
+                        .apply()
+                }
+            }
+        }
+        if (isMainThread()) {
+            if (isArchivedDelisted) {
+                archivedDelistedPackagesCache.add(pkg)
+                regionalPackagesCache.remove(pkg)
+            } else {
+                regionalPackagesCache.add(pkg)
+                archivedDelistedPackagesCache.remove(pkg)
+            }
+            if (versionHistoryPackagesCache.remove(pkg)) {
+                _versionHistoryPackages.value = versionHistoryPackagesCache.toSet()
+            }
+            _archivedDelistedPackages.value = archivedDelistedPackagesCache.toSet()
+            _regionalPackages.value = regionalPackagesCache.toSet()
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    /**
+     * Atomically migrates a legacy package out of `version_history_packages` and records it in
+     * either `archived_delisted_packages` (if [isArchivedDelisted]) or `regional_packages`.
+     */
+    fun reclassifyLegacyVersionHistoryPackage(
+        context: Context,
+        packageName: String,
+        isArchivedDelisted: Boolean
+    ) {
+        markPackageArchiveClassification(
+            context = context,
+            packageName = packageName,
+            isArchivedDelisted = isArchivedDelisted
+        )
+    }
+
+    /** Clears archived/regional classification for [packageName] (e.g. on uninstall). */
+    fun clearArchiveClassification(context: Context, packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        val appContext = context.applicationContext
+        val persist = {
+            synchronized(ioLock) {
+                ensureArchiveRegionalHydratedLocked(appContext)
+                val changedA = archivedDelistedPackagesCache.remove(pkg)
+                val changedR = regionalPackagesCache.remove(pkg)
+                if (changedA || changedR) {
+                    val archivedSnap = archivedDelistedPackagesCache.toSet()
+                    val regionalSnap = regionalPackagesCache.toSet()
+                    _archivedDelistedPackages.value = archivedSnap
+                    _regionalPackages.value = regionalSnap
+                    runCatching {
+                        appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putStringSet(KEY_ARCHIVED_DELISTED_PACKAGES, archivedSnap)
+                            .putStringSet(KEY_REGIONAL_PACKAGES, regionalSnap)
+                            .apply()
+                    }
+                }
+            }
+        }
+        if (isMainThread()) {
+            archivedDelistedPackagesCache.remove(pkg)
+            regionalPackagesCache.remove(pkg)
+            _archivedDelistedPackages.value = archivedDelistedPackagesCache.toSet()
+            _regionalPackages.value = regionalPackagesCache.toSet()
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    /** Prunes uninstalled packages from archived/delisted and regional sets. */
+    fun pruneUninstalledArchiveClassifications(context: Context, installedPackages: Set<String>) {
+        val appContext = context.applicationContext
+        val persist = {
+            synchronized(ioLock) {
+                ensureArchiveRegionalHydratedLocked(appContext)
+                val removedA = archivedDelistedPackagesCache.removeIf { it !in installedPackages }
+                val removedR = regionalPackagesCache.removeIf { it !in installedPackages }
+                if (removedA || removedR) {
+                    val archivedSnap = archivedDelistedPackagesCache.toSet()
+                    val regionalSnap = regionalPackagesCache.toSet()
+                    _archivedDelistedPackages.value = archivedSnap
+                    _regionalPackages.value = regionalSnap
+                    runCatching {
+                        appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+                            .edit()
+                            .putStringSet(KEY_ARCHIVED_DELISTED_PACKAGES, archivedSnap)
+                            .putStringSet(KEY_REGIONAL_PACKAGES, regionalSnap)
+                            .apply()
+                    }
+                }
+            }
+        }
+        if (isMainThread()) {
+            ioScope.launch { persist() }
+        } else {
+            persist()
+        }
+    }
+
+    fun getArchivedDelistedPackages(context: Context): Set<String> {
+        val appContext = context.applicationContext
+        if (!archiveRegionalHydrated) {
+            if (isMainThread()) {
+                ioScope.launch {
+                    synchronized(ioLock) { ensureArchiveRegionalHydratedLocked(appContext) }
+                }
+            } else {
+                synchronized(ioLock) { ensureArchiveRegionalHydratedLocked(appContext) }
+            }
+        }
+        return archivedDelistedPackagesCache.toSet()
+    }
+
+    fun getRegionalPackages(context: Context): Set<String> {
+        val appContext = context.applicationContext
+        if (!archiveRegionalHydrated) {
+            if (isMainThread()) {
+                ioScope.launch {
+                    synchronized(ioLock) { ensureArchiveRegionalHydratedLocked(appContext) }
+                }
+            } else {
+                synchronized(ioLock) { ensureArchiveRegionalHydratedLocked(appContext) }
+            }
+        }
+        return regionalPackagesCache.toSet()
+    }
+
+    private fun ensureArchiveRegionalHydratedLocked(appContext: Context) {
+        if (archiveRegionalHydrated) return
+        val prefs = runCatching {
+            appContext.getSharedPreferences(MANAGED_PREFS_NAME, Context.MODE_PRIVATE)
+        }.getOrNull()
+        val storedArchived = prefs?.getStringSet(KEY_ARCHIVED_DELISTED_PACKAGES, emptySet())?.toSet().orEmpty()
+        val storedRegional = prefs?.getStringSet(KEY_REGIONAL_PACKAGES, emptySet())?.toSet().orEmpty()
+        archivedDelistedPackagesCache.addAll(storedArchived)
+        regionalPackagesCache.addAll(storedRegional - storedArchived)
+        _archivedDelistedPackages.value = archivedDelistedPackagesCache.toSet()
+        _regionalPackages.value = regionalPackagesCache.toSet()
+        archiveRegionalHydrated = true
     }
 
     private fun ensureConflictHydratedLocked(appContext: Context) {
@@ -485,11 +718,16 @@ object InstallSourceTracker {
             managedPackagesCache.clear()
             versionHistoryPackagesCache.clear()
             signatureConflictPackagesCache.clear()
+            archivedDelistedPackagesCache.clear()
+            regionalPackagesCache.clear()
             _versionHistoryPackages.value = emptySet()
+            _archivedDelistedPackages.value = emptySet()
+            _regionalPackages.value = emptySet()
             cacheHydrated = false
             managedHydrated = false
             versionHistoryHydrated = false
             conflictHydrated = false
+            archiveRegionalHydrated = false
         }
     }
 }

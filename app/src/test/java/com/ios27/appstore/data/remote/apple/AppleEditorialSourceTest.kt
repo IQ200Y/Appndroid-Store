@@ -554,10 +554,10 @@ class AppleEditorialSourceTest {
         assertEquals(listOf("com.adobe.reader", "com.adobe.lrmobile"), firstPass.events.map { it.playApp.packageName })
         assertEquals("HAPPENING NOW", firstPass.events[1].apple.statusEyebrow)
 
-        // Second pass on new instance uses 7-day PlayAppSummary disk cache: 0ms zero network calls!
+        // Second pass on new instance within 6h miss TTL uses disk cache: 0ms zero network calls!
         val secondPassSearches = Collections.synchronizedList(ArrayList<String>())
         val lookedUpPkgs = Collections.synchronizedList(ArrayList<String>())
-        val resolver2 = CrossMatchResolver(dir) { clock + 3L * 24L * 60L * 60L * 1000L } // +3 days (< 7d TTL)
+        val resolver2 = CrossMatchResolver(dir) { clock + 3L * 60L * 60L * 1000L } // +3 hours (< 6h miss TTL & < 7d hit TTL)
         val secondPass = resolver2.resolveAll(
             feed = feed,
             existingPool = listOf(spotifyPlay),

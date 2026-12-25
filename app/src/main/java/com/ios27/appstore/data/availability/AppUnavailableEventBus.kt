@@ -38,6 +38,20 @@ object AppUnavailableEventBus {
         val msg = rawMessage?.trim()?.lowercase(Locale.ROOT).orEmpty()
         if (msg.isEmpty()) return false
 
+        // Never intercept single manually-selected third-party mirror failures
+        // (e.g., "Not available on Aptoide") with the global "Not Available Yet" sheet.
+        // Only Google Play or Mirror: Auto multi-mirror failures should trigger it.
+        val singleMirrorFailurePrefixes = listOf(
+            "not available on aptoide",
+            "not available on uptodown",
+            "not available on apkcombo",
+            "not available on apkpure",
+            "not available on f-droid",
+            "not available on izzyondroid",
+            "not available on apkmirror"
+        )
+        if (singleMirrorFailurePrefixes.any { msg.startsWith(it) }) return false
+
         val hardExcludedTokens = listOf(
             "cancel",
             "paused",

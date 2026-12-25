@@ -438,8 +438,7 @@ private fun WatchedAppRow(
 
         Box(
             modifier = Modifier
-                .width(40.dp)
-                .height(28.dp)
+                .size(30.dp)
                 .graphicsLayer {
                     scaleX = removeScale
                     scaleY = removeScale

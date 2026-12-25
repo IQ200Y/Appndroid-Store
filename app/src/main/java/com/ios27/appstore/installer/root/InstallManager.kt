@@ -337,7 +337,9 @@ object InstallManager {
         val sourceLabel: String,
         val versionName: String,
         val versionCode: Long,
-        val fromVersionHistory: Boolean = false
+        val fromVersionHistory: Boolean = false,
+        val isArchivedDelisted: Boolean = false,
+        val isRegionalApp: Boolean = false
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -896,14 +898,38 @@ object InstallManager {
                         return@launchPackageOperation
                     }
                     if (!submission.accepted) {
-                        publishIfCurrent(token, packageName, InstallPhase.FAILED, 0f, submission.message)
+                        val failMsg = submission.message.ifBlank { "Uninstall failed" }
+                        publishIfCurrent(token, packageName, InstallPhase.FAILED, 0f, failMsg)
+                        notifyUser(failMsg)
                         return@launchPackageOperation
                     }
                     if (submission.usedFallback) {
                         val ctx = applicationContext()
+                        if (queryInstalledPackageInfo(ctx, packageName) != null) {
+                            val failMsg = "Uninstall failed: package is still installed"
+                            publishIfCurrent(token, packageName, InstallPhase.FAILED, 0f, failMsg)
+                            notifyUser(failMsg)
+                            emitInstallCompletion(
+                                packageName,
+                                appMetadataFor(packageName),
+                                success = false,
+                                isUninstall = true,
+                                message = failMsg
+                            )
+                            return@launchPackageOperation
+                        }
                         runCatching { InstallSourceTracker.clearVersionHistoryPackage(ctx, packageName) }
+                        runCatching { InstallSourceTracker.clearArchiveClassification(ctx, packageName) }
                         InstalledPackageMonitor.refreshPackageSync(ctx, packageName)
-                        publishIfCurrent(token, packageName, InstallPhase.SUCCESS, 1f, submission.message)
+                        runCatching { InstalledAppsRepository.refreshInstalledApps(ctx) }
+                        clearTransferStateOnUninstall(packageName)
+                        emitInstallCompletion(
+                            packageName,
+                            appMetadataFor(packageName),
+                            success = true,
+                            isUninstall = true,
+                            message = submission.message
+                        )
                         return@launchPackageOperation
                     }
                     publishIfCurrent(token, packageName, InstallPhase.INSTALLING, 1f, "Waiting for uninstall result…")
@@ -915,7 +941,9 @@ object InstallManager {
                 if (isCancelledFor(token)) {
                     publishIfCurrent(token, packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
                 } else {
-                    publishIfCurrent(token, packageName, InstallPhase.FAILED, 0f, readableError(e))
+                    val errMsg = readableError(e)
+                    publishIfCurrent(token, packageName, InstallPhase.FAILED, 0f, errMsg)
+                    notifyUser(errMsg)
                 }
             }
         }
@@ -1029,7 +1057,11 @@ object InstallManager {
         val current = _progressByPackage.value[packageName]
         val matchesCurrent = current?.phase == InstallPhase.INSTALLING
         val alreadyCancelled = current?.phase == InstallPhase.CANCELLED
-        if (!alreadyCancelled && (matchesCurrent || current != null || _progressByPackage.value.isEmpty())) {
+        if (success && isUninstall) {
+            // Never leave a stale InstallPhase.SUCCESS (green checkmark) in _progressByPackage
+            // after an uninstall succeeds.
+            clearTransferStateOnUninstall(packageName)
+        } else if (!alreadyCancelled && (matchesCurrent || current != null || _progressByPackage.value.isEmpty())) {
             if (current?.phase != InstallPhase.DOWNLOADING) {
                 publish(
                     packageName,
@@ -1049,6 +1081,14 @@ object InstallManager {
                 runCatching { InstallSourceTracker.recordStoreManagedPackage(ctx, packageName) }
                 if (pending != null) {
                     runCatching { recordInstallProvenance(ctx, packageName, pending, null) }
+                    val liveCode = queryInstalledPackageInfo(ctx, packageName)?.let(::versionCodeOf) ?: 0L
+                    if (pending.sourceLabel.equals("Google Play", ignoreCase = true) &&
+                        pending.versionCode > 0L &&
+                        liveCode > 0L &&
+                        liveCode < pending.versionCode
+                    ) {
+                        com.ios27.appstore.data.repository.UpdatesRepository.recordNonAdvancingPlayInstall(packageName, pending.versionCode)
+                    }
                 }
                 runCatching { InstalledPackageMonitor.refreshPackageSync(ctx, packageName) }
                 runCatching { InstalledAppsRepository.refreshInstalledApps(ctx) }
@@ -1057,12 +1097,19 @@ object InstallManager {
             runCatching {
                 contextOrNull()?.let { ctx ->
                     InstallSourceTracker.clearVersionHistoryPackage(ctx, packageName)
+                    InstallSourceTracker.clearArchiveClassification(ctx, packageName)
                     InstalledPackageMonitor.refreshPackage(ctx, packageName)
+                    InstalledAppsRepository.refreshInstalledApps(ctx)
                 }
             }
         } else if (!isUninstall) {
             pendingInstallProvenance.remove(packageName)
             maybeEmitSignatureConflictAlert(packageName, appMetadataFor(packageName), message)
+            if (!alreadyCancelled && !isSignatureConflictMessage(message) && packageName !in silentAutoUpdatePackages) {
+                notifyUser(message.ifBlank { "Installation failed" })
+            }
+        } else if (!alreadyCancelled) {
+            notifyUser(message.ifBlank { "Uninstall failed" })
         }
         emitInstallCompletion(packageName, appMetadataFor(packageName), success, isUninstall, message)
         if (matchesCurrent) {
@@ -1116,6 +1163,29 @@ object InstallManager {
                 (prog.phase == InstallPhase.SUCCESS ||
                     prog.phase == InstallPhase.CANCELLED ||
                     prog.phase == InstallPhase.FAILED)
+            ) {
+                current - pkg
+            } else {
+                current
+            }
+        }
+    }
+
+    /**
+     * Clears any stale completed/uninstalling transfer entry for [packageName] when the package
+     * is uninstalled, so action buttons revert immediately from `✓` / `OPEN` to `GET` / cloud.
+     * Leaves active re-downloads (`DOWNLOADING` / `CONNECTING` / `QUEUED` / `PAUSED`) untouched.
+     */
+    fun clearTransferStateOnUninstall(packageName: String) {
+        val pkg = packageName.trim()
+        if (pkg.isEmpty()) return
+        _progressByPackage.update { current ->
+            val prog = current[pkg]
+            if (prog != null &&
+                prog.phase != InstallPhase.DOWNLOADING &&
+                prog.phase != InstallPhase.CONNECTING &&
+                prog.phase != InstallPhase.QUEUED &&
+                prog.phase != InstallPhase.PAUSED
             ) {
                 current - pkg
             } else {
@@ -1265,7 +1335,9 @@ object InstallManager {
             if (isCancelledFor(token)) {
                 publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
             } else {
-                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, readableError(e))
+                val errMsg = readableError(e)
+                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, errMsg)
+                notifyUser(errMsg)
             }
         } finally {
             cleanupFinishedTransfer(app.packageName, resolveCacheDir(), staged, token = token)
@@ -1295,7 +1367,9 @@ object InstallManager {
             if (isCancelledFor(token)) {
                 publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
             } else {
-                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, readableError(e))
+                val errMsg = readableError(e)
+                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, errMsg)
+                notifyUser(errMsg)
             }
         } finally {
             cleanupFinishedTransfer(app.packageName, resolveCacheDir(), staged, token = token)
@@ -1346,7 +1420,9 @@ object InstallManager {
                 }
                 staged.addAll(result.localFiles)
                 if (result.localFiles.isEmpty()) {
-                    publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, "No install files returned")
+                    val errMsg = "No install files returned"
+                    publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, errMsg)
+                    notifyUser(errMsg)
                     return@withDownloadSlot null
                 }
                 publishIfCurrent(
@@ -1376,8 +1452,12 @@ object InstallManager {
             if (isCancelledFor(token)) {
                 publishIfCurrent(token, app.packageName, InstallPhase.CANCELLED, 0f, "Cancelled")
             } else {
-                maybeTriggerGeoBlockAlert(app, e)
-                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, playErrorMessage(e))
+                val triggeredGeoAlert = maybeTriggerGeoBlockAlert(app, e)
+                val errMsg = playErrorMessage(e)
+                publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, errMsg)
+                if (!triggeredGeoAlert) {
+                    notifyUser(errMsg)
+                }
             }
         } finally {
             cleanupFinishedTransfer(app.packageName, resolveCacheDir(), staged, token = token)
@@ -1967,7 +2047,9 @@ object InstallManager {
         }
 
         val base = apks.firstOrNull() ?: run {
-            publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, "No APK extracted")
+            val errMsg = "No APK extracted"
+            publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, errMsg)
+            notifyUser(errMsg)
             return null
         }
         if (testIntegrityCheckerOverride == null) {
@@ -2043,10 +2125,19 @@ object InstallManager {
             downloadUrl = target.url,
             splitUrls = target.extraUrls
         )
+        val isDowngradeAllowed = app.packageName in pendingDowngradePackages
+        val isFromVersionHistory = synchronized(stateLock) {
+            activeTransfers[app.packageName]?.fromVersionHistory == true
+        } || app.source == "fdroid_repo:version_history"
+        val installedVersionCode = if (isDowngradeAllowed || isFromVersionHistory) {
+            0L
+        } else {
+            queryInstalledPackageInfo(appCtx, effectivePkg)?.let(::versionCodeOf) ?: 0L
+        }
         val verdict = ApkIntegrityGate(appCtx).inspect(
             candidate = candidate,
             file = base,
-            minExpectedVersionCode = app.versionCode
+            minExpectedVersionCode = installedVersionCode
         )
         if (!verdict.resolved.verifiedClean) {
             val reason = verdict.resolved.rejectionReason?.name ?: "REJECTED"
@@ -2082,11 +2173,16 @@ object InstallManager {
                     return
                 }
                 val fromHistory = pendingVersionHistoryPackages.remove(app.packageName) ?: false
+                val isArchivedSource = com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(app.source)
+                val isDelistedArchive = isArchivedSource && app.metadataSource.equals("archive-delisted", ignoreCase = true)
+                val isRegionalArchive = isArchivedSource && !isDelistedArchive
                 val pending = PendingProvenance(
                     sourceLabel = normalizedSource,
                     versionName = app.versionName,
                     versionCode = app.versionCode,
-                    fromVersionHistory = fromHistory
+                    fromVersionHistory = if (isDelistedArchive) false else fromHistory,
+                    isArchivedDelisted = isDelistedArchive,
+                    isRegionalApp = isRegionalArchive
                 )
                 pendingInstallProvenance[app.packageName] = pending
                 publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 0f, "Installing…")
@@ -2348,12 +2444,14 @@ object InstallManager {
         return true
     }
 
-    private fun maybeTriggerGeoBlockAlert(app: AppInfo, error: Throwable) {
+    private fun maybeTriggerGeoBlockAlert(app: AppInfo, error: Throwable): Boolean {
         if (error is PlayException.AppNotSupported ||
             (error is PlayException.AppNotPurchased && isPlaySignedIn())
         ) {
             emitGeoBlockAlert(app)
+            return true
         }
+        return false
     }
 
     private fun maybeTriggerGeoBlockAlertFromReason(app: AppInfo, reason: String) {
@@ -2440,6 +2538,17 @@ object InstallManager {
         }
     }
 
+    internal fun shouldRequestUpdateOwnership(
+        fromHistory: Boolean,
+        appSource: String,
+        normalizedSource: String
+    ): Boolean = fromHistory ||
+        appSource.startsWith(com.ios27.appstore.data.repos.FdroidRepositoryManager.SOURCE_PREFIX, ignoreCase = true) ||
+        appSource.startsWith(com.ios27.appstore.data.repos.GitHubReleasesRepository.SOURCE_PREFIX, ignoreCase = true) ||
+        normalizedSource.equals("F-Droid", ignoreCase = true) ||
+        normalizedSource.equals("IzzyOnDroid", ignoreCase = true) ||
+        normalizedSource.equals("GitHub Releases", ignoreCase = true)
+
     private suspend fun performInstall(
         app: AppInfo,
         apks: List<File>,
@@ -2464,23 +2573,40 @@ object InstallManager {
                 }
             }
             val fromHistory = pendingVersionHistoryPackages.remove(app.packageName) ?: false
+            val cachedArchiveApp = com.ios27.appstore.data.remote.archive.ArchiveMetadataCache.getArchivedApp(app.packageName)
+            val isArchivedSource = com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(app.source)
+            val effectiveMetadataSource = app.metadataSource.ifBlank { cachedArchiveApp?.metadataSource.orEmpty() }
+            val isDelistedArchive = isArchivedSource && effectiveMetadataSource.equals("archive-delisted", ignoreCase = true)
+            val isRegionalArchive = isArchivedSource && !isDelistedArchive
             val pending = PendingProvenance(
                 sourceLabel = normalizedSource,
                 versionName = app.versionName,
                 versionCode = app.versionCode,
-                fromVersionHistory = fromHistory
+                fromVersionHistory = if (isDelistedArchive) false else fromHistory,
+                isArchivedDelisted = isDelistedArchive,
+                isRegionalApp = isRegionalArchive
             )
             pendingInstallProvenance[app.packageName] = pending
             publishIfCurrent(token, app.packageName, InstallPhase.INSTALLING, 0f, "Installing…")
             val allowDowngrade = pendingDowngradePackages.remove(app.packageName)
             val bypassLowTargetSdk = android.os.Build.VERSION.SDK_INT >= 34 &&
                 com.ios27.appstore.data.remote.archive.ArchiveAppsClient.isArchiveSource(app.source)
+            val isUpdateInstall = queryInstalledPackageInfo(applicationContext(), app.packageName) != null
+            val requestUpdateOwnership = shouldRequestUpdateOwnership(
+                fromHistory = fromHistory,
+                appSource = app.source,
+                normalizedSource = normalizedSource
+            )
+            val isSilentBgAutoUpdate = app.packageName in silentAutoUpdatePackages
             val submission = InstallerEngine.install(
                 context = applicationContext(),
                 packageName = app.packageName,
                 apkFiles = apks,
                 allowDowngrade = allowDowngrade,
                 bypassLowTargetSdk = bypassLowTargetSdk,
+                isUpdate = isUpdateInstall,
+                requestUpdateOwnership = requestUpdateOwnership,
+                isSilentBackgroundAutoUpdate = isSilentBgAutoUpdate,
                 onProgress = { fraction ->
                     // Never overwrite a terminal result or a newer operation.
                     if (isCurrentFor(app.packageName, token) &&
@@ -2499,7 +2625,10 @@ object InstallManager {
             if (!submission.accepted) {
                 pendingInstallProvenance.remove(app.packageName)
                 val failMsg = submission.message.ifBlank { "Installation failed" }
-                val displayFailMsg = if (isSignatureConflictMessage(failMsg)) {
+                val isSigConflict = isSignatureConflictMessage(failMsg)
+                val isVersionDowngrade = failMsg.contains("INSTALL_FAILED_VERSION_DOWNGRADE", ignoreCase = true) ||
+                    failMsg.contains("VERSION_DOWNGRADE", ignoreCase = true)
+                val displayFailMsg = if (isSigConflict) {
                     localizedString(R.string.signature_conflict_short, "Signature mismatch")
                 } else {
                     failMsg
@@ -2512,15 +2641,35 @@ object InstallManager {
                     displayFailMsg
                 )
                 maybeEmitSignatureConflictAlert(app.packageName, app, failMsg)
-                if (failMsg.contains("INSTALL_FAILED_VERSION_DOWNGRADE", ignoreCase = true) ||
-                    failMsg.contains("VERSION_DOWNGRADE", ignoreCase = true)
-                ) {
+                if (isVersionDowngrade) {
                     _downgradeFallbackAlert.value = app
+                }
+                if (!isSigConflict && !isVersionDowngrade) {
+                    notifyUser(displayFailMsg)
                 }
                 emitInstallCompletion(app.packageName, app, false, false, displayFailMsg)
                 return
             }
             if (submission.usedFallback) {
+                val ctx = applicationContext()
+                val installedPkgInfo = queryInstalledPackageInfo(ctx, app.packageName)
+                if (installedPkgInfo == null) {
+                    pendingInstallProvenance.remove(app.packageName)
+                    val failMsg = "Installation did not complete on device"
+                    publishIfCurrent(token, app.packageName, InstallPhase.FAILED, 0f, failMsg)
+                    notifyUser(failMsg)
+                    emitInstallCompletion(app.packageName, app, false, false, failMsg)
+                    return
+                }
+                val liveCode = versionCodeOf(installedPkgInfo)
+                val consumed = pendingInstallProvenance.remove(app.packageName) ?: pending
+                if (consumed.sourceLabel.equals("Google Play", ignoreCase = true) &&
+                    consumed.versionCode > 0L &&
+                    liveCode > 0L &&
+                    liveCode < consumed.versionCode
+                ) {
+                    com.ios27.appstore.data.repository.UpdatesRepository.recordNonAdvancingPlayInstall(app.packageName, consumed.versionCode)
+                }
                 // The silent shell install already finished synchronously; persist
                 // mirror provenance and update launchable packages before publishing SUCCESS.
                 Log.d(
@@ -2528,8 +2677,6 @@ object InstallManager {
                     "InstallerEngine OK pkg=${app.packageName} files=${apks.size} " +
                         "backend=${InstallerEngine.status.value.activeBackend} msg=${submission.message}"
                 )
-                val consumed = pendingInstallProvenance.remove(app.packageName) ?: pending
-                val ctx = applicationContext()
                 runCatching { recordInstallProvenance(ctx, app.packageName, consumed, app) }
                 recordOwnership(app.packageName)
                 InstalledPackageMonitor.refreshPackageSync(ctx, app.packageName)
@@ -2629,11 +2776,34 @@ object InstallManager {
             versionName = liveVersionName,
             versionCode = liveVersionCode
         )
-        InstallSourceTracker.setInstalledFromVersionHistory(
-            context = context,
-            packageName = packageName,
-            fromVersionHistory = pending.fromVersionHistory
-        )
+        when {
+            pending.isArchivedDelisted -> {
+                InstallSourceTracker.markPackageArchiveClassification(
+                    context = context,
+                    packageName = packageName,
+                    isArchivedDelisted = true
+                )
+            }
+            pending.isRegionalApp -> {
+                InstallSourceTracker.markPackageArchiveClassification(
+                    context = context,
+                    packageName = packageName,
+                    isArchivedDelisted = false
+                )
+                InstallSourceTracker.setInstalledFromVersionHistory(
+                    context = context,
+                    packageName = packageName,
+                    fromVersionHistory = pending.fromVersionHistory
+                )
+            }
+            else -> {
+                InstallSourceTracker.setInstalledFromVersionHistory(
+                    context = context,
+                    packageName = packageName,
+                    fromVersionHistory = pending.fromVersionHistory
+                )
+            }
+        }
     }
 
     private fun queryInstalledPackageInfo(context: Context, packageName: String): PackageInfo? =
@@ -2679,13 +2849,15 @@ object InstallManager {
             isCurrentFor(packageName, token) &&
             latest?.phase == InstallPhase.INSTALLING
         ) {
+            val timeoutMsg = if (isUninstall) "Uninstall timed out" else "Installation timed out"
             publishIfCurrent(
                 token,
                 packageName,
                 InstallPhase.FAILED,
                 0f,
-                if (isUninstall) "Uninstall timed out" else "Installation timed out"
+                timeoutMsg
             )
+            notifyUser(timeoutMsg)
         }
     }
 
@@ -2984,6 +3156,23 @@ object InstallManager {
         if (packageName.isNotBlank()) {
             _progressByPackage.update { currentMap ->
                 if (phase == InstallPhase.IDLE) currentMap - packageName else currentMap + (packageName to update)
+            }
+            // Auto-clear transient SUCCESS after 1.8s so returning to a tab never replays
+            // the completed green checkmark animation on already-installed apps.
+            if (phase == InstallPhase.SUCCESS) {
+                scope.launch {
+                    kotlinx.coroutines.delay(1_800L)
+                    _progressByPackage.update { currentMap ->
+                        if (currentMap[packageName] === update) currentMap - packageName else currentMap
+                    }
+                    if (_progress.value === update) {
+                        _progress.value = InstallProgress(
+                            packageName = "",
+                            phase = InstallPhase.IDLE,
+                            progress = 0f
+                        )
+                    }
+                }
             }
         }
         _progress.value = update

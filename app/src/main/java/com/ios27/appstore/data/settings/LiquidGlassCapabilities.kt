@@ -224,8 +224,51 @@ data class EffectiveLiquidGlassConfig(
     val metaballContactEnabled: Boolean = true,
     val isFallbackActive: Boolean = false,
     val fallbackReason: String? = null,
-    val isBatterySaverOverrideActive: Boolean = false
+    val isBatterySaverOverrideActive: Boolean = false,
+    val performanceMode: PerformanceMode = PerformanceMode.QUALITY,
+    val advancedCustomizationEnabled: Boolean = false,
+    val applyBarTuningToAll: Boolean = false,
+    val syncedBarTuning: LiquidGlassNavBarConfig? = null,
+    val customButtonsTuning: GlassSurfaceOpticalTuning? = null,
+    val customPopupsTuning: GlassSurfaceOpticalTuning? = null,
+    val customControlsTuning: GlassSurfaceOpticalTuning? = null,
+    val customCardsTuning: GlassSurfaceOpticalTuning? = null
 ) {
+    val effectiveSyncedBarTuning: LiquidGlassNavBarConfig?
+        get() = if (advancedCustomizationEnabled && applyBarTuningToAll) syncedBarTuning else null
+
+    fun customTuningFor(section: GlassSurfaceSection): GlassSurfaceOpticalTuning? = when (section) {
+        GlassSurfaceSection.BUTTONS -> customButtonsTuning
+        GlassSurfaceSection.POPUPS -> customPopupsTuning
+        GlassSurfaceSection.CONTROLS -> customControlsTuning
+        GlassSurfaceSection.CARDS -> customCardsTuning
+    }
+
+    fun effectiveOpticalTuningFor(section: GlassSurfaceSection): GlassSurfaceOpticalTuning? {
+        if (!advancedCustomizationEnabled) return null
+        customTuningFor(section)?.let { return it }
+        val bar = effectiveSyncedBarTuning ?: return null
+        return GlassSurfaceOpticalTuning.fromNavBar(bar)
+    }
+    val effectiveHazePerformanceMode: dev.chrisbanes.haze.HazePerformanceMode
+        get() = when (performanceMode) {
+            PerformanceMode.QUALITY -> dev.chrisbanes.haze.HazePerformanceMode.Quality
+            PerformanceMode.BALANCED -> dev.chrisbanes.haze.HazePerformanceMode.Balanced
+            PerformanceMode.PERFORMANCE -> dev.chrisbanes.haze.HazePerformanceMode.Performance
+        }
+
+    val allowFeedAutoplayVideos: Boolean
+        get() = performanceMode == PerformanceMode.QUALITY
+
+    val allowContinuousMarqueeAnimations: Boolean
+        get() = performanceMode == PerformanceMode.QUALITY
+
+    val allowAnimatedTabTransitions: Boolean
+        get() = performanceMode != PerformanceMode.PERFORMANCE
+
+    val isPerformanceModeOverrideActive: Boolean
+        get() = performanceMode == PerformanceMode.PERFORMANCE
+
     val needsNavBarScreenBackdrop: Boolean
         get() = navBarConfig.styleMode != NavBarGlassStyle.SOLID
 
@@ -258,7 +301,8 @@ fun resolveEffectiveLiquidGlassConfig(
     stored: LiquidGlassConfig,
     navBar: LiquidGlassNavBarConfig,
     capabilities: DeviceGlassCapabilities,
-    batterySaverState: BatterySaverRuntimeState = BatterySaverRuntimeState()
+    batterySaverState: BatterySaverRuntimeState = BatterySaverRuntimeState(),
+    performanceMode: PerformanceMode = PerformanceMode.QUALITY
 ): EffectiveLiquidGlassConfig {
     val hardwareResolved = if (!stored.autoPerformanceFallback || capabilities.fallbackTier == GlassFallbackTier.NONE) {
         EffectiveLiquidGlassConfig(
@@ -342,13 +386,100 @@ fun resolveEffectiveLiquidGlassConfig(
         }
     }
 
-    val disableBlur = batterySaverState.shouldDisableLiquidGlassBlur
-    val disableDroplet = batterySaverState.shouldDisableDropletAndChromaticEffects
-    if (!disableBlur && !disableDroplet) {
-        return hardwareResolved
+    fun clampCustomOptical(
+        tuning: GlassSurfaceOpticalTuning?,
+        isSolidForced: Boolean,
+        isFrostedForced: Boolean
+    ): GlassSurfaceOpticalTuning? {
+        if (tuning == null) return null
+        if (isSolidForced) {
+            return tuning.copy(
+                blurRadiusDp = 0f,
+                refractionHeightDp = 0f,
+                refractionAmountDp = 0f,
+                glassGlow = false,
+                chromaticAberration = false,
+                depthEffect = false,
+                vibrancy = false
+            )
+        }
+        var clamped = tuning
+        if (performanceMode == PerformanceMode.BALANCED) {
+            clamped = clamped.copy(
+                blurRadiusDp = clamped.blurRadiusDp.coerceAtMost(18f),
+                refractionHeightDp = clamped.refractionHeightDp.coerceAtMost(24f),
+                refractionAmountDp = clamped.refractionAmountDp.coerceAtMost(32f)
+            )
+        }
+        if (isFrostedForced) {
+            clamped = clamped.copy(
+                refractionHeightDp = 0f,
+                refractionAmountDp = 0f,
+                chromaticAberration = false,
+                depthEffect = false,
+                glassGlow = false
+            )
+        }
+        return clamped
     }
 
-    var adjusted = hardwareResolved
+    fun attachOpticalTunings(
+        base: EffectiveLiquidGlassConfig,
+        isSolidForced: Boolean,
+        isFrostedForced: Boolean
+    ): EffectiveLiquidGlassConfig = base.copy(
+        advancedCustomizationEnabled = stored.advancedCustomizationEnabled,
+        applyBarTuningToAll = stored.applyBarTuningToAll,
+        syncedBarTuning = if (stored.advancedCustomizationEnabled && stored.applyBarTuningToAll) {
+            base.navBarConfig
+        } else {
+            null
+        },
+        customButtonsTuning = clampCustomOptical(stored.customButtonsTuning, isSolidForced, isFrostedForced),
+        customPopupsTuning = clampCustomOptical(stored.customPopupsTuning, isSolidForced, isFrostedForced),
+        customControlsTuning = clampCustomOptical(stored.customControlsTuning, isSolidForced, isFrostedForced),
+        customCardsTuning = clampCustomOptical(stored.customCardsTuning, isSolidForced, isFrostedForced)
+    )
+
+    val hardwareSolidForced = stored.autoPerformanceFallback &&
+        capabilities.fallbackTier == GlassFallbackTier.SOLID_ONLY
+    val hardwareFrostedForced = stored.autoPerformanceFallback &&
+        capabilities.fallbackTier == GlassFallbackTier.FROSTED_ONLY
+
+    val disableBlur = batterySaverState.shouldDisableLiquidGlassBlur
+    val disableDroplet = batterySaverState.shouldDisableDropletAndChromaticEffects
+    var adjusted = hardwareResolved.copy(performanceMode = performanceMode)
+
+    if (performanceMode == PerformanceMode.PERFORMANCE) {
+        val perfAdjusted = adjusted.copy(
+            navBarConfig = adjusted.navBarConfig.copy(
+                styleMode = NavBarGlassStyle.SOLID,
+                blurRadiusDp = 0f,
+                refractionHeightDp = 0f,
+                refractionAmountDp = 0f,
+                glassGlow = false,
+                chromaticAberration = false,
+                depthEffect = false,
+                vibrancy = false,
+                liquidSelection = false
+            ),
+            buttonsAndPillsStyle = GlassSurfaceStyle.SOLID,
+            popupsAndMenusStyle = GlassSurfaceStyle.SOLID,
+            controlsStyle = GlassSurfaceStyle.SOLID,
+            cardsAndToolbarsStyle = GlassSurfaceStyle.SOLID,
+            interactiveDragEnabled = false,
+            metaballContactEnabled = false
+        )
+        return attachOpticalTunings(perfAdjusted, isSolidForced = true, isFrostedForced = false)
+    }
+
+    if (!disableBlur && !disableDroplet) {
+        return attachOpticalTunings(
+            adjusted,
+            isSolidForced = hardwareSolidForced,
+            isFrostedForced = hardwareFrostedForced
+        )
+    }
     if (disableDroplet) {
         val downgradeRefraction: (GlassSurfaceStyle) -> GlassSurfaceStyle = { style ->
             if (style == GlassSurfaceStyle.LIQUID_GLASS) GlassSurfaceStyle.FROSTED else style
@@ -400,5 +531,9 @@ fun resolveEffectiveLiquidGlassConfig(
         )
     }
 
-    return adjusted
+    return attachOpticalTunings(
+        adjusted,
+        isSolidForced = hardwareSolidForced || disableBlur,
+        isFrostedForced = hardwareFrostedForced || disableDroplet
+    )
 }

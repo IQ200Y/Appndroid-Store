@@ -1,5 +1,9 @@
 package com.ios27.appstore.ui.components
 
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import androidx.compose.ui.platform.LocalContext
+import android.os.Build
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -14,6 +18,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -47,35 +52,56 @@ import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.SentimentSatisfiedAlt
 import androidx.compose.material.icons.rounded.TaskAlt
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.graphics.ColorUtils
+import com.ios27.appstore.ui.screens.TodayCardVideoOverlay
+import com.ios27.appstore.ui.screens.TodayColorMatchedShimmerOverlay
+import kotlinx.coroutines.delay
+import kotlin.math.abs
 import java.util.Locale
 import com.ios27.appstore.R
 import com.ios27.appstore.data.model.AppInfo
@@ -334,8 +360,37 @@ private fun AppsEditorialBackdrop(
 }
 
 /* -------------------------------------------------------------------------- *
- * 2. Editorial Hero Carousel (Text ABOVE Artwork + Color-Matched Frosted Dock)
+ * 2. Editorial Hero Carousel (iOS 26 Full-Bleed Progressive-Blur + Video)
  * -------------------------------------------------------------------------- */
+
+private val APPS_HERO_BLUR_ALPHA_MASK = Brush.verticalGradient(
+    colorStops = arrayOf(
+        0.00f to Color.Transparent,
+        0.46f to Color.Transparent,
+        0.72f to Color.Black,
+        1.00f to Color.Black
+    )
+)
+
+private val APPS_HERO_CARD_SHAPE_TABLET = RoundedCornerShape(18.dp)
+private val APPS_EVENT_CARD_SHAPE_UNIFIED = RoundedCornerShape(18.dp)
+
+private fun applyAppsEditorialHslGuard(
+    rawColor: Color,
+    minL: Float = 0.18f,
+    maxL: Float = 0.38f
+): Color {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(rawColor.copy(alpha = 1f).toArgb(), hsl)
+    if (hsl[1] >= 0.14f) {
+        hsl[1] = hsl[1].coerceIn(0.36f, 0.78f)
+        hsl[2] = hsl[2].coerceIn(minL, maxL)
+    } else {
+        hsl[1] = hsl[1].coerceAtMost(0.06f)
+        hsl[2] = hsl[2].coerceIn(minL, maxL)
+    }
+    return Color(ColorUtils.HSLToColor(hsl))
+}
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -343,6 +398,9 @@ internal fun AppsEditorialHeroCarousel(
     heroes: ImmutableList<AppsEditorialHero>,
     onAppClick: (AppInfo) -> Unit,
     isHeroLoading: Boolean = true,
+    isSectionVideoEligible: Boolean = false,
+    savedPositionFor: (String) -> Long = { 0L },
+    onSaveVideoPosition: (String, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val layout = LocalAppWindowLayout.current
@@ -350,87 +408,125 @@ internal fun AppsEditorialHeroCarousel(
     val validHeroes = remember(heroes) {
         heroes.filter { !it.artworkUrl.isNullOrBlank() }
     }
-    if (validHeroes.isEmpty()) {
-        if (!isHeroLoading) return
-        IosShimmerGroup {
-            Column(
-                modifier = modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = layout.horizontalPadding)
-            ) {
-                IosShimmerBox(
-                    modifier = Modifier.size(width = 96.dp, height = 12.dp),
-                    shape = APPS_SKELETON_SMALL_SHAPE
-                )
-                Spacer(Modifier.height(6.dp))
-                IosShimmerBox(
-                    modifier = Modifier.size(width = 230.dp, height = 22.dp),
-                    shape = APPS_SKELETON_MED_SHAPE
-                )
-                Spacer(Modifier.height(6.dp))
-                IosShimmerBox(
-                    modifier = Modifier.size(width = 160.dp, height = 18.dp),
-                    shape = APPS_SKELETON_MED_SHAPE
-                )
-                Spacer(Modifier.height(10.dp))
-                IosShimmerBox(
+
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val hPad = if (layout.isTablet) layout.horizontalPadding else 20.dp
+        val spacing = if (layout.isTablet) 16.dp else 12.dp
+        val cardWidth = if (layout.isTablet) {
+            if (maxWidth >= 900.dp) {
+                ((maxWidth - hPad * 2 - spacing) / 2.08f).coerceIn(390.dp, 500.dp)
+            } else {
+                ((maxWidth - hPad * 2 - spacing) * 0.68f).coerceIn(380.dp, 480.dp)
+            }
+        } else {
+            (maxWidth - 40.dp).coerceIn(280.dp, 380.dp)
+        }
+        val cardHeight = if (layout.isTablet) {
+            (cardWidth / 1.62f).coerceIn(230.dp, 278.dp)
+        } else {
+            (cardWidth / 1.56f).coerceIn(206.dp, 236.dp)
+        }
+        val cardShape = if (layout.isTablet) APPS_HERO_CARD_SHAPE_TABLET else HERO_ART_SHAPE
+
+        if (validHeroes.isEmpty()) {
+            if (!isHeroLoading) return@BoxWithConstraints
+            IosShimmerGroup {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(228.dp),
-                    shape = HERO_ART_SHAPE
-                )
+                        .padding(horizontal = hPad, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(spacing)
+                ) {
+                    val skeletonCount = if (layout.isTablet) 2 else 1
+                    repeat(skeletonCount) {
+                        Column(
+                            modifier = if (layout.isTablet) Modifier.width(cardWidth) else Modifier.fillMaxWidth()
+                        ) {
+                            IosShimmerBox(
+                                modifier = Modifier.size(width = 96.dp, height = 12.dp),
+                                shape = APPS_SKELETON_SMALL_SHAPE
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            IosShimmerBox(
+                                modifier = Modifier.size(width = 230.dp, height = 22.dp),
+                                shape = APPS_SKELETON_MED_SHAPE
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            IosShimmerBox(
+                                modifier = Modifier.size(width = 160.dp, height = 18.dp),
+                                shape = APPS_SKELETON_MED_SHAPE
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            IosShimmerBox(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(cardHeight),
+                                shape = cardShape
+                            )
+                        }
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+
+        val listState = rememberLazyListState()
+        val candidateVideoKey by remember(listState, validHeroes, isSectionVideoEligible) {
+            derivedStateOf {
+                if (!isSectionVideoEligible) return@derivedStateOf null
+                val info = listState.layoutInfo
+                val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                var bestKey: String? = null
+                var bestDist = Float.MAX_VALUE
+                for (item in info.visibleItemsInfo) {
+                    val hero = validHeroes.getOrNull(item.index) ?: continue
+                    if (hero.videoUrl.isNullOrBlank()) continue
+                    val dist = abs((item.offset + item.size / 2f) - vpCenter)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestKey = "hero:${hero.app.packageName}"
+                    }
+                }
+                bestKey
             }
         }
-        return
-    }
+        var activeVideoKey by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(isSectionVideoEligible, candidateVideoKey) {
+            if (!isSectionVideoEligible || candidateVideoKey == null) {
+                activeVideoKey = null
+            } else {
+                delay(180L)
+                activeVideoKey = candidateVideoKey
+            }
+        }
 
-    if (layout.isTablet) {
-        val listState = rememberLazyListState()
-        val cardWidth = layout.heroCardWidth
-        val artHeight = (cardWidth * 10f / 16f).coerceIn(228.dp, 286.dp)
         LazyRow(
             state = listState,
             flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
             contentPadding = PaddingValues(
-                start = layout.horizontalPadding,
-                end = layout.horizontalPadding,
+                start = hPad,
+                end = hPad,
                 top = 10.dp,
                 bottom = 24.dp
             ),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = modifier.fillMaxWidth()
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            modifier = Modifier.fillMaxWidth()
         ) {
             items(
                 items = validHeroes,
                 key = { it.app.packageName },
                 contentType = { "apps-hero-card" }
             ) { hero ->
+                val videoKey = "hero:${hero.app.packageName}"
                 AppsHeroCardItem(
                     hero = hero,
-                    cardHeight = artHeight,
+                    cardHeight = cardHeight,
+                    isTablet = layout.isTablet,
+                    isVideoActive = activeVideoKey == videoKey && !hero.videoUrl.isNullOrBlank(),
+                    savedPositionMs = savedPositionFor(videoKey),
+                    onSaveVideoPosition = { pos -> onSaveVideoPosition(videoKey, pos) },
                     onAppClick = onAppClick,
                     modifier = Modifier.width(cardWidth)
-                )
-            }
-        }
-    } else {
-        val pagerState = rememberPagerState(pageCount = { validHeroes.size })
-
-        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-            val pageWidth = (maxWidth - 40.dp) * 0.94f
-            HorizontalPager(
-                state = pagerState,
-                pageSize = PageSize.Fixed(pageWidth),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
-                pageSpacing = 12.dp,
-                key = { idx -> validHeroes[idx].app.packageName },
-                modifier = Modifier.fillMaxWidth()
-            ) { pageIndex ->
-                AppsHeroCardItem(
-                    hero = validHeroes[pageIndex],
-                    cardHeight = 228.dp,
-                    onAppClick = onAppClick,
-                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -441,32 +537,53 @@ internal fun AppsEditorialHeroCarousel(
 private fun AppsHeroCardItem(
     hero: AppsEditorialHero,
     cardHeight: Dp,
+    isTablet: Boolean,
+    isVideoActive: Boolean,
+    savedPositionMs: Long,
+    onSaveVideoPosition: (Long) -> Unit,
     onAppClick: (AppInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val eyebrowBlue = if (colors.isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+    val cardCorner = if (isTablet) 18.dp else 16.dp
+    val cardShape = if (isTablet) APPS_HERO_CARD_SHAPE_TABLET else HERO_ART_SHAPE
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
+
     val artworkAccent = remember(hero.artworkBgColorArgb) {
         hero.artworkBgColorArgb?.let { Color(it.toInt()) }
     }
-    val iconStudioTone = rememberStudioColor(
-        hero.app.iconUrl,
-        artworkAccent ?: Color(0xFF141824)
-    )
-    val sampledBottomTone = rememberBottomEdgeColor(
-        url = hero.artworkUrl,
-        fallback = artworkAccent ?: iconStudioTone
-    )
-    val bottomTone = if (!hero.artworkUrl.isNullOrBlank()) {
-        sampledBottomTone
+    val baseColor = if (artworkAccent != null) {
+        remember(artworkAccent) {
+            applyAppsEditorialHslGuard(artworkAccent, minL = 0.18f, maxL = 0.38f)
+        }
     } else {
-        artworkAccent ?: iconStudioTone
+        val sampledBottomTone = rememberBottomEdgeColor(
+            url = hero.artworkUrl,
+            fallback = Color(0xFF161A24)
+        )
+        remember(sampledBottomTone) {
+            applyAppsEditorialHslGuard(sampledBottomTone, minL = 0.18f, maxL = 0.38f)
+        }
     }
-    val stripTop = remember(bottomTone) { lerp(bottomTone, Color(0xFF0A0D16), 0.42f) }
-    val stripBottom = remember(bottomTone) { lerp(bottomTone, Color(0xFF05070C), 0.74f) }
-    val cardHaze = rememberHazeState()
+    val scrimBrush = remember(baseColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.42f to Color.Transparent,
+                0.66f to baseColor.copy(alpha = 0.56f),
+                0.86f to baseColor.copy(alpha = 0.86f),
+                1.00f to baseColor.copy(alpha = 0.94f)
+            )
+        )
+    }
     val cleanName = remember(hero.app.name) { cleanDisplayName(hero.app.name) }
-    val isTabActive = LocalTabActive.current
     val blurEnabled = LocalLiquidGlassConfig.current.cardsAndToolbarsBlurEnabled
+    val isTabActive = LocalTabActive.current
+    val headlineStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
+    val appNameStyle = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr)
+    var artLoaded by remember(hero.artworkUrl) { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -477,150 +594,188 @@ private fun AppsHeroCardItem(
             text = com.ios27.appstore.data.settings.StoreCopyLocalizer
                 .localizedEditorialBadge(hero.eyebrow)
                 .uppercase(Locale.getDefault()),
-            color = colors.blue,
+            color = eyebrowBlue,
             fontSize = 11.sp,
             lineHeight = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.6.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = if (isRtl) 0.sp else 0.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(2.dp))
         Text(
             text = hero.headline,
+            style = headlineStyle,
             color = MaterialTheme.colorScheme.onSurface,
-            fontSize = 22.sp,
-            lineHeight = 26.sp,
+            fontSize = if (isTablet) 22.sp else 21.sp,
+            lineHeight = 25.sp,
             fontWeight = FontWeight.SemiBold,
-            letterSpacing = (-0.4).sp,
+            letterSpacing = (-0.3).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = hero.subtitle,
+            text = hero.subtitle.ifBlank { " " },
+            style = headlineStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            fontSize = 17.sp,
-            lineHeight = 21.sp,
+            fontSize = 16.sp,
+            lineHeight = 22.sp,
             fontWeight = FontWeight.Normal,
-            letterSpacing = (-0.2).sp,
+            letterSpacing = (-0.15).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
         Spacer(Modifier.height(10.dp))
 
-        CompositionLocalProvider(LocalHazeState provides cardHaze) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(cardHeight)
+                .iosCardShadow(
+                    cornerRadius = cardCorner,
+                    isDark = colors.isDark,
+                    blurRadius = 22.dp,
+                    offsetY = 9.dp,
+                    spread = 0.dp,
+                    alpha = 0.16f
+                )
+        ) {
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(cardHeight)
-                    .iosCardShadow(
-                        cornerRadius = 16.dp,
-                        isDark = colors.isDark,
-                        blurRadius = 22.dp,
-                        offsetY = 9.dp,
-                        spread = 0.dp,
-                        alpha = 0.16f
-                    )
+                    .fillMaxSize()
+                    .clip(cardShape)
+                    .background(baseColor)
+                    .border(width = 0.5.dp, color = borderColor, shape = cardShape)
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(HERO_ART_SHAPE)
-                        .border(
-                            width = 0.5.dp,
-                            color = if (colors.isDark) Color.White.copy(alpha = 0.14f)
-                            else Color.Black.copy(alpha = 0.08f),
-                            shape = HERO_ART_SHAPE
-                        )
-                ) {
-                AppsEditorialBackdrop(
-                    imageUrl = hero.artworkUrl,
-                    app = hero.app,
-                    accentColorOverride = artworkAccent,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .then(if (isTabActive && blurEnabled) Modifier.hazeSource(cardHaze) else Modifier)
-                )
-
-                // Soft lower scrim only behind the 64.dp docked frosted overlay strip
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(APPS_HERO_LOWER_SCRIM_BRUSH)
-                )
-
-                val dockOverlayBrush = remember(stripTop, stripBottom, isTabActive, blurEnabled) {
-                    Brush.verticalGradient(
-                        listOf(
-                            stripTop.copy(alpha = if (isTabActive && blurEnabled) 0.34f else 0.72f),
-                            stripBottom.copy(alpha = if (isTabActive && blurEnabled) 0.68f else 0.90f)
-                        )
+                // Layer 1: Full-bleed sharp artwork (100% of card height, zero stitched footer)
+                if (!artLoaded) {
+                    TodayColorMatchedShimmerOverlay(
+                        baseColor = baseColor,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (!hero.artworkUrl.isNullOrBlank()) {
+                    val context = LocalContext.current
+                    val artRequest = remember(hero.artworkUrl, context) {
+                        ImageRequest.Builder(context)
+                            .data(hero.artworkUrl)
+                            .size(1280, 720)
+                            .crossfade(180)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = artRequest,
+                        contentDescription = hero.headline,
+                        contentScale = ContentScale.Crop,
+                        alignment = Alignment.Center,
+                        onSuccess = { artLoaded = true },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(64.dp)
-                        .then(
-                            if (isTabActive) {
-                                Modifier.frostedGlass(
-                                    cornerRadius = 0.dp,
-                                    tint = stripTop.copy(alpha = 0.46f),
-                                    blurRadius = 20.dp,
-                                    rimIntensity = 0f,
-                                    hazeStateOverride = cardHaze
-                                )
-                            } else {
-                                Modifier
+                // Layer 2: Optional auto-playing silent video
+                val videoUrl = hero.videoUrl
+                if (!videoUrl.isNullOrBlank() && isVideoActive) {
+                    TodayCardVideoOverlay(
+                        videoUrl = videoUrl,
+                        isActive = true,
+                        savedPositionMs = savedPositionMs,
+                        onSaveVideoState = { pos, _ -> onSaveVideoPosition(pos) },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                // Layer 3: Seamless API 31+ progressive lower blur behind the floating app lockup
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    isTabActive &&
+                    blurEnabled &&
+                    !isVideoActive &&
+                    !hero.artworkUrl.isNullOrBlank()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                            .drawWithContent {
+                                drawContent()
+                                drawRect(brush = APPS_HERO_BLUR_ALPHA_MASK, blendMode = BlendMode.DstIn)
                             }
-                        )
-                        .background(dockOverlayBrush)
-                        .padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                SquircleAppIcon(
-                    url = hero.app.iconUrl,
-                    name = cleanName,
-                    size = 44.dp
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = cleanName,
-                        color = Color.White,
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = CategoryLocalizer.localizedCategoryName(formatAppRowSubtitle(hero.app)),
-                        color = Color.White.copy(alpha = 0.84f),
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    GetButton(app = hero.app, hero = true, heroTranslucent = true)
-                    if (hero.app.offersIap == true) {
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = stringResource(R.string.detail_in_app_purchases),
-                            color = Color.White.copy(alpha = 0.78f),
-                            fontSize = 8.5.sp,
-                            lineHeight = 10.sp,
-                            maxLines = 1
+                    ) {
+                        CrossfadeAsyncImage(
+                            url = hero.artworkUrl,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            showShimmer = false,
+                            filterQuality = FilterQuality.Low,
+                            targetWidth = 220.dp,
+                            targetHeight = 140.dp,
+                            blurRadius = 22.dp,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
-            }
-            }
+
+                // Layer 4: Smooth color-matched bottom feather scrim
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(scrimBrush)
+                )
+
+                // Layer 5: Floating borderless app lockup overlay
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    SquircleAppIcon(
+                        url = hero.app.iconUrl,
+                        name = cleanName,
+                        size = if (isTablet) 44.dp else 42.dp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = cleanName,
+                            style = appNameStyle,
+                            color = Color.White,
+                            fontSize = 15.sp,
+                            lineHeight = 19.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = CategoryLocalizer.localizedCategoryName(formatAppRowSubtitle(hero.app)),
+                            style = headlineStyle,
+                            color = Color.White.copy(alpha = 0.82f),
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        IosAppActionButton(
+                            app = hero.app,
+                            variant = IosActionButtonVariant.HERO_TRANSLUCENT_BORDERLESS
+                        )
+                        if (hero.app.offersIap == true) {
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = stringResource(R.string.detail_in_app_purchases),
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 8.5.sp,
+                                lineHeight = 10.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -815,11 +970,16 @@ private fun AppsShelfRow(
             modifier = Modifier
                 .size(iconSize)
                 .clip(ROW_ICON_SHAPE)
-                .border(
-                    width = 0.5.dp,
-                    color = if (isDark) Color.White.copy(alpha = 0.12f)
-                    else Color.Black.copy(alpha = 0.08f),
-                    shape = ROW_ICON_SHAPE
+                .then(
+                    if (!highResUrl.isNullOrBlank()) {
+                        Modifier.iosLiquidGlassIconRim(
+                            shape = ROW_ICON_SHAPE,
+                            isDarkTheme = isDark,
+                            strokeWidth = 0.85.dp
+                        )
+                    } else {
+                        Modifier
+                    }
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -898,54 +1058,85 @@ private fun AppsShelfRow(
 internal fun AppsEventCarousel(
     events: ImmutableList<AppsEventCard>,
     onAppClick: (AppInfo) -> Unit,
+    isSectionVideoEligible: Boolean = false,
+    savedPositionFor: (String) -> Long = { 0L },
+    onSaveVideoPosition: (String, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     if (events.isEmpty()) return
     val layout = LocalAppWindowLayout.current
 
-    if (layout.isTablet) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val hPad = if (layout.isTablet) layout.horizontalPadding else 20.dp
+        val spacing = if (layout.isTablet) 16.dp else 12.dp
+        val cardWidth = if (layout.isTablet) {
+            if (maxWidth >= 900.dp) {
+                ((maxWidth - hPad * 2 - spacing * 2) / 2.55f).coerceIn(320.dp, 390.dp)
+            } else {
+                ((maxWidth - hPad * 2 - spacing) / 2.05f).coerceIn(304.dp, 376.dp)
+            }
+        } else {
+            (maxWidth - 40.dp - 12.dp).coerceIn(286.dp, 356.dp)
+        }
+        val cardHeight = if (layout.isTablet) 322.dp else 304.dp
+
         val listState = rememberLazyListState()
-        val cardWidth = (layout.heroCardWidth * 0.88f).coerceIn(340.dp, 420.dp)
+        val candidateVideoKey by remember(listState, events, isSectionVideoEligible) {
+            derivedStateOf {
+                if (!isSectionVideoEligible) return@derivedStateOf null
+                val info = listState.layoutInfo
+                val vpCenter = (info.viewportStartOffset + info.viewportEndOffset) / 2f
+                var bestKey: String? = null
+                var bestDist = Float.MAX_VALUE
+                for (item in info.visibleItemsInfo) {
+                    val event = events.getOrNull(item.index) ?: continue
+                    if (event.videoUrl.isNullOrBlank()) continue
+                    val dist = abs((item.offset + item.size / 2f) - vpCenter)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestKey = "event:${event.app.packageName}:${event.title}"
+                    }
+                }
+                bestKey
+            }
+        }
+        var activeVideoKey by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(isSectionVideoEligible, candidateVideoKey) {
+            if (!isSectionVideoEligible || candidateVideoKey == null) {
+                activeVideoKey = null
+            } else {
+                delay(180L)
+                activeVideoKey = candidateVideoKey
+            }
+        }
+
         LazyRow(
             state = listState,
             flingBehavior = rememberSnapFlingBehavior(lazyListState = listState),
             contentPadding = PaddingValues(
-                start = layout.horizontalPadding,
-                end = layout.horizontalPadding,
+                start = hPad,
+                end = hPad,
                 top = 10.dp,
                 bottom = 24.dp
             ),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            modifier = modifier.fillMaxWidth()
+            horizontalArrangement = Arrangement.spacedBy(spacing),
+            modifier = Modifier.fillMaxWidth()
         ) {
             items(
                 items = events,
                 key = { it.app.packageName },
                 contentType = { "apps-event-card" }
             ) { event ->
+                val videoKey = "event:${event.app.packageName}:${event.title}"
                 AppsEventCardItem(
                     event = event,
+                    cardHeight = cardHeight,
+                    isTablet = layout.isTablet,
+                    isVideoActive = activeVideoKey == videoKey && !event.videoUrl.isNullOrBlank(),
+                    savedPositionMs = savedPositionFor(videoKey),
+                    onSaveVideoPosition = { pos -> onSaveVideoPosition(videoKey, pos) },
                     onAppClick = onAppClick,
                     modifier = Modifier.width(cardWidth)
-                )
-            }
-        }
-    } else {
-        val pagerState = rememberPagerState(pageCount = { events.size })
-        BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-            val pageWidth = (maxWidth - 40.dp) * 0.91f
-            HorizontalPager(
-                state = pagerState,
-                pageSize = PageSize.Fixed(pageWidth),
-                contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 24.dp),
-                pageSpacing = 12.dp,
-                key = { idx -> events[idx].app.packageName },
-                modifier = Modifier.fillMaxWidth()
-            ) { pageIndex ->
-                AppsEventCardItem(
-                    event = events[pageIndex],
-                    onAppClick = onAppClick,
-                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -955,27 +1146,62 @@ internal fun AppsEventCarousel(
 @Composable
 private fun AppsEventCardItem(
     event: AppsEventCard,
+    cardHeight: Dp,
+    isTablet: Boolean,
+    isVideoActive: Boolean,
+    savedPositionMs: Long,
+    onSaveVideoPosition: (Long) -> Unit,
     onAppClick: (AppInfo) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = LocalAppColors.current
-    val dockBg = if (colors.isDark) Color(0xFF1C1C1E) else Color.White
-    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.04f)
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val eyebrowBlue = if (colors.isDark) Color(0xFF0A84FF) else Color(0xFF007AFF)
+    val borderColor = if (colors.isDark) Color.White.copy(alpha = 0.09f) else Color.Black.copy(alpha = 0.06f)
     val cleanName = remember(event.app.name) { cleanDisplayName(event.app.name) }
     val artworkAccent = remember(event.artworkBgColorArgb) {
         event.artworkBgColorArgb?.let { Color(it.toInt()) }
     }
+    val cardBaseColor = if (artworkAccent != null) {
+        remember(artworkAccent) {
+            applyAppsEditorialHslGuard(artworkAccent, minL = 0.20f, maxL = 0.38f)
+        }
+    } else {
+        val sampledTone = rememberBottomEdgeColor(
+            url = event.artworkUrl,
+            fallback = Color(0xFF1A2236)
+        )
+        remember(sampledTone) {
+            applyAppsEditorialHslGuard(sampledTone, minL = 0.20f, maxL = 0.38f)
+        }
+    }
+    val mediaMeltBrush = remember(cardBaseColor) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.38f to Color.Transparent,
+                0.66f to cardBaseColor.copy(alpha = 0.65f),
+                0.88f to cardBaseColor.copy(alpha = 0.96f),
+                1.00f to cardBaseColor
+            )
+        )
+    }
+    val contentStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content)
+    val appNameStyle = LocalTextStyle.current.copy(textDirection = TextDirection.ContentOrLtr)
+    val showSubtitle = event.subtitle.isNotBlank() &&
+        !event.subtitle.equals(event.title, ignoreCase = true)
+    var artLoaded by remember(event.artworkUrl) { mutableStateOf(false) }
 
     Column(modifier = modifier) {
         Text(
             text = com.ios27.appstore.data.settings.StoreCopyLocalizer
                 .localizedEditorialBadge(event.eyebrow)
                 .uppercase(Locale.getDefault()),
-            color = colors.blue,
+            color = eyebrowBlue,
             fontSize = 11.sp,
             lineHeight = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            letterSpacing = 0.6.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = if (isRtl) 0.sp else 0.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -984,9 +1210,10 @@ private fun AppsEventCardItem(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(cardHeight)
                 .pressScale(0.98f)
                 .iosCardShadow(
-                    cornerRadius = 20.dp,
+                    cornerRadius = 18.dp,
                     isDark = colors.isDark,
                     blurRadius = 22.dp,
                     offsetY = 9.dp,
@@ -994,99 +1221,162 @@ private fun AppsEventCardItem(
                     alpha = 0.16f
                 )
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(EVENT_CARD_SHAPE)
-                    .border(0.5.dp, borderColor, EVENT_CARD_SHAPE)
-                    .background(dockBg)
-                    .appContextClickable(app = event.app) { onAppClick(event.app) }
-            ) {
-            // Top Artwork Area (208.dp) with compact bottom scrim ONLY behind the 2 box-free lines
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(208.dp)
+                    .fillMaxSize()
+                    .clip(APPS_EVENT_CARD_SHAPE_UNIFIED)
+                    .background(cardBaseColor)
+                    .border(0.5.dp, borderColor, APPS_EVENT_CARD_SHAPE_UNIFIED)
+                    .appContextClickable(app = event.app) { onAppClick(event.app) }
             ) {
-                AppsEditorialBackdrop(
-                    imageUrl = event.artworkUrl,
-                    app = event.app,
-                    accentColorOverride = artworkAccent,
-                    modifier = Modifier.fillMaxSize()
-                )
+                // Upper Full-Bleed Media Zone (76% height) with seamless vertical feather melt
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(APPS_EVENT_SCRIM_BRUSH)
-                )
-                Column(
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
+                        .align(Alignment.TopCenter)
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .fillMaxHeight(0.76f)
+                        .clipToBounds()
                 ) {
-                    Text(
-                        text = com.ios27.appstore.data.settings.StoreCopyLocalizer
-                            .localizedEditorialBadge(event.badge)
-                            .uppercase(Locale.getDefault()),
-                        color = Color.White.copy(alpha = 0.78f),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        letterSpacing = 0.6.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = event.title,
-                        color = Color.White,
-                        fontSize = 18.sp,
-                        lineHeight = 22.sp,
-                        fontWeight = FontWeight.Bold,
-                        letterSpacing = (-0.2).sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
+                    if (!artLoaded) {
+                        TodayColorMatchedShimmerOverlay(
+                            baseColor = cardBaseColor,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    if (!event.artworkUrl.isNullOrBlank()) {
+                        val context = LocalContext.current
+                        val artRequest = remember(event.artworkUrl, context) {
+                            ImageRequest.Builder(context)
+                                .data(event.artworkUrl)
+                                .size(1280, 720)
+                                .crossfade(180)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = artRequest,
+                            contentDescription = event.title,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.Center,
+                            onSuccess = { artLoaded = true },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        AppsEditorialBackdrop(
+                            imageUrl = null,
+                            app = event.app,
+                            accentColorOverride = cardBaseColor,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        artLoaded = true
+                    }
 
-            // Seamless Bottom Docked App Bar (68.dp)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(68.dp)
-                    .background(dockBg)
-                    .padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                SquircleAppIcon(
-                    url = event.app.iconUrl,
-                    name = cleanName,
-                    size = 44.dp
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = cleanName,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontSize = 15.sp,
-                        lineHeight = 19.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = CategoryLocalizer.localizedCategoryName(formatAppRowSubtitle(event.app)),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        lineHeight = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    val videoUrl = event.videoUrl
+                    if (!videoUrl.isNullOrBlank() && isVideoActive) {
+                        TodayCardVideoOverlay(
+                            videoUrl = videoUrl,
+                            isActive = true,
+                            savedPositionMs = savedPositionMs,
+                            onSaveVideoState = { pos, _ -> onSaveVideoPosition(pos) },
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(mediaMeltBrush)
                     )
                 }
-                Spacer(Modifier.width(10.dp))
-                GetButton(app = event.app, compact = true)
-            }
+
+                // Bottom Editorial Copy + Integrated Translucent-Darkened App Strip
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Spacer(Modifier.weight(1f))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = com.ios27.appstore.data.settings.StoreCopyLocalizer
+                                .localizedEditorialBadge(event.badge)
+                                .uppercase(Locale.getDefault()),
+                            color = Color.White.copy(alpha = 0.78f),
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = if (isRtl) 0.sp else 0.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = event.title,
+                            style = contentStyle,
+                            color = Color.White,
+                            fontSize = if (isTablet) 19.sp else 18.sp,
+                            lineHeight = 22.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = (-0.2).sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (showSubtitle) {
+                            Text(
+                                text = event.subtitle,
+                                style = contentStyle,
+                                color = Color.White.copy(alpha = 0.84f),
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
+                                fontWeight = FontWeight.Normal,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(60.dp)
+                            .background(Color.Black.copy(alpha = 0.20f))
+                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SquircleAppIcon(
+                            url = event.app.iconUrl,
+                            name = cleanName,
+                            size = 40.dp
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = cleanName,
+                                style = appNameStyle,
+                                color = Color.White,
+                                fontSize = 14.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = CategoryLocalizer.localizedCategoryName(formatAppRowSubtitle(event.app)),
+                                style = contentStyle,
+                                color = Color.White.copy(alpha = 0.78f),
+                                fontSize = 12.sp,
+                                lineHeight = 15.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        IosAppActionButton(
+                            app = event.app,
+                            variant = IosActionButtonVariant.HERO_TRANSLUCENT_BORDERLESS
+                        )
+                    }
+                }
             }
         }
     }
@@ -1250,7 +1540,17 @@ fun AppsEditorsChoiceSquircleGallery(
                         modifier = Modifier
                             .fillMaxSize()
                             .clip(GIANT_SQUIRCLE_SHAPE)
-                            .border(0.6.dp, borderColor, GIANT_SQUIRCLE_SHAPE)
+                            .then(
+                                if (!iconUrl.isNullOrBlank()) {
+                                    Modifier.iosLiquidGlassIconRim(
+                                        shape = GIANT_SQUIRCLE_SHAPE,
+                                        isDarkTheme = isDark,
+                                        strokeWidth = 0.85.dp
+                                    )
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) {
                         CrossfadeAsyncImage(
                             url = iconUrl,

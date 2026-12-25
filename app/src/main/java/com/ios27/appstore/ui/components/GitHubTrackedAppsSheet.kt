@@ -1,6 +1,5 @@
 package com.ios27.appstore.ui.components
 
-import android.content.Intent
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,20 +16,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -64,7 +59,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import coil.compose.AsyncImagePainter
+import coil.compose.rememberAsyncImagePainter
+import coil.request.ImageRequest
 import com.ios27.appstore.R
+import com.ios27.appstore.data.model.AppInfo
+import com.ios27.appstore.data.model.InstallState
 import com.ios27.appstore.data.network.NetworkMonitor
 import com.ios27.appstore.data.repos.GitHubApkAsset
 import com.ios27.appstore.data.repos.GitHubFetchResult
@@ -74,9 +74,9 @@ import com.ios27.appstore.data.repository.InstalledAppItem
 import com.ios27.appstore.data.repository.InstalledAppsRepository
 import com.ios27.appstore.data.repository.UpdatesRepository
 import com.ios27.appstore.installer.root.InstallManager
-import com.ios27.appstore.installer.root.InstallPhase
 import com.ios27.appstore.installer.root.InstallerEngine
 import com.ios27.appstore.ui.theme.LocalAppColors
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -99,17 +99,17 @@ fun GitHubTrackedAppsSheet(
     val trackedRepos by GitHubReleasesRepository.trackedApps.collectAsState()
     val installedApps by InstalledAppsRepository.installedApps.collectAsState()
     val availableUpdates by UpdatesRepository.availableUpdates.collectAsState()
-    val progressByPackage by InstallManager.progressByPackage.collectAsState()
 
-    val installedByPkg = remember(installedApps) {
-        installedApps.associateBy { it.packageName }
-    }
     val updatesByPkg = remember(availableUpdates) {
         availableUpdates.associateBy { it.packageName }
     }
 
     var isRefreshingAll by remember { mutableStateOf(false) }
     var assetPickerApp by remember { mutableStateOf<TrackedGitHubApp?>(null) }
+    var lastPickerTarget by remember { mutableStateOf<TrackedGitHubApp?>(null) }
+    if (assetPickerApp != null) {
+        lastPickerTarget = assetPickerApp
+    }
 
     LaunchedEffect(visible) {
         if (visible) {
@@ -122,11 +122,7 @@ fun GitHubTrackedAppsSheet(
     }
 
     val listState = rememberLazyListState()
-    val isScrolled by remember {
-        derivedStateOf {
-            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 12
-        }
-    }
+    val blurReveal = rememberProgressiveBlurRevealState(listState)
 
     fun triggerGitHubDownload(ghApp: TrackedGitHubApp, asset: GitHubApkAsset) {
         val info = GitHubReleasesRepository.buildAppInfoForAsset(ghApp, asset)
@@ -143,7 +139,7 @@ fun GitHubTrackedAppsSheet(
         onDismiss = onDismiss,
         onExitAnimationFinished = onExitAnimationFinished,
         modifier = modifier,
-        isScrolled = isScrolled,
+        scrollReveal = blurReveal,
         leadingAction = { backdrop ->
             IosSheetGlassCircleButton(
                 icon = Icons.Rounded.Refresh,
@@ -258,48 +254,95 @@ fun GitHubTrackedAppsSheet(
                     key = { _, item -> item.repoSlug },
                     contentType = { _, _ -> "github-tracked-row" }
                 ) { index, ghApp ->
-                    val pkg = ghApp.packageName.trim()
-                    val installedItem: InstalledAppItem? = pkg.takeIf { it.isNotEmpty() }?.let { installedByPkg[it] }
-                    val hasUpdate = pkg.isNotEmpty() && updatesByPkg.containsKey(pkg)
-                    val activeProgress = pkg.takeIf { it.isNotEmpty() }?.let { progressByPackage[it] }
+                    val installedItem: InstalledAppItem? = remember(ghApp, installedApps) {
+                        GitHubReleasesRepository.resolveInstalledPackageForTrackedRepo(
+                            context = context,
+                            ghApp = ghApp,
+                            installedApps = installedApps
+                        )
+                    }
+                    val resolvedPkg = installedItem?.packageName?.takeIf { it.isNotBlank() }
+                        ?: ghApp.packageName.trim().ifBlank {
+                            "github.${ghApp.repoSlug.replace('/', '.').lowercase(Locale.ROOT)}"
+                        }
+                    val normalizedGhApp = if (ghApp.packageName == resolvedPkg) {
+                        ghApp
+                    } else {
+                        ghApp.copy(packageName = resolvedPkg)
+                    }
+                    val hasUpdate = updatesByPkg.containsKey(resolvedPkg)
+                    val displayTitle = installedItem?.appName?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: normalizedGhApp.displayName.trim().takeIf { it.isNotEmpty() }
+                        ?: normalizedGhApp.repoSlug.substringAfter('/')
+                    val actionApp = remember(normalizedGhApp, installedItem, hasUpdate, displayTitle) {
+                        val bestAsset = GitHubReleasesRepository.selectBestApkAsset(normalizedGhApp.assets)
+                        val base = bestAsset?.let {
+                            GitHubReleasesRepository.buildAppInfoForAsset(normalizedGhApp, it)
+                        } ?: AppInfo(
+                            packageName = resolvedPkg,
+                            name = displayTitle,
+                            source = "${GitHubReleasesRepository.SOURCE_PREFIX}${normalizedGhApp.repoSlug}",
+                            metadataSource = "GitHub Releases"
+                        )
+                        base.copy(
+                            packageName = resolvedPkg,
+                            name = displayTitle,
+                            isInstalled = installedItem != null,
+                            installState = when {
+                                installedItem != null && hasUpdate -> InstallState.UPDATE
+                                installedItem != null -> InstallState.OPEN
+                                else -> InstallState.GET
+                            },
+                            isFree = true
+                        )
+                    }
+
+                    val installedBitmap by produceState<ImageBitmap?>(
+                        initialValue = null,
+                        key1 = installedItem?.packageName
+                    ) {
+                        val pkgName = installedItem?.packageName
+                        value = if (pkgName.isNullOrBlank()) {
+                            null
+                        } else {
+                            withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val drawable = context.packageManager.getApplicationIcon(pkgName)
+                                    drawable.toBitmap(width = 144, height = 144).asImageBitmap()
+                                }.getOrNull()
+                            }
+                        }
+                    }
+                    val remoteIconUrl = ghApp.iconUrl.trim()
+                    val remotePainter = if (installedBitmap == null && remoteIconUrl.isNotBlank()) {
+                        rememberAsyncImagePainter(
+                            model = remember(remoteIconUrl, context) {
+                                ImageRequest.Builder(context)
+                                    .data(remoteIconUrl)
+                                    .crossfade(true)
+                                    .build()
+                            }
+                        )
+                    } else {
+                        null
+                    }
+                    val hasRealIcon = installedBitmap != null ||
+                        (remotePainter != null && remotePainter.state !is AsyncImagePainter.State.Error)
 
                     IosGroupedCardRow(
                         index = index,
                         totalCount = trackedRepos.size,
-                        dividerStartPadding = 79.dp
+                        dividerStartPadding = if (hasRealIcon) 77.dp else 16.dp
                     ) {
                         GitHubQuickSheetRow(
-                            ghApp = ghApp,
+                            ghApp = normalizedGhApp,
+                            actionApp = actionApp,
                             installedItem = installedItem,
+                            installedBitmap = installedBitmap,
+                            remotePainter = remotePainter,
+                            hasRealIcon = hasRealIcon,
                             hasUpdate = hasUpdate,
-                            activePhase = activeProgress?.phase,
-                            activeProgressFraction = activeProgress?.progress ?: 0f,
-                            onActionClick = {
-                                when {
-                                    installedItem != null && !hasUpdate -> {
-                                        val launchIntent = context.packageManager
-                                            .getLaunchIntentForPackage(installedItem.packageName)
-                                        if (launchIntent != null) {
-                                            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                            runCatching { context.startActivity(launchIntent) }
-                                        }
-                                    }
-                                    ghApp.assets.size > 1 -> {
-                                        assetPickerApp = ghApp
-                                    }
-                                    else -> {
-                                        val best = GitHubReleasesRepository.selectBestApkAsset(ghApp.assets)
-                                        if (best != null) {
-                                            triggerGitHubDownload(ghApp, best)
-                                        } else {
-                                            LiquidGlassNotificationManager.show(
-                                                message = context.getString(R.string.repos_github_err_no_apk),
-                                                type = LiquidGlassNotificationType.Warning
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                            onOpenAssetPicker = { assetPickerApp = normalizedGhApp }
                         )
                     }
                 }
@@ -307,55 +350,66 @@ fun GitHubTrackedAppsSheet(
         }
     }
 
-    val pickerTarget = assetPickerApp
-    if (pickerTarget != null) {
-        val recommended = remember(pickerTarget) {
-            GitHubReleasesRepository.selectBestApkAsset(pickerTarget.assets)?.name
-        }
-        AlertDialog(
-            onDismissRequest = { assetPickerApp = null },
-            title = {
-                Text(
-                    text = stringResource(R.string.repos_github_choose_apk),
-                    fontWeight = FontWeight.SemiBold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    pickerTarget.assets.forEach { asset ->
-                        val isRec = asset.name == recommended
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                                .clickable {
-                                    assetPickerApp = null
-                                    triggerGitHubDownload(pickerTarget, asset)
-                                }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+    val isDark = LocalAppColors.current.isDark
+    val pickerRowBg = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f)
+    val pickerTarget = lastPickerTarget
+    val recommended = remember(pickerTarget) {
+        pickerTarget?.let { GitHubReleasesRepository.selectBestApkAsset(it.assets)?.name }
+    }
+    Ios26LiquidGlassModal(
+        expanded = assetPickerApp != null && pickerTarget != null,
+        title = stringResource(R.string.repos_github_choose_apk),
+        onDismissRequest = { assetPickerApp = null },
+        actions = listOf(
+            Ios26AlertAction(
+                label = stringResource(R.string.common_cancel),
+                role = Ios26AlertActionRole.DEFAULT,
+                onClick = { assetPickerApp = null }
+            )
+        )
+    ) {
+        if (pickerTarget != null) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                pickerTarget.assets.forEach { asset ->
+                    val isRec = asset.name == recommended
+                    val knownAbi = asset.abiHint
+                        .trim()
+                        .takeIf { it.isNotBlank() && !it.equals("unknown", ignoreCase = true) }
+                    val sizeLabel = if (asset.sizeBytes > 0L) {
+                        InstalledAppsRepository.formatApkSize(asset.sizeBytes)
+                    } else {
+                        null
+                    }
+                    val metaParts = listOfNotNull(
+                        if (isRec) stringResource(R.string.repos_github_recommended_abi) else null,
+                        sizeLabel,
+                        knownAbi
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(if (isRec) IosBlue.copy(alpha = 0.16f) else pickerRowBg)
+                            .clickable(role = Role.Button) {
+                                assetPickerApp = null
+                                triggerGitHubDownload(pickerTarget, asset)
+                            }
+                            .padding(horizontal = 13.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = asset.name,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.5.sp,
+                                fontWeight = if (isRec) FontWeight.SemiBold else FontWeight.Medium,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            if (metaParts.isNotEmpty()) {
+                                Spacer(Modifier.height(2.dp))
                                 Text(
-                                    text = asset.name,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val sizeLabel = if (asset.sizeBytes > 0L) {
-                                    InstalledAppsRepository.formatApkSize(asset.sizeBytes)
-                                } else {
-                                    asset.abiHint
-                                }
-                                Text(
-                                    text = if (isRec) {
-                                        "${stringResource(R.string.repos_github_recommended_abi)} · $sizeLabel"
-                                    } else {
-                                        sizeLabel
-                                    },
+                                    text = metaParts.joinToString(" · "),
                                     color = if (isRec) IosBlue else mutedColor,
                                     fontSize = 11.5.sp
                                 )
@@ -363,55 +417,29 @@ fun GitHubTrackedAppsSheet(
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { assetPickerApp = null }) {
-                    Text(stringResource(R.string.common_cancel))
-                }
             }
-        )
+        }
     }
 }
 
 @Composable
 private fun GitHubQuickSheetRow(
     ghApp: TrackedGitHubApp,
+    actionApp: AppInfo,
     installedItem: InstalledAppItem?,
+    installedBitmap: ImageBitmap?,
+    remotePainter: AsyncImagePainter?,
+    hasRealIcon: Boolean,
     hasUpdate: Boolean,
-    activePhase: InstallPhase?,
-    activeProgressFraction: Float,
-    onActionClick: () -> Unit
+    onOpenAssetPicker: () -> Unit
 ) {
+    val context = LocalContext.current
     val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
-    val isDark = LocalAppColors.current.isDark
     val metaTextStyle = remember { TextStyle(fontFeatureSettings = "tnum") }
 
     val displayTitle = installedItem?.appName?.trim()?.takeIf { it.isNotEmpty() }
         ?: ghApp.displayName.trim().takeIf { it.isNotEmpty() }
         ?: ghApp.repoSlug.substringAfter('/')
-
-    val isBusy = activePhase == InstallPhase.QUEUED ||
-        activePhase == InstallPhase.DOWNLOADING ||
-        activePhase == InstallPhase.INSTALLING
-
-    val actionLabel = when {
-        isBusy -> when (activePhase) {
-            InstallPhase.INSTALLING -> stringResource(R.string.notif_installing)
-            InstallPhase.QUEUED -> stringResource(R.string.download_queue_queued_label)
-            else -> "${(activeProgressFraction * 100f).toInt().coerceIn(0, 100)}%"
-        }
-        installedItem != null && hasUpdate -> stringResource(R.string.action_update)
-        installedItem != null -> stringResource(R.string.action_open)
-        else -> stringResource(R.string.action_install)
-    }
-
-    val isPrimaryAction = !isBusy && (installedItem == null || hasUpdate)
-    val pillBg = when {
-        isPrimaryAction -> IosBlue
-        isDark -> Color.White.copy(alpha = 0.14f)
-        else -> Color(0xFFE5E5EA)
-    }
-    val pillTextColor = if (isPrimaryAction) Color.White else IosBlue
 
     Row(
         modifier = Modifier
@@ -419,11 +447,14 @@ private fun GitHubQuickSheetRow(
             .padding(horizontal = 15.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        GitHubTrackedAppIcon(
-            packageName = installedItem?.packageName,
-            size = 50.dp
-        )
-        Spacer(Modifier.width(12.dp))
+        if (hasRealIcon) {
+            GitHubRealAppIcon(
+                installedBitmap = installedBitmap,
+                remotePainter = remotePainter,
+                size = 50.dp
+            )
+            Spacer(Modifier.width(12.dp))
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = displayTitle,
@@ -465,73 +496,70 @@ private fun GitHubQuickSheetRow(
             )
         }
         Spacer(Modifier.width(10.dp))
-        Box(
-            modifier = Modifier
-                .widthIn(min = 74.dp)
-                .clip(CircleShape)
-                .background(pillBg)
-                .pressScale(0.95f)
-                .clickable(enabled = !isBusy, role = Role.Button, onClick = onActionClick)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = actionLabel,
-                color = pillTextColor,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                softWrap = false
-            )
-        }
+        IosAppActionButton(
+            app = actionApp,
+            variant = if (installedItem != null && !hasUpdate) {
+                IosActionButtonVariant.SECONDARY_PILL
+            } else {
+                IosActionButtonVariant.PRIMARY_BLUE
+            },
+            compact = false,
+            enableMicroDrag = true,
+            onInterceptStartClick = when {
+                ghApp.assets.size > 1 -> onOpenAssetPicker
+                ghApp.assets.isEmpty() -> {
+                    {
+                        LiquidGlassNotificationManager.show(
+                            message = context.getString(R.string.repos_github_err_no_apk),
+                            type = LiquidGlassNotificationType.Warning
+                        )
+                    }
+                }
+                else -> null
+            }
+        )
     }
 }
 
 @Composable
-private fun GitHubTrackedAppIcon(
-    packageName: String?,
+private fun GitHubRealAppIcon(
+    installedBitmap: ImageBitmap?,
+    remotePainter: AsyncImagePainter?,
     size: Dp
 ) {
-    val context = LocalContext.current
     val isDark = LocalAppColors.current.isDark
     val iconShape = RoundedCornerShape(12.dp)
-    val borderColor = if (isDark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.08f)
-
-    val installedBitmap by produceState<ImageBitmap?>(initialValue = null, key1 = packageName) {
-        value = if (packageName.isNullOrBlank()) {
-            null
-        } else {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    val drawable = context.packageManager.getApplicationIcon(packageName)
-                    drawable.toBitmap(width = 144, height = 144).asImageBitmap()
-                }.getOrNull()
-            }
-        }
-    }
 
     Box(
         modifier = Modifier
             .size(size)
             .clip(iconShape)
-            .background(if (isDark) Color(0xFF2C2C2E) else Color(0xFFE5E5EA))
-            .border(0.5.dp, borderColor, iconShape),
+            .then(
+                if (installedBitmap != null || remotePainter != null) {
+                    Modifier.iosLiquidGlassIconRim(
+                        shape = iconShape,
+                        isDarkTheme = isDark,
+                        strokeWidth = 0.85.dp
+                    )
+                } else {
+                    Modifier
+                }
+            ),
         contentAlignment = Alignment.Center
     ) {
-        val bmp = installedBitmap
-        if (bmp != null) {
+        if (installedBitmap != null) {
             Image(
-                bitmap = bmp,
+                bitmap = installedBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Icon(
-                imageVector = ImageVector.vectorResource(R.drawable.ic_github_mark),
+        } else if (remotePainter != null) {
+            Image(
+                painter = remotePainter,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.size(size * 0.54f)
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
             )
         }
     }

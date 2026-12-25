@@ -121,14 +121,14 @@ private val IOS_BLUE = Color(0xFF007AFF)
 private val CIRCLE_SIZE = 29.dp
 
 @Immutable
-private data class PackageTransferSlice(
+data class PackageTransferSlice(
     val isMatching: Boolean = false,
     val phase: InstallPhase = InstallPhase.IDLE,
     val progress: Float = 0f
 )
 
 @Immutable
-private data class PackagePausedSlice(
+data class PackagePausedSlice(
     val isPaused: Boolean = false,
     val progress: Float = 0f
 )
@@ -163,106 +163,176 @@ fun IosAppActionButton(
     compact: Boolean = false,
     forcedMirror: DownloadSourceId? = null,
     enableMicroDrag: Boolean = false,
-    compactTodayFooterStyle: Boolean = false
+    compactTodayFooterStyle: Boolean = false,
+    onInterceptStartClick: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isDark = LocalAppColors.current.isDark
 
-    // Fine-grained per-package flow slices via InstallerEngine ensure active download
-    // ticks ONLY recompose this package's button with zero sibling recompositions.
-    // Reading the current snapshot synchronously for `initial` prevents recycled
-    // LazyColumn rows from flashing IDLE/UPDATE on frame 0 during fast scrolling.
-    val initialTransfer = remember(app.packageName) {
-        InstallManager.progressByPackage.value[app.packageName]?.let { p ->
-            PackageTransferSlice(
-                isMatching = true,
-                phase = p.phase,
-                progress = p.progress.coerceIn(0f, 1f)
+    // Zero-allocation per-key SnapshotStateMap reads via the single app-wide holder:
+    // 0 coroutines and 0 Flow.map pipelines per button at runtime!
+    val sharedState = LocalStoreActionButtonState.current
+    val transferSlice: PackageTransferSlice
+    val pausedSlice: PackagePausedSlice
+    val isPreviouslyInstalled: Boolean
+    val installedNow: Boolean
+    val isKnownUpdate: Boolean
+    val installedVersionCode: Long?
+    val installedVersionName: String?
+    val isIgnoredUpdate: Boolean
+    val isArchivedDelisted: Boolean
+    val isOwned: Boolean
+
+    if (sharedState != null) {
+        val pkg = app.packageName
+        transferSlice = sharedState.transfers[pkg] ?: PackageTransferSlice()
+        pausedSlice = sharedState.paused[pkg] ?: PackagePausedSlice()
+        isPreviouslyInstalled = sharedState.previouslyInstalled[pkg] == true
+        installedNow = sharedState.isLaunchable(pkg, app.isInstalled)
+        isKnownUpdate = sharedState.availableUpdates[pkg] == true
+        installedVersionCode = sharedState.installedVersions[pkg]
+        installedVersionName = sharedState.installedVersionNames[pkg]
+        val skippedEntry = sharedState.skippedUpdates[pkg]
+        isIgnoredUpdate = sharedState.ignoredUpdates[pkg] == true ||
+            com.ios27.appstore.data.settings.IgnoredUpdatesManager.isVersionSkippedForEntry(
+                entry = skippedEntry,
+                remoteVersionCode = app.versionCode,
+                remoteVersionName = app.versionName
             )
-        } ?: PackageTransferSlice()
-    }
-    val transferSlice by remember(app.packageName) {
-        InstallerEngine.observePackageTransfer(app.packageName)
-            .map { p ->
-                if (p != null) {
-                    PackageTransferSlice(
-                        isMatching = true,
-                        phase = p.phase,
-                        progress = p.progress.coerceIn(0f, 1f)
-                    )
-                } else {
-                    PackageTransferSlice()
+        isArchivedDelisted = sharedState.archivedDelisted[pkg] == true
+        isOwned = if (!app.isFree) sharedState.ownedPackages[pkg] == true else false
+    } else {
+        val initialTransfer = remember(app.packageName) {
+            InstallManager.progressByPackage.value[app.packageName]?.let { p ->
+                PackageTransferSlice(
+                    isMatching = true,
+                    phase = p.phase,
+                    progress = p.progress.coerceIn(0f, 1f)
+                )
+            } ?: PackageTransferSlice()
+        }
+        transferSlice = remember(app.packageName) {
+            InstallerEngine.observePackageTransfer(app.packageName)
+                .map { p ->
+                    if (p != null) {
+                        PackageTransferSlice(
+                            isMatching = true,
+                            phase = p.phase,
+                            progress = p.progress.coerceIn(0f, 1f)
+                        )
+                    } else {
+                        PackageTransferSlice()
+                    }
                 }
-            }
-            .distinctUntilChanged()
-    }.collectAsState(initial = initialTransfer)
+                .distinctUntilChanged()
+        }.collectAsState(initial = initialTransfer).value
 
-    val initialPaused = remember(app.packageName) {
-        InstallManager.pausedDownloads.value[app.packageName]?.let { paused ->
-            PackagePausedSlice(
-                isPaused = true,
-                progress = paused.progress.coerceIn(0f, 1f)
-            )
-        } ?: PackagePausedSlice()
-    }
-    val pausedSlice by remember(app.packageName) {
-        InstallerEngine.observePackagePaused(app.packageName)
-            .map { paused ->
-                if (paused != null) {
-                    PackagePausedSlice(
-                        isPaused = true,
-                        progress = paused.progress.coerceIn(0f, 1f)
-                    )
-                } else {
-                    PackagePausedSlice()
+        val initialPaused = remember(app.packageName) {
+            InstallManager.pausedDownloads.value[app.packageName]?.let { paused ->
+                PackagePausedSlice(
+                    isPaused = true,
+                    progress = paused.progress.coerceIn(0f, 1f)
+                )
+            } ?: PackagePausedSlice()
+        }
+        pausedSlice = remember(app.packageName) {
+            InstallerEngine.observePackagePaused(app.packageName)
+                .map { paused ->
+                    if (paused != null) {
+                        PackagePausedSlice(
+                            isPaused = true,
+                            progress = paused.progress.coerceIn(0f, 1f)
+                        )
+                    } else {
+                        PackagePausedSlice()
+                    }
                 }
-            }
-            .distinctUntilChanged()
-    }.collectAsState(initial = initialPaused)
+                .distinctUntilChanged()
+        }.collectAsState(initial = initialPaused).value
 
-    val isPreviouslyInstalled by remember(app.packageName) {
-        InstallerEngine.previouslyInstalledPackages
-            .map { app.packageName in it }
-            .distinctUntilChanged()
-    }.collectAsState(initial = app.packageName in InstallerEngine.previouslyInstalledPackages.value)
-
-    val installedNow by remember(app.packageName, app.isInstalled) {
-        InstalledPackageMonitor.launchablePackages
-            .map { packages ->
-                if (!InstalledPackageMonitor.isLoaded) app.isInstalled
-                else app.packageName in packages
-            }
-            .distinctUntilChanged()
-    }.collectAsState(
-        initial = if (!InstalledPackageMonitor.isLoaded) app.isInstalled
-        else app.packageName in InstalledPackageMonitor.launchablePackages.value
-    )
-
-    val isKnownUpdate by remember(app.packageName) {
-        UpdatesRepository.availableUpdatePackages
-            .map { app.packageName in it }
-            .distinctUntilChanged()
-    }.collectAsState(initial = app.packageName in UpdatesRepository.availableUpdatePackages.value)
-
-    val installedVersionCode by remember(app.packageName) {
-        InstalledPackageMonitor.installedVersions
-            .map { versions -> versions[app.packageName] }
-            .distinctUntilChanged()
-    }.collectAsState(
-        initial = InstalledPackageMonitor.currentInstalledVersions()?.get(app.packageName)
-    )
-
-    val isOwned by remember(app.packageName, app.isFree) {
-        if (!app.isFree) {
-            PurchasesRepository.ownedPackages
+        isPreviouslyInstalled = remember(app.packageName) {
+            InstallerEngine.previouslyInstalledPackages
                 .map { app.packageName in it }
                 .distinctUntilChanged()
-        } else {
-            flowOf(false)
-        }
-    }.collectAsState(
-        initial = if (!app.isFree) app.packageName in PurchasesRepository.ownedPackages.value else false
-    )
+        }.collectAsState(initial = app.packageName in InstallerEngine.previouslyInstalledPackages.value).value
+
+        installedNow = remember(app.packageName, app.isInstalled) {
+            InstalledPackageMonitor.launchablePackages
+                .map { packages ->
+                    if (!InstalledPackageMonitor.isLoaded) app.isInstalled
+                    else app.packageName in packages
+                }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = if (!InstalledPackageMonitor.isLoaded) app.isInstalled
+            else app.packageName in InstalledPackageMonitor.launchablePackages.value
+        ).value
+
+        isKnownUpdate = remember(app.packageName) {
+            UpdatesRepository.availableUpdatePackages
+                .map { app.packageName in it }
+                .distinctUntilChanged()
+        }.collectAsState(initial = app.packageName in UpdatesRepository.availableUpdatePackages.value).value
+
+        installedVersionCode = remember(app.packageName) {
+            InstalledPackageMonitor.installedVersions
+                .map { versions -> versions[app.packageName] }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = InstalledPackageMonitor.currentInstalledVersions()?.get(app.packageName)
+        ).value
+
+        installedVersionName = remember(app.packageName) {
+            com.ios27.appstore.data.repository.InstalledAppsRepository.installedApps
+                .map { apps -> apps.firstOrNull { it.packageName == app.packageName }?.versionName }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = com.ios27.appstore.data.repository.InstalledAppsRepository.installedApps.value
+                .firstOrNull { it.packageName == app.packageName }
+                ?.versionName
+        ).value
+
+        val isPermanentlyIgnored = remember(app.packageName) {
+            com.ios27.appstore.data.settings.IgnoredUpdatesManager.ignoredPackages
+                .map { app.packageName in it }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = app.packageName in com.ios27.appstore.data.settings.IgnoredUpdatesManager.ignoredPackages.value
+        ).value
+        val skippedEntry = remember(app.packageName) {
+            com.ios27.appstore.data.settings.IgnoredUpdatesManager.skippedByPackage
+                .map { it[app.packageName] }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = com.ios27.appstore.data.settings.IgnoredUpdatesManager.skippedByPackage.value[app.packageName]
+        ).value
+        isIgnoredUpdate = isPermanentlyIgnored ||
+            com.ios27.appstore.data.settings.IgnoredUpdatesManager.isVersionSkippedForEntry(
+                entry = skippedEntry,
+                remoteVersionCode = app.versionCode,
+                remoteVersionName = app.versionName
+            )
+
+        isArchivedDelisted = remember(app.packageName) {
+            com.ios27.appstore.installer.root.InstallSourceTracker.archivedDelistedPackages
+                .map { app.packageName in it }
+                .distinctUntilChanged()
+        }.collectAsState(
+            initial = app.packageName in com.ios27.appstore.installer.root.InstallSourceTracker.archivedDelistedPackages.value
+        ).value
+
+        isOwned = remember(app.packageName, app.isFree) {
+            if (!app.isFree) {
+                PurchasesRepository.ownedPackages
+                    .map { app.packageName in it }
+                    .distinctUntilChanged()
+            } else {
+                flowOf(false)
+            }
+        }.collectAsState(
+            initial = if (!app.isFree) app.packageName in PurchasesRepository.ownedPackages.value else false
+        ).value
+    }
 
     val fullFree = app.isFullDiscountFree
     val isFreeApp = app.isFree && !fullFree
@@ -309,12 +379,31 @@ fun IosAppActionButton(
     val isPaid = !app.isFree && !fullFree && price.isNotBlank() && !isOwned
     val installedVer = installedVersionCode
     val isPackageInstalled = installedNow || installedVer != null
-    val appHasNewerStoreVersion = app.versionCode > 0L &&
+    val isUpdateSuppressed = isIgnoredUpdate ||
+        isArchivedDelisted ||
+        app.metadataSource.equals("archive-delisted", ignoreCase = true)
+    val isPlaySource = app.source.equals("play", ignoreCase = true)
+    val isSignedInPlay = UpdatesRepository.isSignedInPlaySource(app.source)
+    val canEvaluateLocalUpdate = !isPlaySource ||
+        isSignedInPlay ||
+        (app.versionName.isNotBlank() && !installedVersionName.isNullOrBlank())
+    val appHasNewerStoreVersion = !isUpdateSuppressed &&
         installedVer != null &&
-        installedVer < app.versionCode
-    val legacyFlaggedUpdate = app.installState == InstallState.UPDATE &&
-        (app.versionCode <= 0L || installedVer == null || installedVer < app.versionCode)
-    val hasPendingUpdate = isPackageInstalled &&
+        canEvaluateLocalUpdate &&
+        UpdatesRepository.isEligibleVersionUpdate(
+            installedVersionCode = installedVer,
+            installedVersionName = installedVersionName,
+            remoteVersionCode = app.versionCode,
+            remoteVersionName = app.versionName,
+            allowLowerSemVerOnHigherVersionCode = isPlaySource,
+            allowSameVersionNameOnHigherVersionCode = isSignedInPlay,
+            packageName = app.packageName
+        )
+    val legacyFlaggedUpdate = !isUpdateSuppressed &&
+        !isPlaySource &&
+        app.installState == InstallState.UPDATE &&
+        (app.versionCode <= 0L || installedVer == null || appHasNewerStoreVersion)
+    val hasPendingUpdate = isPackageInstalled && !isUpdateSuppressed &&
         (isKnownUpdate || appHasNewerStoreVersion || legacyFlaggedUpdate)
     val isRedownload = !isPackageInstalled &&
         !isPaid &&
@@ -394,6 +483,11 @@ fun IosAppActionButton(
                     openPlayListing(context, app.packageName)
                 } else if (isPackageInstalled && !hasPendingUpdate) {
                     InstallManager.open(app.packageName)
+                } else if (onInterceptStartClick != null) {
+                    if (isFailed) {
+                        InstallerEngine.clearDownloadError(app.packageName)
+                    }
+                    onInterceptStartClick()
                 } else {
                     if (isFailed) {
                         InstallerEngine.clearDownloadError(app.packageName)
@@ -409,6 +503,12 @@ fun IosAppActionButton(
                             InstallerEngine.requestShizukuPermission()
                             InstallManager.notifyUser(
                                 context.getString(R.string.action_toast_shizuku_permission)
+                            )
+                        }
+                        InstallerEngine.needsDhizukuPermissionPrompt(context) -> {
+                            InstallerEngine.requestDhizukuPermission(context)
+                            InstallManager.notifyUser(
+                                context.getString(R.string.installer_dhizuku_permission_needed)
                             )
                         }
                         !canInstallPackages(context) -> {
@@ -557,7 +657,7 @@ fun IosAppActionButton(
 
     Box(
         modifier = modifier
-            .morphMenuAnchor(actionAnchor)
+            .then(if (hasActionLongPressMenu) Modifier.morphMenuAnchor(actionAnchor) else Modifier)
             .then(gestureModifier),
         contentAlignment = Alignment.Center
     ) {
@@ -720,29 +820,33 @@ fun IosAppActionButton(
             }
         }
 
-        RedActionGlassPillMenu(
-            expanded = showCancelMenu && isCancelableLongPress,
-            label = stringResource(R.string.action_cancel),
-            actionContentDescription = stringResource(R.string.action_cancel_download),
-            anchor = actionAnchor,
-            onDismissRequest = { showCancelMenu = false },
-            onAction = {
-                showCancelMenu = false
-                InstallerEngine.cancelDownload(app.packageName)
-            }
-        )
+        if (isCancelableLongPress || showCancelMenu) {
+            RedActionGlassPillMenu(
+                expanded = showCancelMenu && isCancelableLongPress,
+                label = stringResource(R.string.action_cancel),
+                actionContentDescription = stringResource(R.string.action_cancel_download),
+                anchor = actionAnchor,
+                onDismissRequest = { showCancelMenu = false },
+                onAction = {
+                    showCancelMenu = false
+                    InstallerEngine.cancelDownload(app.packageName)
+                }
+            )
+        }
 
-        RedActionGlassPillMenu(
-            expanded = showDeleteMenu && isInstalledDeletable,
-            label = stringResource(R.string.action_delete),
-            actionContentDescription = stringResource(R.string.action_delete_app),
-            anchor = actionAnchor,
-            onDismissRequest = { showDeleteMenu = false },
-            onAction = {
-                showDeleteMenu = false
-                InstallerEngine.uninstallApp(context, app.packageName)
-            }
-        )
+        if (isInstalledDeletable || showDeleteMenu) {
+            RedActionGlassPillMenu(
+                expanded = showDeleteMenu && isInstalledDeletable,
+                label = stringResource(R.string.action_delete),
+                actionContentDescription = stringResource(R.string.action_delete_app),
+                anchor = actionAnchor,
+                onDismissRequest = { showDeleteMenu = false },
+                onAction = {
+                    showDeleteMenu = false
+                    InstallerEngine.uninstallApp(context, app.packageName)
+                }
+            )
+        }
     }
 }
 

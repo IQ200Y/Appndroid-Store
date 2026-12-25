@@ -117,7 +117,12 @@ class MirrorPingServiceTest {
             ex.close()
         }
         server.createContext("/uptodown/search/com.example.app") { ex ->
-            val body = """<div id="content-list" data-origin="search"><a href="https://example.en.uptodown.com/android"></a></div>""".toByteArray()
+            ex.responseHeaders.add("Location", "http://127.0.0.1:$port/uptodown/download")
+            ex.sendResponseHeaders(302, -1)
+            ex.close()
+        }
+        server.createContext("/uptodown/download") { ex ->
+            val body = """<button id="detail-download-button" data-file-id="12345">Download</button>""".toByteArray()
             ex.sendResponseHeaders(200, body.size.toLong())
             ex.responseBody.use { it.write(body) }
             ex.close()
@@ -132,7 +137,15 @@ class MirrorPingServiceTest {
             ex.close()
         }
         server.createContext("/apkmirror/") { ex ->
-            ex.sendResponseHeaders(200, -1)
+            val body = """<div id="content"><div class="listWidget"><a href="/apk/example/app/app-1-0-android-apk-download/">Example</a></div></div>""".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
+            ex.close()
+        }
+        server.createContext("/apk/example/app/app-1-0-android-apk-download/") { ex ->
+            val body = """<html><body><a href="https://play.google.com/store/apps/details?id=com.example.app">Play</a></body></html>""".toByteArray()
+            ex.sendResponseHeaders(200, body.size.toLong())
+            ex.responseBody.use { it.write(body) }
             ex.close()
         }
         startWarmedServer()
@@ -204,6 +217,7 @@ class MirrorPingServiceTest {
         }
         server.createContext("/apkpure/b/XAPK/com.example.bundle") { ex ->
             xapkHits.incrementAndGet()
+            ex.responseHeaders.add("Location", "https://d-01.winudf.com/b/XAPK/com.example.bundle")
             ex.sendResponseHeaders(302, -1)
             ex.close()
         }

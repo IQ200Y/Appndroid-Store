@@ -81,7 +81,7 @@ class AppApplication : Application(), ImageLoaderFactory {
             .allowHardware(true)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.20)
                     .build()
             }
             .diskCache {
@@ -92,6 +92,16 @@ class AppApplication : Application(), ImageLoaderFactory {
             }
             .respectCacheHeaders(false)
             .build()
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        runCatching { coil.Coil.imageLoader(this).memoryCache?.trimMemory(level) }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        runCatching { coil.Coil.imageLoader(this).memoryCache?.clear() }
+    }
 
     private val startupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -138,33 +148,47 @@ class AppApplication : Application(), ImageLoaderFactory {
         }
         runCatching { DownloadCompletionObserver.start(applicationContext, startupScope) }
             .onFailure { error -> android.util.Log.w(TAG, "download completion observer init failed", error) }
-        // Defer currency disk cache load, WorkManager scheduling, package scan & libsu init
-        // off main thread so cold launch paints Frame 1 with zero binder/JSON/SQLite contention.
+        // Staged cold-start pipeline off main thread so Frame 1..30 paint at 120Hz with zero
+        // SQLite/Keystore/binder lock contention.
         startupScope.launch {
+            // Frame-1 breather: let MainActivity.onCreate, first frame, and Today disk cache finish.
+            delay(350L)
+
+            // Stage 1 (~350ms): lightweight essentials
             runCatching { CurrencyRepository.init(applicationContext) }
                 .onFailure { error -> android.util.Log.w(TAG, "currency init failed", error) }
-            runCatching { CurrencyRepository.refreshIfStale(applicationContext, force = false) }
-                .onFailure { error -> android.util.Log.w(TAG, "currency refresh failed", error) }
             runCatching { GooglePlayAuthManager.init(applicationContext) }
                 .onFailure { error -> android.util.Log.w(TAG, "play auth init failed", error) }
             runCatching { PurchasesRepository.init(applicationContext) }
                 .onFailure { error -> android.util.Log.w(TAG, "purchases init failed", error) }
+            runCatching { InstalledPackageMonitor.ensureStarted(applicationContext) }
+                .onFailure { error -> android.util.Log.w(TAG, "package monitor init failed", error) }
+            runCatching { com.ios27.appstore.data.repos.FdroidRepositoryManager.ensureSeeded(applicationContext) }
+                .onFailure { error -> android.util.Log.w(TAG, "fdroid seed init failed", error) }
+            runCatching { com.ios27.appstore.data.repos.GitHubReleasesRepository.init(applicationContext) }
+                .onFailure { error -> android.util.Log.w(TAG, "github repos init failed", error) }
+
+            // Stage 2 (~1.3s): cached updates badge & lightweight syncs
+            delay(950L)
+            runCatching { UpdatesRepository.ensureStarted(applicationContext) }
+                .onFailure { error -> android.util.Log.w(TAG, "updates repo init failed", error) }
+            runCatching { CurrencyRepository.refreshIfStale(applicationContext, force = false) }
+                .onFailure { error -> android.util.Log.w(TAG, "currency refresh failed", error) }
             runCatching {
                 if (GooglePlayAuthManager.currentAuthenticatedSession(applicationContext) != null) {
                     SettingsRepository.syncGooglePlayAvatar(applicationContext)
                 }
             }.onFailure { error -> android.util.Log.w(TAG, "avatar sync failed", error) }
-            runCatching { RepositoryProvider.repository(applicationContext) }
-                .onFailure { error -> android.util.Log.w(TAG, "repository warm failed", error) }
-            runCatching { InstalledPackageMonitor.ensureStarted(applicationContext) }
-                .onFailure { error -> android.util.Log.w(TAG, "package monitor init failed", error) }
-            runCatching { UpdatesRepository.ensureStarted(applicationContext) }
-                .onFailure { error -> android.util.Log.w(TAG, "updates repo init failed", error) }
+
+            // Stage 3 (~2.5s): installer backend probe (on-demand init still works if tapped earlier)
+            delay(1_200L)
             runCatching { InstallerEngine.ensureShellConfigured() }
                 .onFailure { error -> android.util.Log.w(TAG, "libsu default builder unavailable", error) }
             runCatching { InstallerEngine.refreshStatusAsync(applicationContext) }
                 .onFailure { error -> android.util.Log.w(TAG, "installer env refresh failed", error) }
-            delay(5000L)
+
+            // Stage 4 (~7.5s): background schedulers & self-update check
+            delay(5_000L)
             runCatching { CatalogSyncScheduler.enqueue(applicationContext) }
                 .onFailure { error -> android.util.Log.w(TAG, "catalog sync enqueue failed", error) }
             runCatching { SmartRecommendationScheduler.enqueueIfEnabled(applicationContext) }

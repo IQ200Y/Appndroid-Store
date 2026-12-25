@@ -154,6 +154,7 @@ class TabletChromeState {
     var searchIsTyping by mutableStateOf(false)
     var searchIsDrillDown by mutableStateOf(false)
     var searchQuery by mutableStateOf("")
+    var searchFocusToken by androidx.compose.runtime.mutableLongStateOf(0L)
     var onSearchQueryChange: ((String) -> Unit)? by mutableStateOf(null)
     var onSearchSubmit: ((String) -> Unit)? by mutableStateOf(null)
     var onSearchClear: (() -> Unit)? by mutableStateOf(null)
@@ -178,6 +179,7 @@ class TabletChromeState {
         searchIsTyping = false
         searchIsDrillDown = false
         searchQuery = ""
+        searchFocusToken = 0L
         onSearchQueryChange = null
         onSearchSubmit = null
         onSearchClear = null
@@ -253,6 +255,12 @@ fun TabletTopNavigationBar(
             .map { it.size }
             .distinctUntilChanged()
     }.collectAsState(initial = UpdatesRepository.availableUpdates.value.size)
+    val settingsState by com.ios27.appstore.data.settings.SettingsRepository.settings.collectAsState()
+    val dropletRouting = computeTopBarDropletRouting(
+        updatesCount = updatesCount,
+        mergeUpdatesWithInstalled = settingsState.mergeUpdatesWithInstalled,
+        moveInstalledAppsToSettings = settingsState.moveInstalledAppsToSettings
+    )
 
     val isDetailRoute = currentRoute == Routes.DETAIL
     val isPushedSubRoute = currentRoute != null && currentRoute != Routes.TODAY
@@ -332,6 +340,7 @@ fun TabletTopNavigationBar(
                     TabletFloatingSearchBarPill(
                         query = chromeState.searchQuery,
                         isTyping = chromeState.searchIsTyping,
+                        focusToken = chromeState.searchFocusToken,
                         onQueryChange = { chromeState.onSearchQueryChange?.invoke(it) },
                         onSubmit = { chromeState.onSearchSubmit?.invoke(it) },
                         onFocusClick = { chromeState.onSearchFocus?.invoke() },
@@ -374,7 +383,7 @@ fun TabletTopNavigationBar(
             )
         } else if (showAccountButton) {
             TabletAccountAvatarButton(
-                updatesCount = updatesCount,
+                updatesCount = dropletRouting.accountBadgeCount,
                 backdrop = activeBackdrop,
                 isActive = isActive,
                 onClick = onOpenAccount,
@@ -497,16 +506,6 @@ private fun TabletLiquidGlassPillSurface(
             },
             onDrawSurface = {
                 drawRect(glassSurfaceColor)
-                if (configState.value.glassGlow) {
-                    drawRect(
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = if (isDarkState.value) 0.09f else 0.22f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-                }
             }
         )
     }
@@ -524,13 +523,15 @@ private fun TopNavTabIcon(
     size: Dp,
     modifier: Modifier = Modifier
 ) {
-    val iconModifier = modifier.size(size)
-    when (tabId) {
-        AppTab.TODAY.id -> CalendarGlyph(iconModifier, tint)
-        AppTab.GAMES.id -> RocketGlyph(iconModifier, tint)
-        AppTab.APPS.id -> StackedDiamondsGlyph(iconModifier, tint)
-        AppTab.ARCADE.id -> ArcadeGlyph(iconModifier, tint)
-        else -> SearchGlyph(iconModifier, tint)
+    androidx.compose.runtime.key(size) {
+        val iconModifier = modifier.size(size)
+        when (tabId) {
+            AppTab.TODAY.id -> CalendarGlyph(iconModifier, tint)
+            AppTab.GAMES.id -> RocketGlyph(iconModifier, tint)
+            AppTab.APPS.id -> StackedDiamondsGlyph(iconModifier, tint)
+            AppTab.ARCADE.id -> ArcadeGlyph(iconModifier, tint)
+            else -> SearchGlyph(iconModifier, tint)
+        }
     }
 }
 
@@ -560,12 +561,19 @@ internal fun TabletFloatingTabPill(
     val currentOnSelectTab by rememberUpdatedState(onSelectTab)
     val currentActiveIndex by rememberUpdatedState(activeIndex)
 
-    val pillHeight = when (displayMode) {
+    val widthLevel = navBarConfig.clampedBarWidthLevel
+    val widthScale = navBarConfig.barWidthScale
+    val basePillHeight = when (displayMode) {
         NavBarDisplayMode.ICONS_AND_LABELS -> 54.dp
         NavBarDisplayMode.ICONS_ONLY -> 50.dp
         NavBarDisplayMode.LABELS_ONLY, NavBarDisplayMode.AUTO -> TABLET_TOP_PILL_HEIGHT
     }
-    val innerHeight = pillHeight - 8.dp
+    val pillHeight = if (widthLevel == LiquidGlassNavBarConfig.DEFAULT_BAR_WIDTH_LEVEL) {
+        basePillHeight
+    } else {
+        (basePillHeight.value * widthScale).roundToInt().dp.coerceIn(38.dp, 64.dp)
+    }
+    val innerHeight = (pillHeight - 8.dp).coerceAtLeast(28.dp)
     val activeDropletHeight = pillHeight + 10.dp
     val innerPadPx = with(density) { 4.dp.toPx() }
     val touchSlopPx = with(density) { 8.dp.toPx() }
@@ -588,6 +596,15 @@ internal fun TabletFloatingTabPill(
         else -> 17.dp
     }
     val searchSlotWidth = if (maxSurfaceWidth < 460.dp) 38.dp else 44.dp
+    val scaledTopIconSize = when (widthLevel) {
+        1 -> 22.dp
+        2 -> 24.dp
+        3 -> 26.dp
+        4 -> 28.dp
+        5 -> 30.dp
+        6 -> 32.dp
+        else -> 34.dp
+    }
 
     val slotLefts = remember { FloatArray(5) }
     val slotWidths = remember { FloatArray(5) }
@@ -663,7 +680,7 @@ internal fun TabletFloatingTabPill(
         return slotWidths[currentActiveIndex]
     }
 
-    LaunchedEffect(allMeasured, activeIndex, maxPillWidth, displayMode, orderedTabs, measureVersion) {
+    LaunchedEffect(allMeasured, activeIndex, maxPillWidth, displayMode, orderedTabs, measureVersion, widthLevel) {
         if (!allMeasured || isDragging) return@LaunchedEffect
         val targetCx = slotCenter(activeIndex)
         val targetW = slotWidths[activeIndex].coerceAtLeast(1f)
@@ -716,11 +733,6 @@ internal fun TabletFloatingTabPill(
         isDark -> Color.White.copy(alpha = 0.16f)
         else -> Color.White.copy(alpha = 0.54f)
     }
-    val capsuleBorder = if (isDark) {
-        Color.White.copy(alpha = 0.22f)
-    } else {
-        Color.White.copy(alpha = 0.85f)
-    }
 
     val idleHeightPx = with(density) { innerHeight.toPx() }
     val activeHeightPx = with(density) { activeDropletHeight.toPx() }
@@ -744,38 +756,16 @@ internal fun TabletFloatingTabPill(
             .graphicsLayer { clip = false },
         contentAlignment = Alignment.Center
     ) {
-        // Optional soft perimeter glow kept strictly outside `tabsBackdrop`.
+        // Continuous optical perimeter glow + inner-edge caustic bloom (OUTSIDE `tabsBackdrop`).
         if (navBarConfig.glassGlow && !isSolidMode) {
-            Canvas(
+            IosLiquidGlassCapsuleGlowOverlay(
+                isDark = isDark,
+                sizeScale = (pillHeight / 50.dp).coerceIn(0.45f, 1.25f),
                 modifier = Modifier
                     .matchParentSize()
                     .padding(horizontal = horizontalBleed, vertical = verticalBleed)
                     .then(surfaceTransformModifier)
-                    .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            ) {
-                val pillW = size.width.coerceAtLeast(1f)
-                val pillH = size.height.coerceAtLeast(1f)
-                val corner = pillH / 2f
-                val glowBase = if (isDark) Color(0xFFE8F1FF) else Color.White
-                val alphaScale = if (isDark) 1f else 1.35f
-                val rings = listOf(8.dp to 0.04f, 5.dp to 0.07f, 2.dp to 0.11f)
-                for ((expandDp, baseAlpha) in rings) {
-                    val e = expandDp.toPx()
-                    drawRoundRect(
-                        color = glowBase.copy(alpha = (baseAlpha * alphaScale).coerceAtMost(0.38f)),
-                        topLeft = Offset(-e, -e),
-                        size = Size(pillW + e * 2f, pillH + e * 2f),
-                        cornerRadius = CornerRadius(corner + e, corner + e)
-                    )
-                }
-                drawRoundRect(
-                    color = Color.Black,
-                    topLeft = Offset.Zero,
-                    size = Size(pillW, pillH),
-                    cornerRadius = CornerRadius(corner, corner),
-                    blendMode = BlendMode.Clear
-                )
-            }
+            )
         }
 
         // ---- LAYER 1: Captured into `tabsBackdrop` ONLY while droplet is active ----
@@ -874,7 +864,6 @@ internal fun TabletFloatingTabPill(
                                             }
                                         }
                                     }
-                                    .border(0.7.dp, capsuleBorder, CircleShape)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -885,7 +874,7 @@ internal fun TabletFloatingTabPill(
                                             alpha = capsuleBaseAlpha
                                         }
                                         .drawBehind {
-                                            val r = (size.minDimension * 0.5f - 1.5f).coerceAtLeast(0f)
+                                            val r = size.minDimension * 0.5f
                                             drawRoundRect(
                                                 color = opaqueCapsuleFill,
                                                 cornerRadius = CornerRadius(r, r)
@@ -904,7 +893,7 @@ internal fun TabletFloatingTabPill(
                         .then(if (useEqualWidthSlots) Modifier.fillMaxWidth() else Modifier)
                         .fillMaxHeight()
                         .padding(horizontal = 4.dp)
-                        .pointerInput(interactive, orderedTabs, maxPillWidth, displayMode) {
+                        .pointerInput(interactive, orderedTabs, maxPillWidth, displayMode, widthLevel) {
                             if (!interactive) return@pointerInput
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
@@ -1015,7 +1004,8 @@ internal fun TabletFloatingTabPill(
                 ) {
                     orderedTabs.forEachIndexed { index, tab ->
                         val label = stringResource(appTabLabelRes(tab))
-                        val expandFrac = if (isLiquidLensMode && navBarConfig.liquidSelection) {
+
+                        fun currentExpandFrac(): Float = if (isLiquidLensMode && navBarConfig.liquidSelection) {
                             animExpand.value.coerceIn(0f, 1f)
                         } else {
                             0f
@@ -1023,7 +1013,7 @@ internal fun TabletFloatingTabPill(
 
                         fun tabProximity(): Float {
                             if (!hasActiveHighlight) return 0f
-                            val cIdx = if (isDragging || expandFrac > 0.05f) {
+                            val cIdx = if (isDragging || currentExpandFrac() > 0.05f) {
                                 continuousIndex(animCenterX.value)
                             } else {
                                 activeIndex.toFloat()
@@ -1051,23 +1041,44 @@ internal fun TabletFloatingTabPill(
                                     modifier = if (useEqualWidthSlots) slotModifier else slotModifier.width(searchSlotWidth),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val magScale = topNavLerpFloat(1f, 1.07f, tabProximity() * expandFrac)
-                                    val iconBoxMod = Modifier.graphicsLayer {
-                                        scaleX = magScale
-                                        scaleY = magScale
+                                    Box(
+                                        modifier = Modifier
+                                            .size(scaledTopIconSize + 4.dp)
+                                            .graphicsLayer {
+                                                clip = false
+                                                val prox = tabProximity()
+                                                val magScale = topNavLerpFloat(1f, 1.07f, prox * currentExpandFrac())
+                                                scaleX = magScale
+                                                scaleY = magScale
+                                                alpha = (1f - prox).coerceIn(0f, 1f)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        TopNavTabIcon(
+                                            tabId = tab.id,
+                                            tint = inactiveTint,
+                                            size = scaledTopIconSize
+                                        )
                                     }
-                                    TopNavTabIcon(
-                                        tabId = tab.id,
-                                        tint = inactiveTint,
-                                        size = 28.dp,
-                                        modifier = iconBoxMod.graphicsLayer { alpha = (1f - tabProximity()).coerceIn(0f, 1f) }
-                                    )
-                                    TopNavTabIcon(
-                                        tabId = tab.id,
-                                        tint = TABLET_ACTIVE_BLUE,
-                                        size = 28.dp,
-                                        modifier = iconBoxMod.graphicsLayer { alpha = tabProximity().coerceIn(0f, 1f) }
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(scaledTopIconSize + 4.dp)
+                                            .graphicsLayer {
+                                                clip = false
+                                                val prox = tabProximity()
+                                                val magScale = topNavLerpFloat(1f, 1.07f, prox * currentExpandFrac())
+                                                scaleX = magScale
+                                                scaleY = magScale
+                                                alpha = prox.coerceIn(0f, 1f)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        TopNavTabIcon(
+                                            tabId = tab.id,
+                                            tint = TABLET_ACTIVE_BLUE,
+                                            size = scaledTopIconSize
+                                        )
+                                    }
                                 }
                             }
 
@@ -1076,49 +1087,72 @@ internal fun TabletFloatingTabPill(
                                     modifier = slotModifier,
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val magScale = topNavLerpFloat(1f, 1.08f, tabProximity() * expandFrac)
-                                    val iconBoxMod = Modifier.graphicsLayer {
-                                        scaleX = magScale
-                                        scaleY = magScale
+                                    Box(
+                                        modifier = Modifier
+                                            .size(scaledTopIconSize + 4.dp)
+                                            .graphicsLayer {
+                                                clip = false
+                                                val prox = tabProximity()
+                                                val magScale = topNavLerpFloat(1f, 1.08f, prox * currentExpandFrac())
+                                                scaleX = magScale
+                                                scaleY = magScale
+                                                alpha = (1f - prox).coerceIn(0f, 1f)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        TopNavTabIcon(
+                                            tabId = tab.id,
+                                            tint = inactiveTint,
+                                            size = scaledTopIconSize
+                                        )
                                     }
-                                    TopNavTabIcon(
-                                        tabId = tab.id,
-                                        tint = inactiveTint,
-                                        size = 28.dp,
-                                        modifier = iconBoxMod.graphicsLayer { alpha = (1f - tabProximity()).coerceIn(0f, 1f) }
-                                    )
-                                    TopNavTabIcon(
-                                        tabId = tab.id,
-                                        tint = TABLET_ACTIVE_BLUE,
-                                        size = 28.dp,
-                                        modifier = iconBoxMod.graphicsLayer { alpha = tabProximity().coerceIn(0f, 1f) }
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .size(scaledTopIconSize + 4.dp)
+                                            .graphicsLayer {
+                                                clip = false
+                                                val prox = tabProximity()
+                                                val magScale = topNavLerpFloat(1f, 1.08f, prox * currentExpandFrac())
+                                                scaleX = magScale
+                                                scaleY = magScale
+                                                alpha = prox.coerceIn(0f, 1f)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        TopNavTabIcon(
+                                            tabId = tab.id,
+                                            tint = TABLET_ACTIVE_BLUE,
+                                            size = scaledTopIconSize
+                                        )
+                                    }
                                 }
                             }
 
                             displayMode == NavBarDisplayMode.ICONS_AND_LABELS -> {
-                                val iconDp = 28.dp
-                                val textSp = 10.5f
+                                val iconDp = scaledTopIconSize
+                                val textSp = (10.5f * widthScale).coerceIn(8.5f, 12.2f)
+                                val iconLabelSpacer = (2.dp * widthScale).coerceIn(1.dp, 3.dp)
                                 Box(
                                     modifier = slotModifier.padding(horizontal = 3.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val magScale = topNavLerpFloat(1f, 1.06f, tabProximity() * expandFrac)
                                     @Composable
-                                    fun StackFace(tint: Color, alphaVal: Float) {
+                                    fun StackFace(tint: Color, isSelectedFace: Boolean) {
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center,
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .graphicsLayer {
-                                                    alpha = alphaVal
+                                                    val prox = tabProximity()
+                                                    val magScale = topNavLerpFloat(1f, 1.06f, prox * currentExpandFrac())
+                                                    alpha = if (isSelectedFace) prox.coerceIn(0f, 1f) else (1f - prox).coerceIn(0f, 1f)
                                                     scaleX = magScale
                                                     scaleY = magScale
                                                 }
                                         ) {
                                             TopNavTabIcon(tabId = tab.id, tint = tint, size = iconDp)
-                                            Spacer(Modifier.height(2.dp))
+                                            Spacer(Modifier.height(iconLabelSpacer))
                                             Text(
                                                 text = label,
                                                 color = tint,
@@ -1136,32 +1170,33 @@ internal fun TabletFloatingTabPill(
                                             )
                                         }
                                     }
-                                    StackFace(inactiveTint, (1f - tabProximity()).coerceIn(0f, 1f))
-                                    StackFace(TABLET_ACTIVE_BLUE, tabProximity().coerceIn(0f, 1f))
+                                    StackFace(inactiveTint, isSelectedFace = false)
+                                    StackFace(TABLET_ACTIVE_BLUE, isSelectedFace = true)
                                 }
                             }
 
                             else -> {
                                 // AUTO text tab OR LABELS_ONLY (all 5 tabs including Search as text)
                                 val padH = if (useEqualWidthSlots) 4.dp else slotHorizontalPadding
-                                val fontSp = when {
+                                val baseFontSp = when {
                                     isCompactWidth -> 12f
                                     maxSurfaceWidth < 460.dp -> 13f
                                     else -> 14.5f
                                 }
+                                val fontSp = (baseFontSp * widthScale).coerceIn(10.5f, 17f)
                                 Box(
                                     modifier = slotModifier.padding(horizontal = padH),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    val magScale = topNavLerpFloat(1f, 1.05f, tabProximity() * expandFrac)
                                     @Composable
-                                    fun LabelFace(tint: Color, alphaVal: Float) {
+                                    fun LabelFace(tint: Color, isSelectedFace: Boolean) {
                                         Text(
                                             text = label,
                                             color = tint,
                                             style = TextStyle(
                                                 fontFamily = IosFontFamily,
                                                 fontSize = fontSp.sp,
+                                                lineHeight = (fontSp + 2.5f).sp,
                                                 fontWeight = FontWeight.SemiBold,
                                                 letterSpacing = (-0.15).sp,
                                                 textAlign = TextAlign.Center
@@ -1170,14 +1205,16 @@ internal fun TabletFloatingTabPill(
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.graphicsLayer {
-                                                alpha = alphaVal
+                                                val prox = tabProximity()
+                                                val magScale = topNavLerpFloat(1f, 1.05f, prox * currentExpandFrac())
+                                                alpha = if (isSelectedFace) prox.coerceIn(0f, 1f) else (1f - prox).coerceIn(0f, 1f)
                                                 scaleX = magScale
                                                 scaleY = magScale
                                             }
                                         )
                                     }
-                                    LabelFace(inactiveTint, (1f - tabProximity()).coerceIn(0f, 1f))
-                                    LabelFace(TABLET_ACTIVE_BLUE, tabProximity().coerceIn(0f, 1f))
+                                    LabelFace(inactiveTint, isSelectedFace = false)
+                                    LabelFace(TABLET_ACTIVE_BLUE, isSelectedFace = true)
                                 }
                             }
                         }
@@ -1186,25 +1223,17 @@ internal fun TabletFloatingTabPill(
             }
         }
 
-        // Sibling Edge Highlight rim OUTSIDE `tabsBackdrop` so bright border is never refracted inside droplet.
+        // Sibling physical iOS 26 specular Edge Highlight rim OUTSIDE `tabsBackdrop`
+        // (and underneath Layer 2) so the rim is never refracted inside Layer 2's droplet.
         if (navBarConfig.edgeHighlight && !isSolidMode) {
-            val rimTopAlpha = if (isDark) 0.58f else 0.88f
-            val rimBottomAlpha = if (isDark) 0.16f else 0.28f
-            Box(
+            IosLiquidGlassCapsuleHighlightOverlay(
+                isDark = isDark,
+                rimWidth = if (pillHeight >= 50.dp) 0.95.dp else 0.9.dp,
+                sizeScale = (pillHeight / 50.dp).coerceIn(0.45f, 1.25f),
                 modifier = Modifier
                     .matchParentSize()
                     .padding(horizontal = horizontalBleed, vertical = verticalBleed)
                     .then(surfaceTransformModifier)
-                    .border(
-                        width = 0.75.dp,
-                        brush = Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = rimTopAlpha),
-                                Color.White.copy(alpha = rimBottomAlpha)
-                            )
-                        ),
-                        shape = CircleShape
-                    )
             )
         }
 
@@ -1250,23 +1279,21 @@ internal fun TabletFloatingTabPill(
                             effects = {
                                 val minDim = minOf(size.width, size.height)
                                 if (minDim > 1f) {
-                                    val cfg = configState.value
+                                    val defaultCfg = LiquidGlassNavBarConfig.Default
                                     val expand = animExpand.value.coerceIn(0f, 1f)
-                                    if (cfg.vibrancy && expand > 0.02f) {
+                                    if (defaultCfg.vibrancy && expand > 0.02f) {
                                         vibrancy()
                                     }
-                                    val safeRawRefH = cfg.refractionHeightDp.takeIf { it.isFinite() } ?: 0f
-                                    val safeRawRefA = cfg.refractionAmountDp.takeIf { it.isFinite() } ?: 0f
-                                    val targetH = safeRawRefH.coerceIn(0f, 48f).dp.toPx()
-                                    val targetA = safeRawRefA.coerceIn(0f, 64f).dp.toPx()
+                                    val targetH = defaultCfg.refractionHeightDp.dp.toPx()
+                                    val targetA = defaultCfg.refractionAmountDp.dp.toPx()
                                     val safeRefH = (targetH * expand).coerceIn(0f, (minDim * 0.34f).coerceAtLeast(0f))
                                     val safeRefA = (targetA * expand).coerceIn(0f, (minDim * 0.48f).coerceAtLeast(0f))
                                     if (safeRefH >= 0.75f && safeRefA >= 0.75f) {
                                         lens(
                                             refractionHeight = safeRefH,
                                             refractionAmount = safeRefA,
-                                            depthEffect = cfg.depthEffect,
-                                            chromaticAberration = cfg.chromaticAberration
+                                            depthEffect = defaultCfg.depthEffect,
+                                            chromaticAberration = defaultCfg.chromaticAberration
                                         )
                                     }
                                 }
@@ -1312,6 +1339,7 @@ internal fun TabletFloatingTabPill(
 private fun TabletFloatingSearchBarPill(
     query: String,
     isTyping: Boolean,
+    focusToken: Long = 0L,
     onQueryChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
     onFocusClick: () -> Unit,
@@ -1334,9 +1362,10 @@ private fun TabletFloatingSearchBarPill(
         fieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
     }
 
-    LaunchedEffect(isTyping) {
+    LaunchedEffect(isTyping, focusToken) {
         if (isTyping) {
-            focusRequester.requestFocus()
+            kotlinx.coroutines.yield()
+            runCatching { focusRequester.requestFocus() }
             keyboardController?.show()
         } else {
             focusManager.clearFocus(force = false)
